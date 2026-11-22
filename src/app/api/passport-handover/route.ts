@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
+import { isSuperAdmin } from "@/lib/authorization";
 import {
   listPassportHandovers,
   createPassportHandover,
@@ -21,13 +22,17 @@ async function GETHandler(request: NextRequest) {
     const page = parseInt(searchParams.get("page") || "1", 10);
     const pageSize = parseInt(searchParams.get("pageSize") || "10", 10);
 
-    const result = await listPassportHandovers({
-      search,
-      passportNo,
-      status,
-      page,
-      pageSize,
-    });
+    const officerId = isSuperAdmin(session) ? undefined : session.userId;
+    const result = await listPassportHandovers(
+      {
+        search,
+        passportNo,
+        status,
+        page,
+        pageSize,
+      },
+      officerId
+    );
 
     return NextResponse.json(result);
   } catch (error: any) {
@@ -47,7 +52,8 @@ async function POSTHandler(request: NextRequest) {
     }
 
     const body = (await request.json()) as CreateHandoverInput;
-    const handover = await createPassportHandover(body, session.user.id);
+    const officerId = isSuperAdmin(session) ? undefined : session.userId;
+    const handover = await createPassportHandover(body, session.userId, officerId);
 
     return NextResponse.json({ success: true, data: handover }, { status: 201 });
   } catch (error: any) {

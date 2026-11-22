@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/medical", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -39,7 +39,7 @@ if (!(await can(session, workflowModule(request), "View"))) throw new AppError("
     const page = Math.max(1, Number(param("page")) || 1); const pageSize = Math.min(100, Math.max(10, Number(param("pageSize")) || 20));
 
     const files = await prisma.processingFile.findMany({
-where: { ...officeScope(session), country: workflowCountryWhere(request), medical: { some: {} } },
+      where: { ...processingFileDeskScope(session), country: workflowCountryWhere(request), medical: { some: {} } },
       orderBy: { updatedAt: "desc" }, take: 5000,
       include: { candidate: true, passport: true, assignedTo: { select: { id: true, name: true } }, office: { select: { id: true, name: true } }, medical: { take: 1, orderBy: { createdAt: "desc" } } },
     });

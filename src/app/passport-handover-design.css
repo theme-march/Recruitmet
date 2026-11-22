@@ -393,3 +393,167 @@
     page-break-inside: avoid !important;
   }
 }
+
+/* Table & Actions Responsiveness */
+.ph-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  background: #ffffff;
+  border-radius: 12px;
+  border: 1px solid #e5e5ea;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.ph-table-wrap table {
+  width: 100%;
+  min-width: 1380px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.ph-actions-cell {
+  white-space: nowrap;
+}
+
+.ph-actions-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: visible;
+}
+
+.ph-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+  text-decoration: none;
+}
+
+.ph-action-btn-details {
+  background: #f0f7ff;
+  color: #0071e3;
+  border-color: #bae0ff;
+}
+.ph-action-btn-details:hover {
+  background: #0071e3;
+  color: #ffffff;
+}
+
+.ph-action-btn-collect {
+  background: #ecfdf5;
+  color: #059669;
+  border-color: #a7f3d0;
+}
+.ph-action-btn-collect:hover {
+  background: #059669;
+  color: #ffffff;
+}
+
+.ph-action-btn-delete {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fecaca;
+}
+.ph-action-btn-delete:hover:not(:disabled) {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+/* Mobile Handover Cards Stream */
+.ph-mobile-stream {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ph-desktop-table {
+    display: none !important;
+  }
+
+  .ph-mobile-stream {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+    width: 100% !important;
+  }
+
+  .ph-mobile-card {
+    background: #ffffff;
+    border: 1px solid #e5e5ea;
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .ph-mobile-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #f1f5f9;
+  }
+
+  .ph-mobile-card-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ph-mobile-card-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .ph-mobile-card-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ph-mobile-card-label {
+    font-size: 10px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+  }
+
+  .ph-mobile-card-val {
+    font-size: 12px;
+    font-weight: 600;
+    color: #1e293b;
+  }
+
+  .ph-mobile-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid #f1f5f9;
+  }
+
+  .ph-mobile-actions .ph-action-btn {
+    flex: 1;
+    justify-content: center;
+    height: 32px;
+    font-size: 12px;
+  }
+}

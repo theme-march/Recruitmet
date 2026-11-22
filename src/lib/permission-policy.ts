@@ -13,6 +13,7 @@ export const permissionModules: PermissionModule[] = [
   { id: "agents", label: "Agents", description: "Partner directory and dossiers; portal account provisioning remains Super Admin only", actions: [...crud, "assign"] },
   { id: "payment-collection", label: "Payments & Accounts", description: "Collections, ledger, receipts and refunds", actions: [...crud, "refund"] },
   { id: "document", label: "Documents", description: "Upload, download and verification", actions: [...crud, "verify"] },
+  { id: "passport-handover", label: "Passport Handover", description: "Physical passport dispatch, agency riders and return tracking", actions: crud },
   { id: "country-setup", label: "Country Setup", description: "Destination configuration and workflows", actions: ["read", "create", "edit", "delete"] },
   { id: "tutorials", label: "Tutorials", description: "Training library", actions: crud },
   { id: "files", label: "All-country File Register", description: "Cross-country file operations; grant only when all destinations are required", actions: [...crud, "assign"] },
@@ -40,7 +41,7 @@ const aliases: Record<string, string> = {
   interviews: "registration", interviewSchedule: "registration", partners: "office-vendor", demands: "office-vendor", agent: "agents",
   accounts: "payment-collection", invoices: "payment-collection", payment: "payment-collection", payments: "payment-collection",
   documents: "document", repository: "document", training: "tutorials", knowledge: "tutorials",
-  "passport-handover": "call-center",
+  "passport-handover": "passport-handover",
   overview: "dashboard", analytics: "dashboard", file: "files", flight: "flights", exception: "exceptions", notification: "notifications", master: "master-data",
 };
 export const canonicalModule = (value: string) => aliases[value] ?? countryModule(value);

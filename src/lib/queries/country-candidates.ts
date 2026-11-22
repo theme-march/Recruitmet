@@ -23,6 +23,14 @@ type CandidateRow = {
   totalPaid: number;
   totalPackage: number;
   balanceDue: number;
+  candidateId?: string;
+  assignedAccountantId?: string | null;
+  assignedAccountantName?: string | null;
+  assignedToId?: string | null;
+  isAssignedToMe?: boolean;
+  canEdit?: boolean;
+  isUnassigned?: boolean;
+  isLockedByOther?: boolean;
   officerName: string;
   officeName: string;
   updatedAt: string;
@@ -56,6 +64,8 @@ export type CountryCandidatesResponse = {
   };
   filters: {
     officers: Array<{ id: string; name: string }>;
+    accountants?: Array<{ id: string; name: string }>;
+    managers?: Array<{ id: string; name: string }>;
     agents: Array<{ id: string; name: string; code: string }>;
   };
   meta: {
@@ -73,18 +83,19 @@ export type CountryCandidateFilters = {
   status?: string;
   officer?: string;
   agent?: string;
+  desk?: string;
   page?: number;
   pageSize?: number;
 };
 
 // Shared by the page and sidebar intent-prefetch; identical keys deduplicate requests.
 export function countryCandidatesQueryOptions(country: string, filters: CountryCandidateFilters = {}) {
-  const { search = "", stage = "all", status = "all", officer = "", agent = "", page = 1, pageSize = 20 } = filters;
+  const { search = "", stage = "all", status = "all", officer = "", agent = "", desk = "", page = 1, pageSize = 20 } = filters;
   return queryOptions({
-    queryKey: ["country-candidates", country, search, stage, status, officer, agent, page, pageSize] as const,
+    queryKey: ["country-candidates", country, search, stage, status, officer, agent, desk, page, pageSize] as const,
     staleTime: 30_000,
     queryFn: async ({ signal }): Promise<CountryCandidatesResponse> => {
-      const params = new URLSearchParams({ country, search, stage, status, officer, agent, page: String(page), pageSize: String(pageSize) });
+      const params = new URLSearchParams({ country, search, stage, status, officer, agent, desk, page: String(page), pageSize: String(pageSize) });
       const response = await fetch(`/api/country-candidates?${params}`, { signal });
       if (!response.ok) throw new Error("Could not load candidates. Please try again.");
       return response.json();

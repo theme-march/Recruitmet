@@ -16,6 +16,8 @@ async function GETHandler(request: Request) {
     const stage = (url.searchParams.get("stage") ?? "").trim();
     const status = (url.searchParams.get("status") ?? "").trim();
     const interviewStatus = (url.searchParams.get("interviewStatus") ?? "").trim();
+    const paymentStatus = (url.searchParams.get("paymentStatus") ?? "").trim();
+    const desk = (url.searchParams.get("desk") ?? "").trim();
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(5, Number(url.searchParams.get("pageSize")) || 20));
 
@@ -25,6 +27,8 @@ async function GETHandler(request: Request) {
       stage,
       status,
       interviewStatus,
+      paymentStatus,
+      desk,
       page,
       pageSize,
     });

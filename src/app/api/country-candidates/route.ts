@@ -4,7 +4,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { countryModule } from "@/lib/permission-policy";
-import { officeScope } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
+import { officeScope, isSuperAdmin } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 
 async function GETHandler(request: Request) {
@@ -18,16 +19,21 @@ async function GETHandler(request: Request) {
     const status = searchParams.get("status") || "";
     const search = (searchParams.get("search") || "").trim();
     const officerId = searchParams.get("officer") || "";
+    const desk = searchParams.get("desk") || ""; // 'my' | 'unassigned' | 'all'
     const agent = searchParams.get("agent") || "";
     const page = Math.max(1, Number(searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(5, Number(searchParams.get("pageSize")) || 20));
 
     const scope = officeScope(session);
+    const roleName = session.user?.role?.name || "";
+    const isSuperAdminUser = isSuperAdmin(session);
+    const isProcessingOfficer = toAppRole(roleName) === "PROCESSING_OFFICER";
 
     // Authorize/filter by the file's actual destination, not a candidate's
     // previous preference or a catch-all for other independently granted countries.
     const key = countryModule(country);
-    const countryWhere = { country: key === "ksa" ? { in: ["Saudi", "Saudi Arabia", "KSA"] } : key === "dubai" ? { in: ["Dubai", "UAE", "United Arab Emirates"] } : key === "other-country" ? { in: ["Other", "Other Country"] } : { equals: country.trim() } };
+    const trimmedCountry = country.trim();
+    const countryWhere = { country: key === "ksa" ? { in: ["Saudi", "Saudi Arabia", "KSA"] } : key === "dubai" ? { in: ["Dubai", "UAE", "United Arab Emirates"] } : key === "other-country" ? { in: ["Other", "Other Country"] } : { in: [trimmedCountry, trimmedCountry.toLowerCase(), trimmedCountry.toUpperCase()] } };
     const andClauses: any[] = [scope];
 
     if (stage && stage !== "all") {
@@ -38,8 +44,20 @@ async function GETHandler(request: Request) {
       andClauses.push({ status: status });
     }
 
-    if (officerId) {
-      andClauses.push({ assignedToId: officerId });
+    if (isProcessingOfficer) {
+      if (desk === "unassigned" || desk === "pool") {
+        andClauses.push({ assignedToId: null });
+      } else {
+        andClauses.push({ assignedToId: session.userId });
+      }
+    } else {
+      if (officerId) {
+        andClauses.push({ assignedToId: officerId });
+      } else if (desk === "my") {
+        andClauses.push({ assignedToId: session.userId });
+      } else if (desk === "unassigned") {
+        andClauses.push({ assignedToId: null });
+      }
     }
 
     if (agent && agent !== "all") {
@@ -115,6 +133,13 @@ async function GETHandler(request: Request) {
               dob: true,
               profession: true,
               source: true,
+              assignedAccountantId: true,
+              assignedAccountant: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
             },
           },
           passport: {
@@ -154,7 +179,7 @@ async function GETHandler(request: Request) {
       }),
       prisma.user.findMany({
         where: { ...scope, status: "ACTIVE", agentId: null },
-        select: { id: true, name: true },
+        select: { id: true, name: true, role: { select: { id: true, name: true } } },
         orderBy: { name: "asc" },
       }),
       prisma.agent.findMany({
@@ -312,7 +337,15 @@ async function GETHandler(request: Request) {
         discount: rawDisc,
         packageTitle: (file as any).packageTitle || null,
         balanceDue: balance,
-        officerName: file.assignedTo?.name || "Unassigned",
+        candidateId: file.candidateId,
+        assignedAccountantId: file.candidate?.assignedAccountantId || null,
+        assignedAccountantName: file.candidate?.assignedAccountant?.name || "Unassigned",
+        assignedToId: file.assignedToId,
+        isAssignedToMe: file.assignedToId === session.userId,
+        canEdit: isSuperAdmin(session) || file.assignedToId === session.userId,
+        isUnassigned: !file.assignedToId,
+        isLockedByOther: Boolean(file.assignedToId && file.assignedToId !== session.userId && !isSuperAdmin(session)),
+        officerName: file.assignedTo?.name || "Unassigned Pool",
         officeName: file.office?.name || "Main Branch",
         updatedAt: file.updatedAt.toISOString(),
       };
@@ -332,7 +365,11 @@ async function GETHandler(request: Request) {
       },
       filters: {
         officers,
-        agents,
+        accountants: officers.filter((u) => (u.role?.name || "").toLowerCase().includes("account") || (u.role?.name || "").toLowerCase().includes("cashier")),
+        managers: officers.filter((u) => !(u.role?.name || "").toLowerCase().includes("account")),
+        agents: isProcessingOfficer
+          ? agents.filter((ag) => agentMap.has(ag.id) || agentMap.has(ag.name.toLowerCase().trim()))
+          : agents,
       },
       meta: {
         page,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
 import { searchAvailablePassports } from "@/features/passport-handover/service";
+import { isSuperAdmin } from "@/lib/authorization";
 
 async function GETHandler(request: NextRequest) {
   try {
@@ -17,7 +18,8 @@ async function GETHandler(request: NextRequest) {
       return NextResponse.json({ candidates: [] });
     }
 
-    const candidates = await searchAvailablePassports(q);
+    const officerId = isSuperAdmin(session) ? undefined : session.userId;
+    const candidates = await searchAvailablePassports(q, officerId);
     return NextResponse.json({ candidates });
   } catch (error: any) {
     console.error("Passport search error:", error);

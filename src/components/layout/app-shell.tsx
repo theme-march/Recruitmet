@@ -24,7 +24,7 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { moduleItemPath, moduleItemSlug, modules } from "@/lib/modules";
-import { allModuleIds, moduleIdsForRole } from "@/lib/roles";
+import { allModuleIds, moduleIdsForRole, toAppRole } from "@/lib/roles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { countryCandidatesQueryOptions } from "@/lib/queries/country-candidates";
 import { NavigationPending } from "@/components/layout/navigation-pending";
@@ -79,13 +79,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
   const isPortalRoute = path.startsWith("/portal");
   const routeParts = path.split("/").filter(Boolean);
-  const selectedModule = routeParts[0] === "module" ? routeParts[1] : (path === "/candidates" || path.startsWith("/candidate") || path === "/demands" || path === "/interviews" ? "call-center" : path.startsWith("/passport-handover") ? "passport-handover" : null);
+  const selectedModule = routeParts[0] === "module"
+    ? routeParts[1]
+    : path === "/candidates" || path.startsWith("/candidate") || path === "/demands" || path === "/interviews"
+      ? "call-center"
+      : path.startsWith("/passport-handover")
+        ? "passport-handover"
+        : path === "/agents" || path.startsWith("/agent")
+          ? "agents"
+          : path === "/payments" || path.startsWith("/payments")
+            ? "payment-collection"
+            : null;
   const selectedPage = routeParts[0] === "module" ? routeParts[2] : (path === "/demands" ? "works-and-demands" : path === "/candidates" ? "candidate-list" : path === "/interviews" ? "registration-and-interviews" : null);
 
   const visible = useMemo(() => {
     if (!profile || profile?.roleKey === "AGENT" || isPortalRoute) {
       return [];
     }
+
+    const isProcessingOfficer =
+      profile.roleKey === "PROCESSING_OFFICER" ||
+      toAppRole(profile.role) === "PROCESSING_OFFICER";
+
+    const isAccountant =
+      profile.roleKey === "ACCOUNTS" ||
+      toAppRole(profile.role) === "ACCOUNTS";
 
     const allowed =
       profile.roleKey === "SUPER_ADMIN"
@@ -96,9 +114,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       (m) =>
         !["ksa", "dubai", "other-country"].includes(m.id) &&
         !m.hidden &&
+        (isAccountant ? ["dashboard", "call-center", "payment-collection"].includes(m.id) : true) &&
         (allowed.includes(m.id as any) ||
+          (m.id === "agents" && isProcessingOfficer) ||
+          (m.id === "payment-collection" && isProcessingOfficer) ||
+          (m.id === "passport-handover" && isProcessingOfficer) ||
+          (m.id === "expiry-tracker" && (allowed.includes("document") || isProcessingOfficer || profile.roleKey === "SUPER_ADMIN")) ||
           (m.id === "call-center" && (allowed.includes("registration") || allowed.includes("office-vendor"))) ||
-          (m.id === "passport-handover" && (allowed.includes("call-center") || allowed.includes("document") || allowed.includes("passport-handover")))),
+          (m.id === "passport-handover" && (allowed.includes("document") || allowed.includes("passport-handover")))),
     );
 
     const countryMods =
@@ -146,21 +169,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               isCountry: true,
             }));
 
+    const effectiveCountryMods = isAccountant
+      ? []
+      : isProcessingOfficer
+        ? (countryMods as any[]).filter((c) => (c.candidateCount ?? 0) > 0)
+        : countryMods;
+
+    const agentsIdx = nonCountryModules.findIndex((m) => m.id === "agents");
     const callCenterIdx = nonCountryModules.findIndex(
       (m) => m.id === "call-center",
     );
+    const insertCountryAfterIdx = agentsIdx >= 0 ? agentsIdx : callCenterIdx;
+
     const combined = [...nonCountryModules];
-    if (callCenterIdx >= 0) {
-      combined.splice(callCenterIdx + 1, 0, ...(countryMods as any));
+    if (insertCountryAfterIdx >= 0) {
+      combined.splice(insertCountryAfterIdx + 1, 0, ...(effectiveCountryMods as any));
     } else {
-      combined.push(...(countryMods as any));
+      combined.push(...(effectiveCountryMods as any));
     }
 
     return combined
       .map((m) => ({
         ...m,
         items: m.items.filter((item) => {
+          if (isAccountant) {
+            if ((m as any).isCountry || m.id === "agents" || m.id === "tutorials" || m.id === "country-setup") return false;
+            if (m.id === "call-center" && item.label !== "Candidate List") return false;
+          }
           if (profile.roleKey === "SUPER_ADMIN") return true;
+          if ((m.id === "agents" || m.id === "payment-collection" || m.id === "passport-handover") && isProcessingOfficer) return true;
+          if (isProcessingOfficer && (m as any).isCountry) return true;
           const permissionModule = /interview/i.test(item.label)
             ? "registration"
             : /demand|work/i.test(item.label)
@@ -654,11 +692,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 const activeModule =
                   module.id === "dashboard"
                     ? path === "/dashboard"
-                    : selectedModule === module.id;
+                    : module.id === "expiry-tracker"
+                      ? path === "/expiry-tracker" || path.startsWith("/module/expiry-tracker")
+                      : selectedModule === module.id;
                 const expanded =
                   expandedModule === module.id || Boolean(moduleQuery);
                 const accent = ["#5ca8ec", "#f7bd23", "#8368ef", "#4fd3a1"][index % 4];
-                const navSection = (item: typeof module) => item.id === "dashboard" || item.id === "call-center" ? "RECRUITMENT" : (item as any).isCountry ? "COUNTRIES" : ["payment-collection", "document", "passport-handover"].includes(item.id) ? "OPERATIONS" : ["country-setup", "tutorials"].includes(item.id) ? "ADMINISTRATION" : "COUNTRIES";
+                const navSection = (item: typeof module) => item.id === "dashboard" || item.id === "call-center" ? "RECRUITMENT" : item.id === "agents" ? "AGENTS" : (item as any).isCountry ? "COUNTRIES" : ["payment-collection", "document", "expiry-tracker", "passport-handover"].includes(item.id) ? "OPERATIONS" : ["country-setup", "tutorials"].includes(item.id) ? "ADMINISTRATION" : "COUNTRIES";
                 const sectionHeading = (index === 0 || navSection(module) !== navSection(visible[index - 1])) ? navSection(module) : undefined;
 
                 if (module.id === "dashboard") {
@@ -704,9 +744,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     module.id === "country-setup"
                       ? dbCountries.length ||
                         (navCounts[module.id]?.[singleItem.label] ?? 0)
-                      : (module as any).candidateCount !== undefined
-                        ? (module as any).candidateCount
-                        : (navCounts[module.id]?.[singleItem.label] ?? 0);
+                      : module.id === "expiry-tracker"
+                        ? (navCounts["expiry-tracker"]?.["Expiry Tracker"] ?? 0)
+                        : (module as any).candidateCount !== undefined
+                          ? (module as any).candidateCount
+                          : (navCounts[module.id]?.[singleItem.label] ?? 0);
                   const hideBadge =
                     module.id === "document" || module.id === "payment-collection" || module.id === "passport-handover";
                   return (
@@ -723,7 +765,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     onMouseEnter={prefetchCountry}
                     onFocus={prefetchCountry}
                     onTouchStart={prefetchCountry}
-                    href={moduleItemPath(module.id, singleItem.label)}
+                    href={module.id === "passport-handover" ? "/passport-handover" : module.id === "expiry-tracker" ? "/expiry-tracker" : moduleItemPath(module.id, singleItem.label)}
                     className={`nav-main ${activeModule ? "active active-module" : ""}`}
                     style={{
                       display: "flex",
@@ -816,6 +858,68 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {profile?.roleKey === "SUPER_ADMIN" && (
             <>
+              <div
+                className="nav-group"
+                data-module="staff-performance"
+                style={{ "--nav-accent": "#0ea5e9" } as React.CSSProperties}
+              >
+                <Link
+                  prefetch={true}
+                  onClick={() => setOpen(false)}
+                  href="/staff-performance"
+                  className={`nav-main ${path === "/staff-performance" ? "active active-module" : ""}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "6px",
+                  }}
+                >
+                  <span
+                    className="nav-main-content"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flex: 1,
+                      minWidth: 0,
+                    }}
+                  >
+                    <span className="nav-icon">
+                      <DashboardIcon name="Users1" />
+                    </span>
+                    <span
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Staff Performance
+                    </span>
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      background: "#e0f2fe",
+                      color: "#0284c7",
+                      padding: "2px 6px",
+                      borderRadius: "6px",
+                      maxWidth: "50px",
+                      width: "auto",
+                      textAlign: "center",
+                      display: "inline-block",
+                      flexShrink: 0,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Live
+                  </span>
+                  <NavigationPending />
+                </Link>
+              </div>
+
               <div
                 className="nav-group"
                 data-module="permissions"
@@ -1096,6 +1200,67 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </header>
+        {profile?.isImpersonating && (
+          <div
+            style={{
+              background: "linear-gradient(90deg, #1e293b, #0f172a)",
+              borderBottom: "1px solid #334155",
+              color: "#f8fafc",
+              padding: "10px 24px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              fontSize: "13px",
+              zIndex: 99,
+              position: "sticky",
+              top: 0,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "50%",
+                  background: "#f59e0b",
+                  color: "#000",
+                  fontWeight: 700,
+                  fontSize: "12px",
+                }}
+              >
+                ⚡
+              </span>
+              <span>
+                Super Admin viewing workspace as <strong>{profile.name}</strong> ({profile.role})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await fetch("/api/admin/impersonate", { method: "DELETE" });
+                window.location.href = "/permissions";
+              }}
+              style={{
+                background: "#f59e0b",
+                color: "#0f172a",
+                border: "none",
+                borderRadius: "6px",
+                padding: "6px 14px",
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: "pointer",
+                transition: "background 0.15s ease",
+              }}
+              onMouseOver={(e) => (e.currentTarget.style.background = "#d97706")}
+              onMouseOut={(e) => (e.currentTarget.style.background = "#f59e0b")}
+            >
+              Exit to Super Admin
+            </button>
+          </div>
+        )}
         <main>{children}</main>
         <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
           {isPortalRoute ? (

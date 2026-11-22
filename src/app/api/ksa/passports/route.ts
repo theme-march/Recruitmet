@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/passports", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -140,7 +140,7 @@ async function GETHandler(request: Request) {
     }
 
     const files = await prisma.processingFile.findMany({
-      where: { ...officeScope(session), country: workflowCountryWhere(request) }, orderBy: { updatedAt: "desc" }, take: 5000,
+      where: { ...processingFileDeskScope(session), country: workflowCountryWhere(request) }, orderBy: { updatedAt: "desc" }, take: 5000,
       include: { candidate: { include: { interviews: { select: { id: true } }, calls: { include: { assignedTo: true } } } }, passport: true, assignedTo: { select: { id: true, name: true } }, office: { select: { id: true, name: true } }, medical: { orderBy: { createdAt: "desc" } }, mofa: { orderBy: { createdAt: "desc" } }, takamul: { orderBy: { createdAt: "desc" } }, biometrics: { orderBy: { createdAt: "desc" } }, payments: { orderBy: { createdAt: "desc" } }, visas: { orderBy: { createdAt: "desc" } }, manpower: { orderBy: { createdAt: "desc" } }, flights: { include: { flight: true } }, holds: { orderBy: { createdAt: "desc" } } },
     });
     const enriched = files.map((file) => {

@@ -20,7 +20,7 @@ const createSchema = z.object({
   officeId: z.string().min(1).optional(), password: z.string().min(12).max(128),
 }).strict();
 const updateSchema = z.object({
-  userId: z.string().min(1), status: z.enum(["ACTIVE", "INACTIVE", "LOCKED", "ON_LEAVE"]).optional(),
+  userId: z.string().min(1), status: z.enum(["ACTIVE", "INACTIVE", "HOLD", "LOCKED", "ON_LEAVE"]).optional(),
   roleId: z.string().min(1).optional(), officeId: z.string().nullable().optional(),
   password: z.string().min(12).max(128).optional(),
   email: z.string().trim().email().max(254).toLowerCase().optional(),
@@ -39,6 +39,84 @@ async function validateOffice(id?: string | null) {
 async function GETHandler(request: Request) {
   try {
     requireSuperAdmin(await getSession());
+    const url = new URL(request.url);
+    const monitorId = url.searchParams.get("monitorId");
+
+    if (monitorId) {
+      const staffUser = await prisma.user.findUnique({
+        where: { id: monitorId },
+        include: {
+          role: true,
+          office: true,
+          assignedFiles: {
+            include: {
+              candidate: { select: { fullName: true, passportNo: true, preferredCountry: true } },
+            },
+            orderBy: { createdAt: "desc" },
+          },
+          loginHistory: {
+            take: 5,
+            orderBy: { createdAt: "desc" },
+          },
+          activities: {
+            take: 10,
+            orderBy: { createdAt: "desc" },
+          },
+        },
+      });
+
+      if (!staffUser) throw new AppError("NOT_FOUND", "Staff member not found.", 404);
+
+      const stageCounts: Record<string, number> = {};
+      for (const f of staffUser.assignedFiles) {
+        const stage = f.currentStage || "Unassigned";
+        stageCounts[stage] = (stageCounts[stage] || 0) + 1;
+      }
+
+      return Response.json({
+        ok: true,
+        data: {
+          id: staffUser.id,
+          name: staffUser.name,
+          username: staffUser.username,
+          email: staffUser.email,
+          phone: staffUser.phone,
+          status: staffUser.status,
+          role: staffUser.role.name,
+          office: staffUser.office?.name || "Not assigned",
+          lastLoginAt: staffUser.lastLoginAt,
+          createdAt: staffUser.createdAt,
+          totalFiles: staffUser.assignedFiles.length,
+          activeFiles: staffUser.assignedFiles.filter((f) => f.status === "ACTIVE").length,
+          completedFiles: staffUser.assignedFiles.filter((f) => f.status === "COMPLETED").length,
+          stageCounts,
+          files: staffUser.assignedFiles.slice(0, 50).map((f) => ({
+            id: f.id,
+            fileNo: f.fileNo,
+            candidateName: f.candidate?.fullName || "—",
+            passportNo: f.candidate?.passportNo || "—",
+            country: f.country || f.candidate?.preferredCountry || "—",
+            currentStage: f.currentStage,
+            status: f.status,
+            openedAt: f.openedAt,
+          })),
+          recentLogins: staffUser.loginHistory.map((l) => ({
+            id: l.id,
+            createdAt: l.createdAt,
+            ip: l.ip,
+            device: l.device,
+            result: l.result,
+          })),
+          recentActivities: staffUser.activities.map((a) => ({
+            id: a.id,
+            createdAt: a.createdAt,
+            action: a.action,
+            details: a.summary || (a.metadata ? JSON.stringify(a.metadata) : ""),
+          })),
+        },
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
+
     const p = parsePagination(request.url);
     // Apply the staff scope before search, pagination and counting. Agent portal
     // accounts are managed from their agent profile, including legacy aliases.
@@ -108,6 +186,117 @@ async function PATCHHandler(request: Request) {
     return errorResponse(error);
   }
 }
-async function DELETEHandler() {
-  return errorResponse(new AppError("USE_DEACTIVATION", "Deactivate staff accounts to preserve operational and audit history.", 405));
+async function DELETEHandler(request: Request) {
+  try {
+    const session = await getSession();
+    requireSuperAdmin(session);
+    const url = new URL(request.url);
+    let userId = url.searchParams.get("userId");
+    if (!userId) {
+      const body = await request.json().catch(() => ({}));
+      userId = (body as any)?.userId;
+    }
+    if (!userId) {
+      throw new AppError("INVALID_REQUEST", "Staff user ID is required.", 400);
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true },
+    });
+    if (!existing) throw new AppError("NOT_FOUND", "User not found.", 404);
+
+    if (toAppRole(existing.role.name) === "SUPER_ADMIN") {
+      throw new AppError("PROTECTED_ACCOUNT", "Super Administrator accounts cannot be deleted.", 409);
+    }
+    if (existing.id === session.userId) {
+      throw new AppError("PROTECTED_ACCOUNT", "You cannot delete your own account.", 409);
+    }
+
+    await prisma.$transaction(async (tx) => {
+      // 1. Delete sessions and tokens
+      await tx.session.deleteMany({ where: { userId } });
+      await tx.passwordResetToken.deleteMany({ where: { userId } });
+
+      // 2. Clear verifications if any
+      await tx.documentVerification.deleteMany({ where: { verifierId: userId } });
+
+      // 3. Unassign from candidates
+      await tx.$executeRawUnsafe(
+        "UPDATE `candidate` SET `assignedAccountantId` = NULL WHERE `assignedAccountantId` = ?",
+        userId
+      );
+      await tx.$executeRawUnsafe(
+        "UPDATE `candidate` SET `assignedToId` = NULL WHERE `assignedToId` = ?",
+        userId
+      );
+      await tx.$executeRawUnsafe(
+        "UPDATE `candidate` SET `createdById` = NULL WHERE `createdById` = ?",
+        userId
+      );
+
+      // 4. Unassign from processing files
+      await tx.processingFile.updateMany({
+        where: { assignedToId: userId },
+        data: { assignedToId: null },
+      });
+
+      // 5. Unassign from work calls and follow-ups
+      await tx.workCall.updateMany({
+        where: { assignedToId: userId },
+        data: { assignedToId: null },
+      });
+      await tx.followUp.updateMany({
+        where: { assignedToId: userId },
+        data: { assignedToId: null },
+      });
+      await tx.callRecord.updateMany({
+        where: { officerId: userId },
+        data: { officerId: null },
+      });
+
+      // 6. Retain audit and activity logs with userId = null for historical compliance
+      await tx.loginHistory.updateMany({
+        where: { userId },
+        data: { userId: null },
+      });
+      await tx.activityLog.updateMany({
+        where: { userId },
+        data: { userId: null },
+      });
+      await tx.auditLog.updateMany({
+        where: { userId },
+        data: { userId: null },
+      });
+
+      // 7. Delete the user
+      await tx.user.delete({ where: { id: userId } });
+
+      // 8. Record audit log for staff deletion
+      await tx.auditLog.create({
+        data: {
+          userId: session.userId,
+          role: session.user.role.name,
+          module: "Administration",
+          recordId: userId,
+          action: "DELETE_STAFF",
+          oldValue: {
+            name: existing.name,
+            email: existing.email,
+            username: existing.username,
+            role: existing.role.name,
+            status: existing.status,
+          },
+          correlationId: crypto.randomUUID(),
+        },
+      });
+    });
+
+    return Response.json({
+      ok: true,
+      message: `Staff account "${existing.name}" has been deleted.`,
+    });
+  } catch (error) {
+    return errorResponse(error);
+  }
 }

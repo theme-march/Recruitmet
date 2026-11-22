@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { AgentProfileDetail } from "@/components/modules/agent-profile-detail";
 import { toAppRole } from "@/lib/roles";
+import { isAgentAssignedToOfficer } from "@/server/data/agents";
 
 export async function generateMetadata({
   params,
@@ -23,7 +24,15 @@ export default async function AgentPage({
   await connection();
   const session = await getSession();
   if (!session) redirect("/login");
-  if (!await can(session, "agents", "read")) redirect("/dashboard");
+
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isSuperAdmin = appRole === "SUPER_ADMIN";
+  const isAccountant = appRole === "ACCOUNTS";
+  const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+  const hasAccess = isSuperAdmin || isProcessingOfficer || isAccountant || (await can(session, "agents", "read"));
+  if (!hasAccess) redirect("/dashboard");
 
   const roleKey = toAppRole(session.user.role.name);
 
@@ -33,6 +42,19 @@ export default async function AgentPage({
   }
 
   const { id } = await params;
-  // For Admin / Super Admin: Render full Agent Management Dossier with all actions
-  return <AgentProfileDetail id={id} isReadOnly={false} />;
+
+  // Processing Officer access check
+  if (isProcessingOfficer) {
+    const isAllowed = await isAgentAssignedToOfficer(session.userId, id);
+    if (!isAllowed) {
+      const canViewAllAgents = await can(session, "agents", "read");
+      if (!canViewAllAgents) {
+        redirect("/agents");
+      }
+    }
+  }
+
+  // Render Agent Management Dossier (view-only for Accounts and non-management roles)
+  const isReadOnly = isAccountant || (!isSuperAdmin && !isProcessingOfficer);
+  return <AgentProfileDetail id={id} isReadOnly={isReadOnly} />;
 }

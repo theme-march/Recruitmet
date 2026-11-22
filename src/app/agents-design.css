@@ -38,7 +38,13 @@
 .channel-partner-profile { background: #eaf2ff; color: #007aff; }
 .channel-partner-portal { background: #e5f8eb; color: #34c759; }
 .channel-partner-row-actions button { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 8px; background: #fff0f0; }
-.channel-partners-design :is(button, a, input):focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
+.channel-partners-design :is(button, a, input):not(.country-design-search input):focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
+.channel-partners-design .country-design-search input:focus,
+.channel-partners-design .country-design-search input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
 @media (max-width: 768px) {
   .channel-partner-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .channel-partner-filter-fields, .channel-partner-search-form { width: 100%; }

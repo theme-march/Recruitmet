@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
+import { isSuperAdmin } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 import { deletePassportHandover } from "@/features/passport-handover/service";
 
@@ -21,7 +22,16 @@ async function GETHandler(
         items: {
           include: {
             candidate: {
-              select: { id: true, candidateNo: true, fullName: true, phone: true, passportNo: true },
+              select: {
+                id: true,
+                candidateNo: true,
+                fullName: true,
+                phone: true,
+                passportNo: true,
+                assignedToId: true,
+                createdById: true,
+                files: { select: { assignedToId: true } },
+              },
             },
           },
         },
@@ -30,6 +40,26 @@ async function GETHandler(
 
     if (!handover) {
       return NextResponse.json({ error: "Handover not found" }, { status: 404 });
+    }
+
+    if (!isSuperAdmin(session)) {
+      const isOwner =
+        handover.items.length > 0 &&
+        handover.items.every((it) => {
+          const c = it.candidate;
+          if (!c) return false;
+          return (
+            c.assignedToId === session.userId ||
+            c.files.some((f) => f.assignedToId === session.userId)
+          );
+        });
+
+      if (!isOwner) {
+        return NextResponse.json(
+          { error: "Access Denied: You can only view passport handover records for your assigned candidates." },
+          { status: 403 }
+        );
+      }
     }
 
     return NextResponse.json({ data: handover });
@@ -49,7 +79,8 @@ async function DELETEHandler(
     }
 
     const { id } = await params;
-    await deletePassportHandover(id);
+    const officerId = isSuperAdmin(session) ? undefined : session.userId;
+    await deletePassportHandover(id, officerId);
 
     return NextResponse.json({ success: true });
   } catch (error: any) {

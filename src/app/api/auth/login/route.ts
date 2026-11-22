@@ -59,6 +59,25 @@ export async function POST(request: Request) {
       user?.passwordHash ?? DUMMY_HASH
     );
 
+    if (user && passwordValid && user.status === "HOLD") {
+      await recordLogin({
+        ...ctx,
+        userId: user.id,
+        identity: normalizedIdentity,
+        result: "Failed",
+        reason: "Account placed on hold by Super Administrator",
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: "ACCOUNT_ON_HOLD",
+            message: "This account has been placed on hold by the Super Administrator. You cannot access the system.",
+          },
+        },
+        { status: 403 }
+      );
+    }
+
     if (!user || user.status !== "ACTIVE" || user.role.status !== "ACTIVE" || !passwordValid) {
       await recordLogin({
         ...ctx,

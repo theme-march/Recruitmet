@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/returned-files", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -13,7 +13,7 @@ async function GETHandler(request: Request) {
 const session = await getSession(); if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401); if (!(await can(session, workflowModule(request), "View"))) throw new AppError("FORBIDDEN", "View permission is required.", 403); const url = new URL(request.url); const p = (key: string) => (url.searchParams.get(key) ?? "").trim(); const page = Math.max(1, Number(p("page")) || 1); const pageSize = Math.min(100, Math.max(10, Number(p("pageSize")) || 20));
 const files = await prisma.processingFile.findMany({
   where: {
-    ...officeScope(session),
+    ...processingFileDeskScope(session),
     country: workflowCountryWhere(request),
     OR: [
       { currentStage: "Return File" },

@@ -125,6 +125,7 @@
   .home-sidebar-shell [data-module="office-vendor"] .nav-icon { background: #ff9500; }
   .home-sidebar-shell [data-module="agents"] .nav-icon { background: #34c759; }
   .home-sidebar-shell [data-module="document"] .nav-icon { background: #ff2d55; }
+  .home-sidebar-shell [data-module="expiry-tracker"] .nav-icon { background: #ff9500; }
   .home-sidebar-shell [data-module="country-setup"] .nav-icon { background: #32ade6; }
   .home-sidebar-shell [data-module="permissions"] .nav-icon { background: #ff3b30; }
   .home-sidebar-shell [data-module="tutorials"] { order: 2; }
@@ -224,10 +225,10 @@
   .dashboard-candidate-workspace .dashboard-module-tools { flex-wrap: wrap; gap: 8px; margin-left: auto; }
   .dashboard-processing-count { border-bottom: 1px solid #e5e5ea; padding: 12px 16px; }
   .recruitment-dashboard .dashboard-files-table { border-top: 0; }
-  .recruitment-dashboard .dashboard-files-table table { min-width: 980px; font-size: 12px !important; }
+  .recruitment-dashboard .dashboard-files-table table { min-width: 1480px !important; font-size: 12px !important; }
   .recruitment-dashboard .dashboard-files-table thead tr { background: #f2f2f7 !important; letter-spacing: 0 !important; }
   .recruitment-dashboard .dashboard-files-table th { height: 40px; padding: 0 12px !important; color: #8e8e93; font-size: 10px; font-weight: 600; }
-  .recruitment-dashboard .dashboard-files-table td { height: 72px; padding: 12px !important; font-size: 12px; vertical-align: middle; overflow-wrap: anywhere; }
+  .recruitment-dashboard .dashboard-files-table td { height: 72px; padding: 12px !important; font-size: 12px; vertical-align: middle; }
   .recruitment-dashboard .dashboard-files-table :is(th,td):first-child { padding-left: 16px !important; }
   .recruitment-dashboard .dashboard-files-table tbody tr { background: #fff !important; }
   .recruitment-dashboard .dashboard-files-table tbody tr:nth-child(even) { background: #fafafb !important; }
@@ -239,7 +240,7 @@
   .recruitment-dashboard .dashboard-processing-ledger .country-design-due { color: #ff3b30 !important; font-size: 10px !important; font-weight: 600 !important; }
   .recruitment-dashboard .dashboard-processing-advance { padding: 2px 6px; border-radius: 6px; background: #eef4ff; color: #2165c9 !important; font-size: 10px !important; font-weight: 600 !important; line-height: 12px; }
   .dashboard-files-table td:nth-child(3) span { color: #6b6b73; font-size: 12px !important; font-weight: 500 !important; }
-  .dashboard-processing-stage { font-family: inherit; text-transform: none; }
+  .dashboard-processing-stage { font-family: inherit; text-transform: none; white-space: nowrap !important; flex-shrink: 0; }
 
   @media (max-width: 768px) {
     .dashboard-candidate-workspace .dashboard-activity-toolbar { padding: 12px; }
@@ -294,6 +295,7 @@
   .home-sidebar-shell .sidebar [data-module="office-vendor"] .nav-icon { background: #ff9500; }
   .home-sidebar-shell .sidebar [data-module="agents"] .nav-icon { background: #34c759; }
   .home-sidebar-shell .sidebar [data-module="document"] .nav-icon { background: #ff2d55; }
+  .home-sidebar-shell .sidebar [data-module="expiry-tracker"] .nav-icon { background: #ff9500; }
   .home-sidebar-shell .sidebar [data-module="country-setup"] .nav-icon { background: #32ade6; }
   .home-sidebar-shell .sidebar [data-module="permissions"] .nav-icon { background: #ff3b30; }
   .home-sidebar-shell .sidebar [data-module="tutorials"] .nav-icon { background: #af52de; }

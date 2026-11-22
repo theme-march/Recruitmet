@@ -38,6 +38,7 @@ export async function authorizeApi(route: string, request: Request) {
   const session = await getSession();
   if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
   const superAdmin = toAppRole(session.user.role.name) === "SUPER_ADMIN";
+  if (route === "admin/impersonate" && request.method === "DELETE") return;
   if (route.startsWith("admin/")) { requireSuperAdmin(session); return; }
   if (route.startsWith("auth/") || ["me", "nav-counts"].includes(route)) return;
   const url = new URL(request.url);
@@ -69,9 +70,10 @@ export async function authorizeApi(route: string, request: Request) {
   const fixed: Record<string, string> = {
     agents: "agents", demands: "office-vendor", "countries": "country-setup", "country-packages": "country-setup", settings: "country-setup",
     "all-candidates": "call-center", candidates: "call-center", "candidate-options": "call-center", "work-calls": "call-center", leads: "call-center", search: "call-center", "officer-dashboard": "call-center",
+    transfers: "call-center",
     interviews: "registration", "interview-schedules": "registration",
     "payment-collection": "payment-collection", payments: "payment-collection",
-    "passport-handover": "call-center",
+    "passport-handover": "passport-handover",
     "dubai-documents": "document", documents: "document", tutorials: "tutorials",
     flights: "flights", notifications: "notifications", "master-data": "master-data", reports: "reports",
   };
@@ -106,6 +108,14 @@ export async function authorizeApi(route: string, request: Request) {
     action = reading ? "read" : "edit";
   }
   if (root === "agents") {
+    // Allow any authenticated user to read the agents list (needed for the
+    // "Select Agent Partner" dropdown when creating candidates). Full agents
+    // module permission is still required for writes / profile edits.
+    if (route === "agents" && reading) {
+      const canAgents = await can(session, "agents", "read");
+      const canCallCenter = await can(session, "call-center", "read");
+      if (canAgents || canCallCenter) return;
+    }
     if (route === "agents/[id]/profile-image") action = "edit";
     if (body.enablePortalLogin === true || body.portalPassword || body.portalEmail) requireSuperAdmin(session);
     if (intent === "record-candidate-payment" || body.payoutAmount) await requirePermission(session, "payment-collection", "create");

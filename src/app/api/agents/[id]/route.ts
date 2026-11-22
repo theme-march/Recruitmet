@@ -2,17 +2,21 @@ import { recordDeposit, resolvePaymentFile } from "@/features/payments/service";
 import { placeException, releaseFileHold } from "@/features/exceptions/service";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("agents/[id]", GETHandler);
+export const POST = withApiAccess("agents/[id]", PATCHHandler);
 export const PATCH = withApiAccess("agents/[id]", PATCHHandler);
 export const DELETE = withApiAccess("agents/[id]", DELETEHandler);
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { can, requireSuperAdmin } from "@/lib/authorization";
+import { isAgentAssignedToOfficer } from "@/server/data/agents";
 import { AppError, errorResponse } from "@/lib/errors";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { privateStorage } from "@/server/storage";
 import { assertPortalEmailAvailable } from "@/lib/agent-portal-account";
+import { toAppRole } from "@/lib/roles";
 
 const updateAgentSchema = z.object({
   action: z.string().optional(),
@@ -61,6 +65,13 @@ const updateAgentSchema = z.object({
   reason: z.string().optional(),
   note: z.string().optional(),
   expectedRelease: z.string().optional(),
+  // Candidate Submission Fields
+  fullName: z.string().optional(),
+  passportNumber: z.string().optional(),
+  passportNo: z.string().optional(),
+  profession: z.string().optional(),
+  gender: z.string().optional(),
+  targetCountry: z.string().optional(),
 });
 
 async function GETHandler(_: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -85,8 +96,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       agent = await prisma.agent.findFirst({
         where: {
           OR: [
-            { name: { equals: decoded, mode: "insensitive" } },
-            { code: { equals: decoded, mode: "insensitive" } },
+            { name: decoded },
+            { code: decoded },
           ],
         },
       });
@@ -96,14 +107,42 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       throw new AppError("NOT_FOUND", "Agent partner not found.", 404);
     }
 
-    // 1. Fetch all files referred by this agent
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isAccountant = appRole === "ACCOUNTS";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+    if (isProcessingOfficer) {
+      const isAllowed = await isAgentAssignedToOfficer(session.userId, agent.id);
+      if (!isAllowed) {
+        const canRead = await can(session, "agents", "read");
+        if (!canRead) {
+          throw new AppError("FORBIDDEN", "Access Denied: You are not assigned to candidates under this agent.", 403);
+        }
+      }
+    }
+
+    // 1. Fetch files referred by this agent (scoped to officer if Processing Officer)
     const files = await prisma.processingFile.findMany({
       where: {
-        OR: [
-          { agent: agent.name },
-          { agent: agent.code },
-          { candidate: { source: agent.name } },
-          { candidate: { source: agent.code } },
+        ...(isProcessingOfficer
+          ? {
+              OR: [
+                { assignedToId: session.userId },
+                { candidate: { assignedToId: session.userId } },
+              ],
+            }
+          : {}),
+        AND: [
+          {
+            OR: [
+              { agent: agent.name },
+              { agent: agent.code },
+              { candidate: { source: agent.name } },
+              { candidate: { source: agent.code } },
+            ],
+          },
         ],
       },
       include: {
@@ -145,6 +184,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
             method: true,
             reference: true,
             status: true,
+            collector: true,
+            collectedAt: true,
             createdAt: true,
           },
           orderBy: { createdAt: "desc" },
@@ -156,10 +197,24 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     // 2. Fetch all interviews associated with candidates of this agent
     const agentInterviews = await prisma.interview.findMany({
       where: {
-        OR: [
-          { candidate: { source: agent.name } },
-          { candidate: { source: agent.code } },
-          { candidate: { files: { some: { OR: [{ agent: agent.name }, { agent: agent.code }] } } } },
+        ...(isProcessingOfficer
+          ? {
+              candidate: {
+                OR: [
+                  { assignedToId: session.userId },
+                  { files: { some: { assignedToId: session.userId } } },
+                ],
+              },
+            }
+          : {}),
+        AND: [
+          {
+            OR: [
+              { candidate: { source: agent.name } },
+              { candidate: { source: agent.code } },
+              { candidate: { files: { some: { OR: [{ agent: agent.name }, { agent: agent.code }] } } } },
+            ],
+          },
         ],
       },
       include: {
@@ -169,8 +224,61 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     });
 
     // 3. Also fetch available candidates (for the "Link Candidate" modal search)
+    // Only candidates who are NOT already with this agent, and NOT actively running under another agent
     const availableCandidates = await prisma.candidate.findMany({
       take: 50,
+      where: {
+        ...(isProcessingOfficer
+          ? {
+              OR: [
+                { assignedToId: session.userId },
+                { files: { some: { assignedToId: session.userId } } },
+              ],
+            }
+          : {}),
+        NOT: [
+          // 1. Exclude candidates already linked to this agent
+          { source: agent.name },
+          { source: agent.code },
+          { files: { some: { OR: [{ agent: agent.name }, { agent: agent.code }] } } },
+          // 2. Exclude candidates with an ACTIVE processing file under another agent
+          {
+            files: {
+              some: {
+                status: "ACTIVE",
+                agent: { not: null },
+                NOT: [
+                  { agent: "Direct" },
+                  { agent: "Direct Office" },
+                  { agent: "Direct Walk-in" },
+                  { agent: "" },
+                  { agent: agent.name },
+                  { agent: agent.code },
+                ],
+              },
+            },
+          },
+          // 3. Exclude candidates whose source is another registered agent
+          {
+            AND: [
+              { source: { not: null } },
+              {
+                NOT: [
+                  { source: "Direct" },
+                  { source: "Direct Office" },
+                  { source: "Direct Walk-in" },
+                  { source: "Website" },
+                  { source: "Website Referral" },
+                  { source: "Walk-in" },
+                  { source: "" },
+                  { source: agent.name },
+                  { source: agent.code },
+                ],
+              },
+            ],
+          },
+        ],
+      },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
@@ -197,11 +305,23 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     const linkedCandidateIds = new Set(files.map((f) => f.candidateId));
     const extraCandidates = await prisma.candidate.findMany({
       where: {
-        OR: [
-          { source: agent.name },
-          { source: agent.code },
+        ...(isProcessingOfficer
+          ? {
+              OR: [
+                { assignedToId: session.userId },
+                { files: { some: { assignedToId: session.userId } } },
+              ],
+            }
+          : {}),
+        AND: [
+          {
+            OR: [
+              { source: agent.name },
+              { source: agent.code },
+            ],
+          },
+          { id: { notIn: Array.from(linkedCandidateIds) } },
         ],
-        id: { notIn: Array.from(linkedCandidateIds) },
       },
       include: {
         interviews: {
@@ -225,7 +345,18 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
     const countryMap: Record<
       string,
-      { country: string; candidateCount: number; totalPackage: number; totalCollected: number; totalDue: number; totalAdvance: number; inProcess: number; completed: number }
+      {
+        country: string;
+        candidateCount: number;
+        totalPackage: number;
+        totalCollected: number;
+        totalDue: number;
+        totalAdvance: number;
+        inProcess: number;
+        completed: number;
+        onHold: number;
+        returned: number;
+      }
     > = {};
 
     let grandTotalCollected = 0;
@@ -244,8 +375,10 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
     const candidateLedger = files.map((f) => {
       const isHold = f.status === "HOLD";
+      const isReturned = f.status === "RETURNED" || f.status === "CANCELLED" || f.status === "REJECTED";
       const isCompleted =
         !isHold &&
+        !isReturned &&
         (f.status === "COMPLETED" ||
         f.currentStage === "Flight" ||
         f.flights.length > 0);
@@ -256,9 +389,13 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
         ? Number(f.contractPackage)
         : defaultCountryPrice;
       const discount = Number(f.discount || 0);
-      const candidatePackage = Math.max(0, grossPackage - discount);
+      const netPackage = Math.max(0, grossPackage - discount);
       const candidatePaid = f.payments.reduce((sum, p) => sum + Number(p.amount), 0);
-      const dueAmount = Math.max(0, candidatePackage - candidatePaid);
+
+      // Financial calculations:
+      // If returned/cancelled, contract is terminated and due is 0. Package equals settled paid amount (or 0).
+      const candidatePackage = isReturned ? candidatePaid : netPackage;
+      const dueAmount = isReturned ? 0 : Math.max(0, candidatePackage - candidatePaid);
       const advanceAmount = Math.max(0, candidatePaid - candidatePackage);
 
       grandTotalCollected += candidatePaid;
@@ -276,6 +413,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           totalAdvance: 0,
           inProcess: 0,
           completed: 0,
+          onHold: 0,
+          returned: 0,
         };
       }
 
@@ -287,13 +426,19 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
       if (isCompleted) {
         countryMap[normCountry].completed += 1;
+      } else if (isHold) {
+        countryMap[normCountry].onHold = (countryMap[normCountry].onHold || 0) + 1;
+      } else if (isReturned) {
+        countryMap[normCountry].returned = (countryMap[normCountry].returned || 0) + 1;
       } else {
         countryMap[normCountry].inProcess += 1;
       }
 
-      const completionStatus = isHold ? "Hold" : isCompleted ? "Completed" : "Incomplete";
+      const completionStatus = isHold ? "Hold" : isReturned ? "Returned" : isCompleted ? "Completed" : "Incomplete";
       const completionNote = isHold
         ? "⏸️ Placed on Hold"
+        : isReturned
+        ? "↩️ File Returned / Cancelled"
         : isCompleted
         ? (f.flights.length > 0 ? "✈️ Flight Scheduled / Done" : "✅ Visa Stamped & Approved")
         : `⏳ Stage: ${f.currentStage || "Passport Entry"}`;
@@ -544,6 +689,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           type: p.type,
           method: p.method || "Cash",
           reference: p.reference || "N/A",
+          collector: p.collector || null,
+          collectedAt: p.collectedAt ? p.collectedAt.toISOString() : p.createdAt.toISOString(),
           createdAt: p.createdAt.toISOString(),
         })),
         paymentHistory: f.payments.map((p) => ({
@@ -553,6 +700,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           type: p.type,
           method: p.method || "Cash",
           reference: p.reference || "N/A",
+          collector: p.collector || null,
+          collectedAt: p.collectedAt ? p.collectedAt.toISOString() : p.createdAt.toISOString(),
           createdAt: p.createdAt.toISOString(),
         })),
         createdAt: f.createdAt.toISOString(),
@@ -573,6 +722,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           totalAdvance: 0,
           inProcess: 0,
           completed: 0,
+          onHold: 0,
+          returned: 0,
         };
       }
       countryMap[normCountry].candidateCount += 1;
@@ -643,7 +794,9 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
     const totalCandidates = fullCandidateLedger.length;
     const completedCount = fullCandidateLedger.filter((c) => c.isCompleted).length;
-    const incompleteCount = totalCandidates - completedCount;
+    const onHoldCount = fullCandidateLedger.filter((c) => c.status === "HOLD").length;
+    const returnedCount = fullCandidateLedger.filter((c) => c.status === "RETURNED" || c.status === "CANCELLED" || c.status === "REJECTED").length;
+    const incompleteCount = fullCandidateLedger.filter((c) => !c.isCompleted && c.status !== "HOLD" && c.status !== "RETURNED" && c.status !== "CANCELLED" && c.status !== "REJECTED").length;
     const completionPercentage = totalCandidates > 0 ? Math.round((completedCount / totalCandidates) * 100) : 0;
     const activeDossiers = files.filter((f) => f.status === "ACTIVE").length;
     const completedFlights = files.filter((f) => f.status === "COMPLETED" || f.currentStage === "Flight").length;
@@ -785,6 +938,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           totalCandidates,
           completedCount,
           incompleteCount,
+          onHoldCount,
+          returnedCount,
           completionPercentage,
           activeDossiers,
           completedFlights,
@@ -848,7 +1003,121 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     }
     if (!agent) throw new AppError("NOT_FOUND", "Agent not found.", 404);
 
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isAccountant = appRole === "ACCOUNTS";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+    if (isProcessingOfficer) {
+      const isAllowed = await isAgentAssignedToOfficer(session.userId, agent.id);
+      if (!isAllowed) {
+        const canEdit = await can(session, "agents", "edit");
+        if (!canEdit) {
+          throw new AppError("FORBIDDEN", "Access Denied: You cannot modify agents outside your assignment.", 403);
+        }
+      }
+      if (input.fileId) {
+        const f = await prisma.processingFile.findUnique({ where: { id: input.fileId }, select: { assignedToId: true } });
+        if (f && f.assignedToId !== session.userId) {
+          throw new AppError("FORBIDDEN", "Access Denied: You cannot modify candidate files assigned to another officer.", 403);
+        }
+      }
+      if (input.enablePortalLogin || input.portalPassword || input.portalEmail) {
+        throw new AppError("FORBIDDEN", "Only Super Administrators can configure portal credentials.", 403);
+      }
+    }
+
     const currentRule = (agent.commissionRule as Record<string, unknown>) || {};
+
+    // 00. Agent Candidate Submission Action
+    if (input.action === "submit-candidate") {
+      const fullName = (input.fullName || "").trim();
+      const phone = (input.phone || "").trim();
+      const passportNo = (input.passportNumber || input.passportNo || "").trim();
+      const profession = (input.profession || "General Worker").trim();
+      const targetCountry = (input.targetCountry || input.country || "Saudi Arabia").trim();
+
+      if (!fullName) throw new AppError("VALIDATION", "Candidate full name is required.", 422);
+      if (!phone) throw new AppError("VALIDATION", "Candidate phone number is required.", 422);
+
+      const identifiers: any[] = [{ phone }];
+      if (passportNo) identifiers.push({ passportNo });
+
+      const duplicate = await prisma.candidate.findFirst({
+        where: { OR: identifiers },
+      });
+      if (duplicate) {
+        throw new AppError("DUPLICATE_CANDIDATE", `A candidate with this phone or passport already exists (${duplicate.candidateNo} - ${duplicate.fullName}).`, 409);
+      }
+
+      const suffix = Date.now().toString().slice(-7);
+      const normCountry = targetCountry.includes("Saudi") ? "Saudi Arabia" : targetCountry.includes("Dubai") ? "Dubai" : targetCountry;
+
+      const created = await prisma.$transaction(async (tx) => {
+        const candidate = await tx.candidate.create({
+          data: {
+            candidateNo: `CAN-${suffix}`,
+            registrationNo: `REG-${suffix}`,
+            fullName,
+            phone,
+            passportNo: passportNo || null,
+            preferredCountry: normCountry,
+            profession,
+            source: agent.name,
+            status: "PENDING",
+            officeId: null,
+          },
+        });
+
+        const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
+        const pf = await tx.processingFile.create({
+          data: {
+            fileNo,
+            candidateId: candidate.id,
+            country: normCountry,
+            currentStage: "Agent Submission",
+            status: "PENDING",
+            profession,
+            agent: agent.name,
+            assignedToId: null, // Pending staff approval
+            officeId: null,
+          },
+        });
+
+        if (passportNo) {
+          await tx.passportProcess.create({
+            data: {
+              fileId: pf.id,
+              passportNumber: passportNo,
+              passportType: "Ordinary",
+              issueDate: new Date("2023-01-01"),
+              expiryDate: new Date("2033-01-01"),
+              nationality: "BANGLADESHI",
+              verificationStatus: "Pending",
+            },
+          });
+        }
+
+        await tx.activityLog.create({
+          data: {
+            userId: session.userId,
+            module: "Agent",
+            recordId: candidate.id,
+            action: "AGENT_SUBMIT_CANDIDATE",
+            summary: `Agent ${agent.name} submitted candidate ${fullName} (${normCountry}) - Pending Approval`,
+          },
+        });
+
+        return { candidate, processingFile: pf };
+      });
+
+      return Response.json({
+        ok: true,
+        data: created,
+        message: `Candidate ${fullName} submitted successfully! Your submission has been routed to agency operations for approval.`,
+      });
+    }
 
     // 0. Update Candidate Interview Result & Notes
     if (input.action === "update-interview" && (input.interviewId || input.candidateId)) {
@@ -961,13 +1230,14 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           { candidate: { source: agent.name } }, { candidate: { source: agent.code } }],
       }, select: { id: true } });
       if (!belongs) throw new AppError("NOT_FOUND", "Candidate file is not linked to this agent.", 404);
+      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
       const payment = await recordDeposit({
         fileId: file.id, candidateId: file.candidateId, amount: input.amount,
         type: input.paymentType?.trim() || input.title?.trim() || "Candidate Payment Deposit",
         method: input.paymentMethod || input.method || "Cash at Office", reference: input.reference || undefined,
         collectedAt: input.collectedAt || undefined, note: input.paymentNote || input.description || undefined,
         voucher: input.documentUrl || input.fileData || undefined, fileName: input.fileName || undefined,
-      }, request.headers.get("idempotency-key") || "", session);
+      }, idempotencyKey, session);
       return NextResponse.json({ ok: true, message: "Payment recorded successfully.", data: payment });
     }
 
@@ -1029,20 +1299,68 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     // 1. Link / Assign a Candidate File to this Agent
     if (input.action === "link-candidate" && (input.fileId || input.candidateId)) {
       let candId = input.candidateId;
+      const thisAgentName = (agent.name || "").toLowerCase().trim();
+      const thisAgentCode = (agent.code || "").toLowerCase().trim();
+
       if (input.fileId) {
-        const fileRec = await prisma.processingFile.update({
+        const fileRec = await prisma.processingFile.findUnique({
+          where: { id: input.fileId },
+          select: { id: true, fileNo: true, candidateId: true, agent: true, status: true, country: true },
+        });
+        if (!fileRec) throw new AppError("NOT_FOUND", "Processing file not found.", 404);
+
+        const curAgent = (fileRec.agent || "").toLowerCase().trim();
+        const isCurDirect = /^(direct|direct office|direct walk-in|walk-in|website|website referral|)$/i.test(curAgent);
+
+        // If file already has an active agent that is NOT this agent, block!
+        if (curAgent && curAgent !== thisAgentName && curAgent !== thisAgentCode && !isCurDirect && fileRec.status === "ACTIVE") {
+          throw new AppError(
+            "CONFLICT",
+            `Candidate file (${fileRec.fileNo} - ${fileRec.country}) is actively in progress under Agent "${fileRec.agent}". A candidate cannot be linked to multiple agents simultaneously!`,
+            409
+          );
+        }
+
+        await prisma.processingFile.update({
           where: { id: input.fileId },
           data: { agent: agent.name },
-          select: { candidateId: true },
         });
-        if (!candId && fileRec.candidateId) candId = fileRec.candidateId;
+        if (!candId) candId = fileRec.candidateId;
       }
+
       if (candId) {
+        // Also verify the candidate does not have an ACTIVE file running under another agent
+        const anotherActiveFile = await prisma.processingFile.findFirst({
+          where: {
+            candidateId: candId,
+            status: "ACTIVE",
+            agent: { not: null },
+            NOT: [
+              { agent: agent.name },
+              { agent: agent.code },
+              { agent: "Direct" },
+              { agent: "Direct Office" },
+              { agent: "Direct Walk-in" },
+              { agent: "" },
+            ],
+          },
+          select: { fileNo: true, country: true, agent: true },
+        });
+
+        if (anotherActiveFile) {
+          throw new AppError(
+            "CONFLICT",
+            `Candidate has an active file (${anotherActiveFile.fileNo} - ${anotherActiveFile.country}) in progress under Agent "${anotherActiveFile.agent}". Multiple active agents for one candidate are strictly prohibited!`,
+            409
+          );
+        }
+
         await prisma.candidate.update({
           where: { id: candId },
           data: { source: agent.name },
         }).catch(() => {});
       }
+
       return NextResponse.json({
         ok: true,
         message: `Candidate file successfully assigned to Agent "${agent.name}"!`,
@@ -1389,6 +1707,7 @@ async function DELETEHandler(_: Request, { params }: { params: Promise<{ id: str
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    requireSuperAdmin(session);
 
     const { id } = await params;
     let existing = await prisma.agent.findUnique({ where: { id }, include: { profileImage: true } });

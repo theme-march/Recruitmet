@@ -6,6 +6,7 @@ import { AppError } from "@/lib/errors";
 import { requirePermission, officeScope } from "@/lib/authorization";
 import { paymentScope } from "@/lib/data-scope";
 import { depositSchema, paymentIdentity } from "@/lib/payment-policy";
+import { toAppRole } from "@/lib/roles";
 import type { AwaitedSession } from "@/lib/types";
 import type { z } from "zod";
 import type { paymentCreateSchema, refundSchema } from "./schemas";
@@ -25,8 +26,26 @@ export async function recordDeposit(raw: unknown, key: string, session: Session)
   await requirePermission(session, "payment-collection", "create");
   const input = depositSchema.parse(raw);
   const file = await resolvePaymentFile(session, input.fileId, input.candidateId);
+
+  // Financial Shield: Verify that the user is Super Admin, dedicated Accounts/Cashier, Processing Officer, or the assigned file officer
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isSuper = roleName === "Super Administrator" || appRole === "SUPER_ADMIN";
+  const roleLower = roleName.toLowerCase();
+  const isAccountsOfficer = appRole === "ACCOUNTS" || roleLower.includes("account") || roleLower.includes("cashier");
+  const isProcessingOfficer = appRole === "PROCESSING_OFFICER" || roleLower.includes("processing") || roleLower.includes("officer");
+  const isAssignedOfficer = !file.assignedToId || file.assignedToId === session.userId;
+
+  if (!isSuper && !isAccountsOfficer && !isAssignedOfficer && !isProcessingOfficer) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Financial Integrity Shield: You can only record deposits/payments for candidates assigned to your own profile, unless you are an authorized Processing Officer, Accounts Officer or Super Administrator.",
+      403
+    );
+  }
+  const effectiveKey = key && key.trim().length >= 12 && key.trim().length <= 200 ? key.trim() : randomUUID();
   let identity: ReturnType<typeof paymentIdentity>;
-  try { identity = paymentIdentity(session.userId, key, input); }
+  try { identity = paymentIdentity(session.userId, effectiveKey, input); }
   catch { throw new AppError("IDEMPOTENCY_REQUIRED", "A unique Idempotency-Key header is required.", 422); }
   const replay = (payment: NonNullable<Awaited<ReturnType<typeof prisma.payment.findUnique>>>) => {
     if (payment.requestHash !== identity.requestHash || payment.fileId !== file.id) {

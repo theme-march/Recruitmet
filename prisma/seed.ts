@@ -8,8 +8,8 @@ const actions = ["View", "Add", "Edit", "Delete", "Export", "Assign", "Print", "
 
 const seedUsers = [
   ["admin@orbit.com", "admin", "EMP-000", "Ahmed Rahman", "Admin@123", "Super Administrator"],
-  ["callcenter@orbit.com", "callcenter", "EMP-001", "Office Operations Officer", "Admin@123", "Office Operations"],
-  ["sadia@orbit.com", "sadia", "EMP-002", "Sadia Islam", "Orbit@2026Demo", "Office Operations"],
+  ["sadia@orbit.com", "sadia", "EMP-002", "Sadia Islam", "Admin@123", "Processing Officer"],
+  ["accountant@orbit.com", "accountant1", "EMP-003", "Tanvir Ahmed (Accountant 1)", "Admin@123", "Accounts & Cashier"],
 ];
 
 const candidates = [
@@ -94,52 +94,43 @@ async function main() {
     });
   }
 
-  // Create the built-in office role without replacing existing role IDs or grants.
+  // Create the core system roles
   const superAdminRole = await db.role.upsert({
     where: { name: "Super Administrator" },
     update: { description: "Full system, role and permission access" },
     create: { name: "Super Administrator", description: "Full system, role and permission access" },
   });
 
-  const existingOfficeRole = await db.role.findFirst({
-    where: { name: { in: [...officeRoleNames] } },
-    orderBy: { createdAt: "asc" },
-  });
-  const officeOperationsRole = await db.role.upsert({
-    where: { name: existingOfficeRole?.name ?? APP_ROLES.CALL_CENTER },
-    update: { description: "Office Operations Panel Access" },
-    create: { name: APP_ROLES.CALL_CENTER, description: "Office Operations Panel Access" },
+  const processingRole = await db.role.upsert({
+    where: { name: "Processing Officer" },
+    update: { description: "Handles candidate processing stages (Medical, MOFA, Visa Stamping, BMET, Flight) for assigned destination dossiers." },
+    create: { name: "Processing Officer", description: "Handles candidate processing stages (Medical, MOFA, Visa Stamping, BMET, Flight) for assigned destination dossiers." },
   });
 
-  // Never remove custom roles or their grants when rerunning seed.
-  // Initialize permissions only on first creation of the default role.
-  const initializePermissions = (await db.rolePermission.count({ where: { roleId: officeOperationsRole.id } })) === 0 && (await db.user.count()) === 0;
-  if (initializePermissions) {
-  // Set permissions for Office Operations role
+  const accountsRole = await db.role.upsert({
+    where: { name: "Accounts & Cashier" },
+    update: { description: "Manages financial ledger, records candidate payment deposits, and handles vouchers and receipts." },
+    create: { name: "Accounts & Cashier", description: "Manages financial ledger, records candidate payment deposits, and handles vouchers and receipts." },
+  });
 
-  for (const module of modules) {
-    for (const action of actions) {
-      const permission = await db.permission.upsert({
-        where: { module_page_action: { module, page: "*", action } },
-        update: {},
-        create: { module, page: "*", action },
-      });
-      await db.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId: officeOperationsRole.id, permissionId: permission.id } },
-        update: {},
-        create: { roleId: officeOperationsRole.id, permissionId: permission.id },
-      });
-    }
-  }
+  const dataEntryRole = await db.role.upsert({
+    where: { name: "Data Entry / Front Desk" },
+    update: { description: "Front desk intake, candidate registration, and lead follow-up." },
+    create: { name: "Data Entry / Front Desk", description: "Front desk intake, candidate registration, and lead follow-up." },
+  });
 
-  }
-  // Seed default 2 users
+  const roleIdMap: Record<string, string> = {
+    "Super Administrator": superAdminRole.id,
+    "Processing Officer": processingRole.id,
+    "Accounts & Cashier": accountsRole.id,
+    "Data Entry / Front Desk": dataEntryRole.id,
+  };
+
+  // Seed default users
   for (const [email, username, employeeId, name, plainPassword, roleName] of seedUsers) {
-    // Provision the owner only on an uninitialized installation. Rerunning seed
-    // must never add a second privileged account to an existing system.
     if (roleName === "Super Administrator" && await db.user.findFirst({ where: { role: { name: { in: ["SUPER_ADMIN", APP_ROLES.SUPER_ADMIN] } } } })) continue;
     const passwordHash = await bcrypt.hash(plainPassword, 12);
-    const assignedRoleId = roleName === "Super Administrator" ? superAdminRole.id : officeOperationsRole.id;
+    const assignedRoleId = roleIdMap[roleName] || processingRole.id;
     await db.user.upsert({
       where: { email },
       update: {},
@@ -149,7 +140,7 @@ async function main() {
 
   // Preserve staff accounts and their access assignments.
   // Seed candidates, interviews, and work calls
-  const defaultOfficer = await db.user.findFirst({ where: { roleId: officeOperationsRole.id } });
+  const defaultOfficer = await db.user.findFirst({ where: { roleId: processingRole.id } });
 
   const schedule1 = await db.interviewSchedule.upsert({
     where: { id: "sched-demo-1" },
@@ -253,5 +244,5 @@ async function main() {
 }
 
 main()
-  .then(() => console.log("Database seeded with Super Administrator and Office Operations roles"))
+  .then(() => console.log("Database seeded with core roles (Super Administrator, Processing Officer, Accounts & Cashier)"))
   .finally(() => db.$disconnect());

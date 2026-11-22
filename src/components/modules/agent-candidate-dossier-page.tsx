@@ -136,7 +136,15 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
         discount: fileData.discount,
         previouslyPaid,
         totalPaid: runningPaid,
-        officerName: "Central Accounts",
+        officerName: (p as any).collector || "Central Accounts",
+        collectorName: (p as any).collector || "Central Accounts",
+        collectorRole: ((p as any).collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
+        collectorBranch: "Dhaka Head Office",
+        receivingAccount: p.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : p.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet"
+          : "Dhaka Head Office · Cash Drawer",
         notes: p.note || p.notes || (p.type === "MAD" ? "BMET Manpower & Final Processing Fee Settlement" : undefined),
         dob: formattedDob,
       };

@@ -7,6 +7,7 @@ import { can } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { Prisma } from "@prisma/client";
 
 const optionalText = z.string().trim().max(500).optional().default("");
@@ -74,6 +75,8 @@ async function GETHandler(request: Request) {
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     if (!(await can(session, "call-center", "View"))) throw new AppError("FORBIDDEN", "View permission is required.", 403);
     const url = new URL(request.url);
+    const roleName = session.user?.role?.name || "";
+    const isSuper = roleName === "Super Administrator" || roleName === "SUPER_ADMIN" || toAppRole(roleName) === "SUPER_ADMIN";
     const q = (url.searchParams.get("q") ?? "").trim();
     const country = url.searchParams.get("country") || undefined;
     const callStatus = url.searchParams.get("callStatus") || undefined;
@@ -106,6 +109,7 @@ async function GETHandler(request: Request) {
         ...(priority ? { priority } : {}),
         ...(phone ? { phone: { contains: phone } } : {}),
         ...(q ? { OR: [{ leadNo: { contains: q } }, { fullName: { contains: q } }, { phone: { contains: q } }, { country: { contains: q } }] } : {}),
+        ...(!isSuper ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {}),
       },
       include: {
         assignedTo: true,
@@ -192,8 +196,18 @@ async function POSTHandler(request: Request) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-    if (!(await can(session, "call-center", "Add"))) throw new AppError("FORBIDDEN", "Add permission is required.", 403);
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuper = appRole === "SUPER_ADMIN";
+    const isManager = appRole === "PROCESSING_OFFICER";
+    const isFrontDesk = appRole === "CALL_CENTER";
+
+    const canCreate = isSuper || isManager || isFrontDesk || (await can(session, "call-center", "Add")) || (await can(session, "files", "create"));
+    if (!canCreate) throw new AppError("FORBIDDEN", "Add permission is required.", 403);
+
     const input = schema.parse(await request.json());
+    const targetAssignedToId = isManager ? session.userId : ((input as any).assignedToId || session.userId);
+
     const schedule = input.interviewScheduleId ? await prisma.interviewSchedule.findUnique({ where: { id: input.interviewScheduleId } }) : null;
     if (input.interviewScheduleId && !schedule) throw new AppError("SCHEDULE_NOT_FOUND", "Selected interview schedule was not found.", 404);
     const primaryFollowUp = validDate(input.followUpDate) ?? validDate(input.followUp1);
@@ -232,6 +246,7 @@ async function POSTHandler(request: Request) {
             education: input.education || null,
             status: "ACTIVE",
             source: input.agent || input.callSource || "Direct",
+            assignedToId: targetAssignedToId,
             officeId: session.user.officeId || null,
           },
         });
@@ -250,6 +265,7 @@ async function POSTHandler(request: Request) {
             maritalStatus: input.maritalStatus || candidate.maritalStatus || null,
             education: input.education || candidate.education || null,
             source: input.agent || input.callSource || candidate.source || "Direct",
+            ...(isManager ? { assignedToId: session.userId } : {}),
           },
         });
       }
@@ -267,10 +283,21 @@ async function POSTHandler(request: Request) {
           profession: input.workCategory || input.expertIn || "General Worker",
           company: input.company || schedule?.company || (countryNormalized === "Saudi Arabia" ? "Saudi Binladen Group" : "Dubai Workforce Co."),
           agent: input.agent || input.callSource || "Direct",
-          assignedToId: session.userId,
+          assignedToId: targetAssignedToId,
           officeId: session.user.officeId || null,
         },
       });
+
+      if (targetAssignedToId) {
+        await tx.fileAssignment.create({
+          data: {
+            fileId: processingFile.id,
+            officerId: targetAssignedToId,
+            assignedBy: session.userId,
+            reason: isManager ? "Initial candidate registration by processing manager" : "Assigned upon creation",
+          },
+        });
+      }
 
       if (input.passportNo) {
         const existingPp = await tx.passportProcess.findFirst({

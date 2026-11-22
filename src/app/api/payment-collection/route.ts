@@ -6,6 +6,7 @@ import { AppError, errorResponse } from "@/lib/errors";
 import { recordDeposit, resolvePaymentFile } from "@/features/payments/service";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 
 async function GETHandler(request: Request) {
   try {
@@ -20,27 +21,79 @@ async function GETHandler(request: Request) {
     const country = url.searchParams.get("country") ?? "";
     const agent = url.searchParams.get("agent") ?? "";
     const stage = url.searchParams.get("stage") ?? "";
+    const accountant = url.searchParams.get("accountant") ?? "";
+    const desk = url.searchParams.get("desk") ?? ""; // 'my' | 'all' | 'unassigned'
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize")) || 20));
 
-    const [files, dbCountries] = await Promise.all([
+    const appRole = toAppRole(session.user.role.name);
+    const isSuper = appRole === "SUPER_ADMIN";
+    const isAccountsOfficer = appRole === "ACCOUNTS";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+    const whereFile: any = {
+      ...officeScope(session),
+    };
+
+    if (isProcessingOfficer) {
+      whereFile.assignedToId = session.userId;
+    } else if (isAccountsOfficer && !isSuper) {
+      if (desk === "my") {
+        whereFile.candidate = { assignedAccountantId: session.userId };
+      } else if (desk === "unassigned") {
+        whereFile.candidate = { assignedAccountantId: null };
+      }
+      // Counter Cashier Desk: by default or if desk="all", can browse all files to accept walk-in payments
+    } else if (accountant) {
+      whereFile.candidate = { assignedAccountantId: accountant };
+    } else if (desk === "my") {
+      whereFile.candidate = { assignedAccountantId: session.userId };
+    } else if (desk === "unassigned") {
+      whereFile.candidate = { assignedAccountantId: null };
+    }
+
+    const [files, dbCountries, dbAccountants] = await Promise.all([
       prisma.processingFile.findMany({
-        where: officeScope(session),
+        where: whereFile,
         orderBy: { updatedAt: "desc" },
         take: 5000,
         include: {
-          candidate: true,
+          candidate: {
+            include: {
+              assignedAccountant: {
+                select: { id: true, name: true },
+              },
+            },
+          },
           passport: true,
           visas: true,
           manpower: true,
           companyRecord: true,
-          assignedTo: { select: { name: true } },
+          assignedTo: { select: { id: true, name: true } },
           office: { select: { name: true } },
           payments: { orderBy: { createdAt: "desc" }, include: { refunds: true } },
+          workflowEvents: {
+            where: { stage: "DISCOUNT_REQUEST", status: "PENDING" },
+            take: 1,
+            select: { id: true, stage: true, status: true, completedBy: true, data: true, createdAt: true },
+          },
         },
       }),
       prisma.country.findMany({
         where: { active: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.user.findMany({
+        where: {
+          ...officeScope(session),
+          status: "ACTIVE",
+          agentId: null,
+          OR: [
+            { role: { name: { contains: "Account" } } },
+            { role: { name: { contains: "Cashier" } } },
+          ],
+        },
+        select: { id: true, name: true, role: { select: { id: true, name: true } } },
         orderBy: { name: "asc" },
       }),
     ]);
@@ -90,6 +143,15 @@ async function GETHandler(request: Request) {
       const companyName = file.company || file.companyRecord?.name || file.manpower?.[0]?.company || "Almarai";
       const professionName = file.profession || file.visas?.[0]?.profession || file.candidate?.profession || file.manpower?.[0]?.profession || "General Worker";
 
+      const pendingDiscountEvent = file.workflowEvents?.[0];
+      const pendingDiscountRequest = pendingDiscountEvent ? {
+        id: pendingDiscountEvent.id,
+        requestedDiscount: Number((pendingDiscountEvent.data as any)?.requestedDiscount || 0),
+        reason: String((pendingDiscountEvent.data as any)?.reason || ""),
+        requestedByName: pendingDiscountEvent.completedBy || "Processing Officer",
+        createdAt: pendingDiscountEvent.createdAt.toISOString(),
+      } : null;
+
       return {
         id: file.id,
         fileNo: file.fileNo,
@@ -103,6 +165,11 @@ async function GETHandler(request: Request) {
         country: normalizedCountry,
         rawCountry,
         officer: file.assignedTo?.name ?? "Unassigned",
+        officerId: file.assignedToId ?? null,
+        assignedAccountantId: file.candidate.assignedAccountantId ?? null,
+        assignedAccountantName: file.candidate.assignedAccountant?.name ?? "Unassigned",
+        isAssignedToMe: file.candidate.assignedAccountantId === session.userId,
+        canCollect: isSuper || isAccountsOfficer || isProcessingOfficer || (file.candidate.assignedAccountantId ? file.candidate.assignedAccountantId === session.userId : true),
         agent: file.agent && file.agent !== "N/A" ? file.agent : "Direct Walk-in",
         office: file.office?.name ?? "Head Office",
         company: companyName,
@@ -118,6 +185,7 @@ async function GETHandler(request: Request) {
         packageTitle: file.packageTitle || null,
         dueAmount,
         advanceAmount,
+        pendingDiscountRequest,
         dueDate: latest?.dueDate?.toISOString() ?? null,
         lastPaymentAt: latest?.collectedAt?.toISOString() ?? null,
         paymentCount: file.payments.length,
@@ -128,6 +196,7 @@ async function GETHandler(request: Request) {
           type: p.type,
           method: p.method || "Cash at Office",
           reference: p.reference || "N/A",
+          collector: p.collector || null,
           status: p.status || "PAID",
           dueDate: p.dueDate?.toISOString() ?? null,
           collectedAt: p.collectedAt?.toISOString() ?? p.createdAt.toISOString(),
@@ -201,7 +270,10 @@ async function GETHandler(request: Request) {
       },
       filters: {
         statuses: [...new Set(rows.map((r) => r.paymentStatus))].sort(),
-        countries: activeCountryNames,
+        countries: isProcessingOfficer
+          ? [...new Set(rows.map((r) => r.country).filter(Boolean))].sort()
+          : activeCountryNames,
+        accountants: dbAccountants,
         agents: [...new Set(rows.map((r) => r.agent).filter(Boolean))].sort(),
         stages: [...new Set(rows.map((r) => r.currentStage).filter(Boolean))].sort(),
       },
@@ -226,13 +298,14 @@ async function POSTHandler(request: Request) {
 
     const body = await request.json();
     const file = await resolvePaymentFile(session, body.fileId, body.candidateId);
+    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
     const payment = await recordDeposit({
       fileId: file.id, candidateId: file.candidateId, amount: body.amount,
       type: body.type?.trim() || "Candidate Payment Deposit",
       method: body.method || "Cash at Office", reference: body.reference || undefined,
       collectedAt: body.collectedAt || undefined, note: body.notes || undefined,
       voucher: body.fileData || undefined, fileName: body.fileName || undefined,
-    }, request.headers.get("idempotency-key") || "", session);
+    }, idempotencyKey, session);
     return Response.json({ success: true, message: "Payment recorded successfully.", data: payment });
   } catch (error) {
     return errorResponse(error);

@@ -1,7 +1,7 @@
 import { withApiAccess } from "@/lib/api-access";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { parsePagination, pageResult } from "@/lib/pagination";
 import { fileCreateSchema } from "@/features/files/schemas";
@@ -24,7 +24,7 @@ async function GETHandler(request: Request) {
     const stage = url.searchParams.get("stage");
 
     const where = {
-      ...officeScope(session),
+      ...processingFileDeskScope(session),
       ...(country ? { country } : {}),
       ...(status ? { status: status as never } : {}),
       ...(stage ? { currentStage: stage } : {}),

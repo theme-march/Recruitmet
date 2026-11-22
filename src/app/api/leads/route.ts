@@ -1,6 +1,7 @@
 import { withApiAccess } from "@/lib/api-access";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { can } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { parsePagination, pageResult } from "@/lib/pagination";
@@ -18,15 +19,21 @@ async function GETHandler(request: Request) {
     }
 
     const p = parsePagination(request.url);
-    const where = p.q
-      ? {
-          OR: [
-            { leadNo: { contains: p.q } },
-            { fullName: { contains: p.q } },
-            { phone: { contains: p.q } },
-          ],
-        }
-      : {};
+    const roleName = session.user?.role?.name || "";
+    const isSuper = roleName === "Super Administrator" || roleName === "SUPER_ADMIN" || toAppRole(roleName) === "SUPER_ADMIN";
+
+    const where: any = {
+      ...(p.q
+        ? {
+            OR: [
+              { leadNo: { contains: p.q } },
+              { fullName: { contains: p.q } },
+              { phone: { contains: p.q } },
+            ],
+          }
+        : {}),
+      ...(!isSuper ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {}),
+    };
 
     const [data, total] = await Promise.all([
       prisma.workCall.findMany({

@@ -10,8 +10,9 @@ import { getSession } from "@/lib/session";
 import { z } from "zod";
 import { AppError, errorResponse } from "@/lib/errors";
 import { toAppRole } from "@/lib/roles";
-import { requireFilePermission } from "@/lib/authorization";
+import { requireFilePermission, isSuperAdmin } from "@/lib/authorization";
 import { getWorkflow, transitionFile } from "@/features/workflow/service";
+import { getActivePendingTransfersMap, getTransferHistory } from "@/features/transfers/service";
 
 function parseSafeDate(d?: string | null): Date | undefined {
   if (!d || typeof d !== "string") return undefined;
@@ -342,6 +343,14 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     const resolvedNid = file.candidate?.nationalId || passportMeta.nid || "";
     const resolvedAddress = passportMeta.address || file.candidate?.address || "";
 
+    const [pendingTransfers, transferHistory] = await Promise.all([
+      getActivePendingTransfersMap().catch(() => ({ byFileId: new Map(), byCandidateId: new Map() })),
+      getTransferHistory(file.id, file.candidateId).catch(() => []),
+    ]);
+    const activeTransfer = pendingTransfers.byFileId.get(file.id) ||
+      (file.candidateId ? pendingTransfers.byCandidateId.get(file.candidateId) : null) ||
+      null;
+
     return NextResponse.json({
       data: {
         ...file,
@@ -355,6 +364,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
         totalPaid,
         dueAmount,
         advanceAmount,
+        activeTransfer,
+        transferHistory,
         documents: mappedDocuments,
         attachedFiles: attachedFilesMap,
         passport: file.passport
@@ -474,6 +485,32 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     const fileId = file.id;
     await requireFilePermission(session, file, action.startsWith("delete-") ? "delete" : action.startsWith("create-") ? "create" : "edit");
 
+    // Guard: Transfer must be accepted before working on file
+    const pendingTransfers = await getActivePendingTransfersMap().catch(() => ({ byFileId: new Map(), byCandidateId: new Map() }));
+    const pending = pendingTransfers.byFileId.get(file.id) || (file.candidateId ? pendingTransfers.byCandidateId.get(file.candidateId) : null);
+    if (pending && !isSuperAdmin(session)) {
+      if (pending.recipientId === session.userId) {
+        throw new AppError(
+          "TRANSFER_NOT_ACCEPTED",
+          `Transfer pending: You must accept this candidate transfer to your desk before you can perform changes.`,
+          403
+        );
+      }
+      if (pending.senderId !== session.userId && file.assignedToId !== session.userId) {
+        throw new AppError(
+          "FORBIDDEN",
+          `This file is currently in transfer awaiting recipient acceptance.`,
+          403
+        );
+      }
+    }
+
+    const roleName = session.user?.role?.name || "";
+    const isSuper = isSuperAdmin(session);
+    if (!isSuper && file.assignedToId && file.assignedToId !== session.userId) {
+      throw new AppError("FORBIDDEN", "Access Denied: This candidate file is assigned to another Processing Officer.", 403);
+    }
+
     // 1. Stage transition
     if (action === "stage-transition") {
       const { stage, reason } = z.object({
@@ -493,8 +530,12 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       return NextResponse.json({ ok: true, data: updated });
     }
 
-    // Update Candidate Financial Package & Discount
+    // Update Candidate Financial Package & Discount (Super Admin Direct Authority Only)
     if (action === "update-package" || action === "update-financial-package") {
+      if (!isSuperAdmin(session)) {
+        throw new AppError("FORBIDDEN", "Only Super Administrator can directly edit contract package rates and discounts. Processing Officers can submit a discount request.", 403);
+      }
+
       const packageSchema = z.object({
         contractPackage: z.number().min(0, "Contract package must be a non-negative number").optional(),
         discount: z.number().min(0, "Discount must be a non-negative number").optional(),
@@ -519,6 +560,22 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         }).catch(() => {});
       }
 
+      // If Super Admin updated the discount, auto-resolve any pending discount requests
+      if (parsed.discount !== undefined) {
+        await prisma.workflowEvent.updateMany({
+          where: {
+            fileId: file.id,
+            stage: "DISCOUNT_REQUEST",
+            status: "PENDING",
+          },
+          data: {
+            status: "APPROVED",
+            completedBy: session.user.name,
+            completedAt: new Date(),
+          },
+        }).catch(() => {});
+      }
+
       // Record WorkflowEvent for complete audit trail
       await prisma.workflowEvent.create({
         data: {
@@ -540,9 +597,221 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       revalidatePath("/dashboard");
       return NextResponse.json({
         ok: true,
-        message: "Candidate package and discount updated successfully.",
+        message: "Candidate package and discount updated successfully by Super Admin.",
         data: updated,
       });
+    }
+
+    // Request Candidate Discount (Processing Officer -> Super Admin)
+    if (action === "request-discount") {
+      const discountRequestSchema = z.object({
+        requestedDiscount: z.number().min(1, "Requested discount must be at least 1 BDT"),
+        reason: z.string().min(3, "Please provide a valid reason or note for the discount"),
+      });
+      const parsed = discountRequestSchema.parse(body);
+
+      // Check if there is already an active pending request
+      const existingPending = await prisma.workflowEvent.findFirst({
+        where: {
+          fileId: file.id,
+          stage: "DISCOUNT_REQUEST",
+          status: "PENDING",
+        },
+      });
+
+      if (existingPending) {
+        throw new AppError("CONFLICT", "A discount request is already pending Super Admin approval for this candidate.", 409);
+      }
+
+      const grossPackage = Number(file.contractPackage ?? 0);
+      if (grossPackage > 0 && parsed.requestedDiscount > grossPackage) {
+        throw new AppError("BAD_REQUEST", `Requested discount (৳${parsed.requestedDiscount.toLocaleString()} BDT) cannot exceed total contract package rate (৳${grossPackage.toLocaleString()} BDT).`, 400);
+      }
+
+      const event = await prisma.workflowEvent.create({
+        data: {
+          fileId: file.id,
+          stage: "DISCOUNT_REQUEST",
+          status: "PENDING",
+          completedBy: session.user.name,
+          data: {
+            requestedDiscount: parsed.requestedDiscount,
+            reason: parsed.reason.trim(),
+            currentPackage: grossPackage,
+            currentDiscount: Number(file.discount ?? 0),
+            requestedById: session.user.id,
+            requestedByName: session.user.name,
+            requestedAt: new Date().toISOString(),
+          },
+        },
+      });
+
+      // Notify Super Admins via in-app notification
+      try {
+        await prisma.notification.create({
+          data: {
+            recipient: "SUPER_ADMIN",
+            title: `Discount Request: ${file.candidate?.fullName || file.fileNo}`,
+            message: `${session.user.name} requested ৳${parsed.requestedDiscount.toLocaleString()} BDT discount for candidate ${file.candidate?.fullName || file.fileNo}. Reason: ${parsed.reason.trim()}`,
+            type: "FINANCE_DISCOUNT_REQUEST",
+            priority: "High",
+            channel: "In-app",
+            actionUrl: `/file/${file.id}`,
+            status: "Unread",
+          },
+        });
+      } catch {}
+
+      revalidatePath(`/file/${id}`);
+      revalidatePath("/candidates");
+      return NextResponse.json({
+        ok: true,
+        message: "Discount request submitted successfully. Awaiting Super Admin review.",
+        data: event,
+      });
+    }
+
+    // Review / Approve / Reject Discount Request (Super Admin Only)
+    if (action === "review-discount-request") {
+      if (!isSuperAdmin(session)) {
+        throw new AppError("FORBIDDEN", "Only Super Administrator can approve or reject candidate discount requests.", 403);
+      }
+
+      const reviewSchema = z.object({
+        requestId: z.string().min(1, "Request ID is required"),
+        decision: z.enum(["APPROVE", "REJECT"]),
+        approvedDiscount: z.number().min(0).optional(),
+        note: z.string().nullish(),
+      });
+      const parsed = reviewSchema.parse(body);
+
+      const requestEvent = await prisma.workflowEvent.findUnique({
+        where: { id: parsed.requestId },
+      });
+
+      if (!requestEvent || requestEvent.fileId !== file.id || requestEvent.stage !== "DISCOUNT_REQUEST") {
+        throw new AppError("NOT_FOUND", "Discount request record not found.", 404);
+      }
+
+      const eventData = (requestEvent.data as any) || {};
+      const discountToApply = parsed.approvedDiscount !== undefined 
+        ? parsed.approvedDiscount 
+        : Number(eventData.requestedDiscount || 0);
+
+      if (parsed.decision === "APPROVE") {
+        await prisma.processingFile.update({
+          where: { id: file.id },
+          data: {
+            discount: discountToApply,
+          },
+        });
+
+        await prisma.workflowEvent.update({
+          where: { id: requestEvent.id },
+          data: {
+            status: "APPROVED",
+            completedBy: session.user.name,
+            completedAt: new Date(),
+            data: {
+              ...eventData,
+              decision: "APPROVED",
+              approvedDiscount: discountToApply,
+              adminNote: parsed.note ? parsed.note.trim() : null,
+              reviewedBy: session.user.name,
+              reviewedById: session.user.id,
+              reviewedAt: new Date().toISOString(),
+            },
+          },
+        });
+
+        if (eventData.requestedById) {
+          try {
+            await prisma.notification.create({
+              data: {
+                recipient: eventData.requestedById,
+                title: `Discount Approved: ${file.candidate?.fullName || file.fileNo}`,
+                message: `Super Admin ${session.user.name} approved your discount request of ৳${discountToApply.toLocaleString()} BDT.`,
+                type: "DISCOUNT_APPROVED",
+                priority: "Normal",
+                channel: "In-app",
+                actionUrl: `/file/${file.id}`,
+                status: "Unread",
+              },
+            });
+          } catch {}
+        }
+      } else {
+        // REJECT
+        await prisma.workflowEvent.update({
+          where: { id: requestEvent.id },
+          data: {
+            status: "REJECTED",
+            completedBy: session.user.name,
+            completedAt: new Date(),
+            data: {
+              ...eventData,
+              decision: "REJECTED",
+              adminNote: parsed.note ? parsed.note.trim() : null,
+              reviewedBy: session.user.name,
+              reviewedById: session.user.id,
+              reviewedAt: new Date().toISOString(),
+            },
+          },
+        });
+
+        if (eventData.requestedById) {
+          try {
+            await prisma.notification.create({
+              data: {
+                recipient: eventData.requestedById,
+                title: `Discount Declined: ${file.candidate?.fullName || file.fileNo}`,
+                message: `Super Admin declined the discount request. Note: ${parsed.note || "No reason specified."}`,
+                type: "DISCOUNT_REJECTED",
+                priority: "Normal",
+                channel: "In-app",
+                actionUrl: `/file/${file.id}`,
+                status: "Unread",
+              },
+            });
+          } catch {}
+        }
+      }
+
+      revalidatePath(`/file/${id}`);
+      revalidatePath("/candidates");
+      revalidatePath("/dashboard");
+      return NextResponse.json({
+        ok: true,
+        message: parsed.decision === "APPROVE" ? "Discount request approved and applied successfully." : "Discount request declined.",
+      });
+    }
+
+    // Cancel Pending Discount Request (Officer or Super Admin)
+    if (action === "cancel-discount-request") {
+      const cancelSchema = z.object({
+        requestId: z.string().min(1, "Request ID is required"),
+      });
+      const parsed = cancelSchema.parse(body);
+
+      const requestEvent = await prisma.workflowEvent.findUnique({
+        where: { id: parsed.requestId },
+      });
+
+      if (!requestEvent || requestEvent.fileId !== file.id || requestEvent.stage !== "DISCOUNT_REQUEST") {
+        throw new AppError("NOT_FOUND", "Discount request record not found.", 404);
+      }
+
+      await prisma.workflowEvent.update({
+        where: { id: requestEvent.id },
+        data: {
+          status: "CANCELLED",
+          completedBy: session.user.name,
+          completedAt: new Date(),
+        },
+      });
+
+      revalidatePath(`/file/${id}`);
+      return NextResponse.json({ ok: true, message: "Discount request cancelled." });
     }
 
     // 0. Update Candidate Bio-Data & Master Registration Info
@@ -956,12 +1225,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
     // 4. Record Payment
     if (action === "record-payment") {
+      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
       const payment = await recordDeposit({
         fileId, candidateId: file.candidateId, amount: body.amount,
         type: body.type?.trim() || "Payment Deposit", method: body.method || "Cash",
         reference: body.reference || undefined, voucher: body.documentUrl || undefined,
         fileName: body.fileName || undefined,
-      }, request.headers.get("idempotency-key") || "", session);
+      }, idempotencyKey, session);
       return NextResponse.json({ ok: true, message: "Payment recorded successfully. Update the processing stage separately when its requirements are complete.", data: payment });
     }
 

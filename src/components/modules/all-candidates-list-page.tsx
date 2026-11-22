@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BellRing,
   Briefcase,
   Building2,
   Calendar,
@@ -34,13 +35,20 @@ import {
   UserCheck,
   UsersRound,
   X,
+  XCircle,
+  ArrowRight,
 } from "lucide-react";
 import Link from "next/link";
-import { Fragment, useState, useMemo } from "react";
+import { useSearchParams } from "next/navigation";
+import { Fragment, useState, useMemo, useEffect } from "react";
 import { toast } from "sonner";
 import { moduleItemPath } from "@/lib/modules";
+import { useAccess } from "@/hooks/use-access";
 import { CandidateProfileImageField } from "@/components/modules/candidate-profile-image-field";
 import { CandidateBulkUploadModal } from "@/components/modules/candidate-bulk-upload-modal";
+import { TransferHistoryModal } from "@/components/modules/transfer-history-modal";
+import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
+import { usePaymentRequest } from "@/hooks/use-payment-request";
 
 type CandidateItem = {
   id: string;
@@ -75,6 +83,32 @@ type CandidateItem = {
   discount?: number;
   packageTitle?: string;
   dueAmount?: number;
+  pendingDiscountRequest?: {
+    id: string;
+    requestedDiscount: number;
+    reason: string;
+    requestedByName: string;
+    createdAt: string;
+  } | null;
+  assignedToId?: string | null;
+  officerName?: string;
+  isAssignedToMe?: boolean;
+  isUnassigned?: boolean;
+  isLockedByOther?: boolean;
+  isTransferred?: boolean;
+  transferNote?: string | null;
+  pendingTransfer?: {
+    id: string;
+    senderId: string;
+    senderName: string;
+    recipientId: string | null;
+    recipientName: string | null;
+    reason: string | null;
+    createdAt: string;
+    status: string;
+  } | null;
+  isPendingIncomingTransfer?: boolean;
+  isPendingOutgoingTransfer?: boolean;
   activeFile: {
     id: string;
     fileNo: string;
@@ -160,10 +194,19 @@ type ApiResponse = {
     inProcessingFiles: number;
     withInterviews: number;
     withoutFiles: number;
+    totalPackageValue?: number;
+    totalCollected?: number;
+    totalDue?: number;
+    myDeskCount?: number;
+    incomingTransfersCount?: number;
+    outgoingPendingTransfersCount?: number;
+    poolCount?: number;
+    allCount?: number;
   };
   filters: {
     countries: string[];
     stages: string[];
+    officers?: Array<{ id: string; name: string; email: string }>;
   };
   meta: {
     page: number;
@@ -344,12 +387,134 @@ function DirectoryAvatar({ name, imageUrl }: { name: string; imageUrl?: string |
   </div>;
 }
 
-export function AllCandidatesListPage({ initialData }: { initialData?: ApiResponse } = {}) {
+export function AllCandidatesListPage({ initialData, userRole }: { initialData?: ApiResponse; userRole?: string } = {}) {
+  const access = useAccess();
+  const paymentRequest = usePaymentRequest();
+  const effectiveRole = userRole || access.roleKey;
+  const isAccountant = effectiveRole === "ACCOUNTS" || access.isAccountant;
+  const isProcessingManager = effectiveRole === "PROCESSING_OFFICER" || access.isProcessingManager;
+  const isSuperAdmin = effectiveRole === "SUPER_ADMIN" || access.isSuperAdmin;
+  const userId = access.userId;
+  const searchParams = useSearchParams();
+  const urlDesk = searchParams?.get("desk");
+  const [desk, setDesk] = useState(urlDesk || (isProcessingManager ? "my" : "all"));
+  const [deskTouched, setDeskTouched] = useState(Boolean(urlDesk));
+
+  useEffect(() => {
+    if (urlDesk) {
+      setDesk(urlDesk);
+      setDeskTouched(true);
+    }
+  }, [urlDesk]);
+
+  useEffect(() => {
+    if (!deskTouched && isProcessingManager) {
+      setDesk("my");
+    }
+  }, [isProcessingManager, deskTouched]);
+
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [country, setCountry] = useState("");
   const [stage, setStage] = useState("");
   const [status, setStatus] = useState("");
+  const [paymentFilter, setPaymentFilter] = useState("");
+  const [collectingCandidate, setCollectingCandidate] = useState<CandidateItem | null>(null);
+  const [directAmount, setDirectAmount] = useState<number>(50000);
+  const [directMethod, setDirectMethod] = useState<string>("Cash at Office");
+  const [directType, setDirectType] = useState<string>("First Payment (Medical Deposit)");
+  const [directRef, setDirectRef] = useState<string>("");
+  const [directNotes, setDirectNotes] = useState<string>("");
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState<boolean>(false);
+  const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+
+  const handleDirectCollectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!collectingCandidate) return;
+    setIsSubmittingPayment(true);
+    try {
+      const candidate = collectingCandidate;
+      const generatedRef = directRef || `REC-${Math.floor(100000 + Math.random() * 900000)}`;
+      const res = await paymentRequest("/api/payment-collection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileId: candidate.activeFile?.id || candidate.id,
+          candidateId: candidate.id,
+          amount: Number(directAmount),
+          type: directType,
+          method: directMethod,
+          reference: generatedRef,
+          notes: directNotes,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) throw new Error(resJson.error?.message || resJson.message || "Failed to record payment");
+
+      toast.success(`Payment of ৳ ${Number(directAmount).toLocaleString()} collected successfully!`);
+      await query.refetch();
+
+      setActiveReceipt({
+        receiptNo: resJson.data?.receipts?.[0]?.receiptNo || generatedRef,
+        date: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+        candidateName: candidate.fullName,
+        candidateNo: candidate.candidateNo,
+        fileNo: candidate.activeFile?.fileNo || candidate.candidateNo,
+        passportNo: candidate.passportNo,
+        phone: candidate.phone,
+        country: candidate.preferredCountry,
+        profession: candidate.profession || "General Trade",
+        agent: candidate.agent || "Direct Office",
+        company: candidate.activeFile?.company || "Direct Sponsor",
+        currentStage: candidate.activeFile?.currentStage || "Active",
+        paymentType: directType,
+        paymentMethod: directMethod,
+        referenceNo: generatedRef,
+        amount: Number(directAmount),
+        previouslyPaid: candidate.totalPaid,
+        totalPaid: candidate.totalPaid + Number(directAmount),
+        totalPackage: candidate.packageCost || 350000,
+        officerName: resJson.data?.collector || "Accounts & Cashier",
+        collectorName: resJson.data?.collector || "Accounts & Cashier",
+        collectorRole: (resJson.data?.collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
+        collectorBranch: "Dhaka Head Office",
+        receivingAccount: directMethod === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : directMethod === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          : directMethod === "Bank Cheque"
+          ? "Company Clearing Account (Cheque)"
+          : "Dhaka Head Office · Cash Drawer",
+      });
+      setCollectingCandidate(null);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to collect payment");
+    } finally {
+      setIsSubmittingPayment(false);
+    }
+  };
+
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [transferCandidate, setTransferCandidate] = useState<CandidateItem | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState<string>("pool");
+  const [transferReason, setTransferReason] = useState<string>("");
+  const [transferring, setTransferring] = useState<boolean>(false);
+  const [historyTarget, setHistoryTarget] = useState<{
+    candidateName: string;
+    candidateNo?: string;
+    fileNo?: string | null;
+    fileId?: string | null;
+    candidateId?: string | null;
+  } | null>(null);
+  const [acceptingTransferId, setAcceptingTransferId] = useState<string | null>(null);
+  const [rejectingTransfer, setRejectingTransfer] = useState<{
+    transferId: string;
+    candidateName: string;
+    senderName: string;
+  } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
+  const [cancellingTransferId, setCancellingTransferId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const queryClient = useQueryClient();
@@ -361,6 +526,166 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
   const [editingInterviewOptions, setEditingInterviewOptions] = useState(false);
   const [savingInterviewOptions, setSavingInterviewOptions] = useState(false);
   const [interviewDraft, setInterviewDraft] = useState<InterviewOptions>(emptyInterviewOptions);
+  const [reviewingDiscountId, setReviewingDiscountId] = useState<string | null>(null);
+
+  const handleReviewDiscountFromDirectory = async (fileId: string, requestId: string, decision: "APPROVE" | "REJECT", amount?: number) => {
+    if (decision === "APPROVE" && !window.confirm(`Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`)) {
+      return;
+    }
+    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
+      return;
+    }
+
+    setReviewingDiscountId(requestId);
+    try {
+      const res = await fetch(`/api/files/${fileId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review-discount-request",
+          requestId,
+          decision,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.message || "Failed to process discount request");
+      toast.success(decision === "APPROVE" ? "Discount approved and applied successfully!" : "Discount request declined.");
+      void queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["payment-collection"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-data"] });
+      await query.refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to review discount");
+    } finally {
+      setReviewingDiscountId(null);
+    }
+  };
+
+  const handleTransferFile = async () => {
+    if (!transferCandidate?.activeFile?.id) return;
+    setTransferring(true);
+    try {
+      const res = await fetch(`/api/files/${transferCandidate.activeFile.id}/transfer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetOfficerId: transferTargetId,
+          reason: transferReason || "Transferred by processing officer",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to transfer file");
+      toast.success(
+        json.message ||
+          (transferTargetId === "pool"
+            ? `File ${transferCandidate.activeFile.fileNo} released to unassigned pool.`
+            : `File ${transferCandidate.activeFile.fileNo} transfer requested successfully.`)
+      );
+      setTransferCandidate(null);
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to transfer candidate file");
+    } finally {
+      setTransferring(false);
+    }
+  };
+
+  const handleAcceptTransfer = async (transferId: string, candidateName: string) => {
+    try {
+      setAcceptingTransferId(transferId);
+      const res = await fetch(`/api/transfers/${transferId}/accept`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to accept transfer");
+      toast.success(json.message || `Transfer accepted! ${candidateName} is now on your desk.`);
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to accept transfer");
+    } finally {
+      setAcceptingTransferId(null);
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    if (!rejectingTransfer) return;
+    setRejecting(true);
+    try {
+      const res = await fetch(`/api/transfers/${rejectingTransfer.transferId}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: rejectReason.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to decline transfer");
+      toast.success(
+        json.message || `Transfer declined. ${rejectingTransfer.candidateName} returned to ${rejectingTransfer.senderName}.`
+      );
+      setRejectingTransfer(null);
+      setRejectReason("");
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to decline transfer");
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  const handleCancelTransfer = async (transferId: string, candidateName: string) => {
+    if (!confirm(`Cancel pending transfer for ${candidateName}? The candidate will remain on your desk.`)) return;
+    try {
+      setCancellingTransferId(transferId);
+      const res = await fetch(`/api/transfers/${transferId}/cancel`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to cancel transfer");
+      toast.success(json.message || `Transfer cancelled. Candidate retained on your desk.`);
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to cancel transfer");
+    } finally {
+      setCancellingTransferId(null);
+    }
+  };
+
+  const handleClaimFile = async (candidate: CandidateItem) => {
+    const targetFileId = candidate.activeFile?.id;
+    setClaimingId(targetFileId || candidate.id);
+    try {
+      let res: Response;
+      if (targetFileId) {
+        res = await fetch(`/api/files/${targetFileId}/claim`, { method: "POST" });
+      } else {
+        res = await fetch(`/api/candidates/${candidate.id}/assign`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ assignedToId: userId, reason: "Self-claimed from unassigned pool" }),
+        });
+      }
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to claim file");
+      toast.success(`Candidate ${candidate.fullName} has been claimed to your desk successfully!`);
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+      if (selectedCandidate && selectedCandidate.id === candidate.id) {
+        setSelectedCandidate((prev) =>
+          prev
+            ? {
+                ...prev,
+                isAssignedToMe: true,
+                isUnassigned: false,
+                isLockedByOther: false,
+                officerName: "Sadia Islam",
+              }
+            : null
+        );
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to claim candidate file");
+    } finally {
+      setClaimingId(null);
+    }
+  };
 
   const openCandidateProfile = (candidate: CandidateItem) => {
     const normalizedOptions = {
@@ -426,10 +751,10 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
     }
   };
 
-  const isDefaultQuery = !appliedSearch && !country && !stage && !status && page === 1;
+  const isDefaultQuery = !appliedSearch && !country && !stage && !status && !paymentFilter && desk === "all" && page === 1;
 
   const query = useQuery({
-    queryKey: ["all-candidates-list", appliedSearch, country, stage, status, page, pageSize],
+    queryKey: ["all-candidates-list", appliedSearch, country, stage, status, desk, paymentFilter, page, pageSize],
     initialData: isDefaultQuery ? initialData : undefined,
     queryFn: async () => {
       const params = new URLSearchParams({
@@ -437,6 +762,8 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
         country,
         stage,
         status,
+        desk,
+        paymentStatus: paymentFilter,
         page: String(page),
         pageSize: String(pageSize),
       });
@@ -447,7 +774,7 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
     placeholderData: (prev) => prev,
   });
 
-  const countriesQuery = useQuery({
+  const countriesQuery = useQuery<Array<{ name: string; candidateCount: number }>>({
     queryKey: ["active-countries-setup"],
     queryFn: async () => {
       const res = await fetch("/api/countries");
@@ -455,7 +782,10 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
       const json = await res.json();
       return (json.data || json || [])
         .filter((c: { active?: boolean }) => c.active !== false)
-        .map((c: { name: string }) => c.name);
+        .map((c: { name: string; candidateCount?: number }) => ({
+          name: c.name,
+          candidateCount: Number(c.candidateCount ?? 0),
+        }));
     },
     staleTime: 60_000,
   });
@@ -595,15 +925,21 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
   };
   const meta = query.data?.meta ?? { page, pageSize, total: 0, totalPages: 1 };
   
-  const countries = useMemo(() => {
+  const countries = useMemo<string[]>(() => {
+    if (isProcessingManager) {
+      const activeCountries = (countriesQuery.data || [])
+        .filter((c: { name: string; candidateCount: number }) => (c.candidateCount ?? 0) > 0)
+        .map((c: { name: string; candidateCount: number }) => c.name);
+      if (activeCountries.length > 0) return activeCountries;
+    }
     const fromApi = query.data?.filters?.countries;
     if (fromApi && fromApi.length > 0) return fromApi;
-    const fromCountrySetup = countriesQuery.data;
+    const fromCountrySetup = countriesQuery.data?.map((c: { name: string; candidateCount: number }) => c.name);
     if (fromCountrySetup && fromCountrySetup.length > 0) {
       return [...fromCountrySetup, "Other"].filter((n, i, a) => a.indexOf(n) === i);
     }
     return ["Saudi Arabia", "Dubai", "Oman", "Bahrain", "Malaysia", "Singapore", "Other"];
-  }, [query.data?.filters?.countries, countriesQuery.data]);
+  }, [isProcessingManager, countriesQuery.data, query.data?.filters?.countries]);
 
   const currentCountryStages = useMemo(() => {
     if (query.data?.filters?.stages && query.data.filters.stages.length > 0) {
@@ -633,6 +969,7 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
     setCountry("");
     setStage("");
     setStatus("");
+    setDesk("all");
     setPage(1);
   };
 
@@ -702,57 +1039,193 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
       <nav className="country-design-breadcrumb" aria-label="Breadcrumb"><Link href="/dashboard">Dashboard</Link> / Candidate Directory</nav>
       <header className="country-design-heading">
         <div>
-          <h1>All Candidates Directory</h1>
-          <p>Central database of all registered candidates, overseas file pipelines, and interview registrations.</p>
+          <h1>{isProcessingManager ? "Candidates Processing Master List" : isAccountant ? "Candidate Accounts & Billing Directory" : "All Candidates Directory"}</h1>
+          <p>
+            {isProcessingManager
+              ? "Overseas candidate files, stage workflows, and visa pipelines on your desk."
+              : isAccountant
+              ? "Central registry of candidate ledgers, packages, direct counter collection, and receipts."
+              : "Central database of all registered candidates, overseas file pipelines, and interview registrations."}
+          </p>
         </div>
         <div className="country-design-actions directory-design-actions">
           <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={downloadCsv}><Download size={14} /> Export CSV</button>
-          <button
-            data-action-ui="secondary"
-            data-action-size="normal"
-            type="button"
-            onClick={() => setShowBulkUpload(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              background: "#f0edff",
-              color: "#4f46e5",
-              border: "1px solid #c7d2fe",
-              fontWeight: 700,
-            }}
-          >
-            <Upload size={14} /> Bulk Upload
-          </button>
-          <Link data-action-ui="primary" data-action-size="normal" href={moduleItemPath("call-center", "Create Candidate")} className="directory-design-create"><Plus size={14} /> Create Candidate</Link>
+          {!isProcessingManager && !isAccountant && (
+            <>
+              <button
+                data-action-ui="secondary"
+                data-action-size="normal"
+                type="button"
+                onClick={() => setShowBulkUpload(true)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: "#f0edff",
+                  color: "#4f46e5",
+                  border: "1px solid #c7d2fe",
+                  fontWeight: 700,
+                }}
+              >
+                <Upload size={14} /> Bulk Upload
+              </button>
+              <Link data-action-ui="primary" data-action-size="normal" href={moduleItemPath("call-center", "Create Candidate")} className="directory-design-create"><Plus size={14} /> Create Candidate</Link>
+            </>
+          )}
+          {isAccountant && (
+            <Link
+              data-action-ui="primary"
+              data-action-size="normal"
+              href="/payment-collection"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                background: "#007aff",
+                color: "#ffffff",
+                fontWeight: 700,
+                padding: "0 14px",
+                borderRadius: "18px",
+                height: "36px",
+                fontSize: "13px",
+                textDecoration: "none",
+              }}
+            >
+              <CreditCard size={14} /> Payment Desk
+            </Link>
+          )}
         </div>
       </header>
 
       <section className="country-design-metrics directory-design-metrics" aria-label="Candidate summary">
-        {[
-          { label: "Total Candidates", value: summary.totalCandidates, description: "In System Registry", Icon: UsersRound, tone: "blue" },
-          { label: "File Processing", value: summary.inProcessingFiles, description: "Active Overseas Files", Icon: Layers, tone: "green" },
-          { label: "Interviews", value: summary.withInterviews, description: "Drives & Walk-ins", Icon: Calendar, tone: "purple" },
-          { label: "Standalone", value: summary.withoutFiles, description: "Awaiting File Open", Icon: FileText, tone: "orange" },
-        ].map(({ label, value, description, Icon, tone }) => (
-          <article key={label} className="country-design-metric">
-            <div><span>{label}</span><Icon size={16} className={`directory-icon-${tone}`} /></div>
-            <b>{value}</b><p>{description}</p>
-          </article>
-        ))}
+        {isProcessingManager ? (
+          [
+            { label: "My Active Desk", value: summary.myDeskCount ?? (summary.inProcessingFiles || 0), description: "Files on your active desk", Icon: UserCheck, tone: "blue" },
+            { label: "Incoming Transfers", value: summary.incomingTransfersCount ?? 0, description: "Needs review & accept", Icon: Clock, tone: "purple" },
+            { label: "Transferred Out", value: summary.outgoingPendingTransfersCount ?? 0, description: "Pending colleague accept", Icon: RefreshCcw, tone: "orange" },
+            { label: "Unassigned Pool", value: summary.poolCount ?? (summary.withoutFiles || 0), description: "Available to claim", Icon: Sparkles, tone: "green" },
+          ].map(({ label, value, description, Icon, tone }) => (
+            <article key={label} className="country-design-metric">
+              <div><span>{label}</span><Icon size={16} className={`directory-icon-${tone}`} /></div>
+              <b>{value}</b><p>{description}</p>
+            </article>
+          ))
+        ) : isAccountant ? (
+          [
+            { label: "Total Candidates", value: summary.totalCandidates, description: "In System Registry", Icon: UsersRound, tone: "blue" },
+            { label: "Contract Packages", value: formatTk(summary.totalPackageValue), description: "Total Package Value", Icon: Briefcase, tone: "purple" },
+            { label: "Total Collected", value: formatTk(summary.totalCollected), description: "Deposited to Office / Bank", Icon: Coins, tone: "green" },
+            { label: "Outstanding Due", value: formatTk(summary.totalDue), description: "Pending Collection", Icon: CreditCard, tone: "orange" },
+          ].map(({ label, value, description, Icon, tone }) => (
+            <article key={label} className="country-design-metric">
+              <div><span>{label}</span><Icon size={16} className={`directory-icon-${tone}`} /></div>
+              <b>{value}</b><p>{description}</p>
+            </article>
+          ))
+        ) : (
+          [
+            { label: "Total Candidates", value: summary.totalCandidates, description: "In System Registry", Icon: UsersRound, tone: "blue" },
+            { label: "File Processing", value: summary.inProcessingFiles, description: "Active Overseas Files", Icon: Layers, tone: "green" },
+            { label: "Interviews", value: summary.withInterviews, description: "Drives & Walk-ins", Icon: Calendar, tone: "purple" },
+            { label: "Standalone", value: summary.withoutFiles, description: "Awaiting File Open", Icon: FileText, tone: "orange" },
+          ].map(({ label, value, description, Icon, tone }) => (
+            <article key={label} className="country-design-metric">
+              <div><span>{label}</span><Icon size={16} className={`directory-icon-${tone}`} /></div>
+              <b>{value}</b><p>{description}</p>
+            </article>
+          ))
+        )}
       </section>
 
       <section className="country-design-workspace directory-design-workspace" aria-label="All candidates directory">
-        <div className="country-design-tabs directory-design-country-tabs" role="group" aria-label="Filter by country">
-          {[{ id: "", label: "All Countries", flag: "🌍" }, ...countries.map(cName => ({ id: cName, label: cName, flag: getCountryFlag(cName) }))].map(c => (
-            <button key={c.id || "all"} type="button" aria-pressed={country === c.id}
-              className={country === c.id ? "selected" : ""} onClick={() => handleSelectCountry(c.id)}>{c.flag} {c.label}</button>
-          ))}
+        {/* Country Tabs (Left) & Desk Filter Select (Right) */}
+        <div
+          className="country-design-tabs directory-design-country-tabs"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            padding: "14px 20px",
+            borderBottom: "1px solid #e5e5ea",
+            minHeight: "60px",
+            gap: "16px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div role="group" aria-label="Filter by country" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {[{ id: "", label: "All Countries", flag: "🌍" }, ...countries.map((cName: string) => ({ id: cName, label: cName, flag: getCountryFlag(cName) }))].map(c => (
+              <button key={c.id || "all"} type="button" aria-pressed={country === c.id}
+                className={country === c.id ? "selected" : ""} onClick={() => handleSelectCountry(c.id)}>{c.flag} {c.label}</button>
+            ))}
+          </div>
+
+          {!isAccountant ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+              <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", whiteSpace: "nowrap" }}>
+                Desk Filter:
+              </span>
+              <div className="country-design-select">
+                <select
+                  id="desk-filter-select"
+                  aria-label="Desk Filter"
+                  value={desk}
+                  onChange={(e) => {
+                    setDeskTouched(true);
+                    setDesk(e.target.value);
+                    setPage(1);
+                  }}
+                  style={{ minWidth: "170px", maxWidth: "230px" }}
+                >
+                  <option value="my">My Desk ({summary.myDeskCount ?? (isProcessingManager ? summary.inProcessingFiles : data.length)})</option>
+                  <option value="incoming">Incoming Transfers ({summary.incomingTransfersCount ?? 0})</option>
+                  <option value="outgoing">Transferred Out ({summary.outgoingPendingTransfersCount ?? 0})</option>
+                  <option value="unassigned">Unassigned Pool ({summary.poolCount ?? summary.withoutFiles})</option>
+                  {isProcessingManager ? (
+                    <option value="all">My Desk + Pool ({summary.allCount ?? summary.totalCandidates})</option>
+                  ) : (
+                    <option value="all">All Candidates ({summary.allCount ?? summary.totalCandidates})</option>
+                  )}
+                </select>
+                <span className="directory-select-arrow" aria-hidden="true">⌄</span>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+              <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", whiteSpace: "nowrap" }}>
+                Billing Filter:
+              </span>
+              <div className="country-design-select">
+                <select
+                  id="billing-filter-select"
+                  aria-label="Billing Filter"
+                  value={paymentFilter}
+                  onChange={(e) => {
+                    setPaymentFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  style={{ minWidth: "170px", maxWidth: "230px" }}
+                >
+                  <option value="">All Accounts ({summary.totalCandidates})</option>
+                  <option value="due">With Outstanding Due</option>
+                  <option value="paid">Fully Paid</option>
+                  <option value="none">No Deposit Yet</option>
+                </select>
+                <span className="directory-select-arrow" aria-hidden="true">⌄</span>
+              </div>
+            </div>
+          )}
         </div>
         <form onSubmit={handleSearch} className="country-design-filters directory-design-filters">
           <div className="country-design-filter-fields">
             <label className="country-design-search directory-design-search"><Search size={14} aria-hidden="true" /><input
               aria-label="Search Candidate" value={search} onChange={e => setSearch(e.target.value)} placeholder="Name, phone, passport, ID or file..." /></label>
+            <div className="country-design-select">
+              <select aria-label="Recruitment Stage" value={stage} onChange={e => {setStage(e.target.value);setPage(1);}}>
+                <option value="">All Stages</option>
+                {currentCountryStages.map(st => <option key={st} value={st}>{st}</option>)}
+              </select>
+              <span className="directory-select-arrow" aria-hidden="true">⌄</span>
+            </div>
             <div className="country-design-select"><select aria-label="Candidate Status" value={status} onChange={e => {setStatus(e.target.value);setPage(1);}}>
               <option value="">All Statuses</option><option value="ACTIVE">Active</option><option value="PENDING">Pending</option>
               <option value="COMPLETED">Completed</option><option value="HOLD">Hold</option><option value="RETURNED">Returned</option>
@@ -767,55 +1240,917 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
         <div className="country-design-count">
           Showing {data.length > 0 ? (meta.page - 1) * meta.pageSize + 1 : 0}–{Math.min(meta.page * meta.pageSize, meta.total)} of {meta.total} Total Candidates
         </div>
-        <div className="desktop-candidates-table country-design-table directory-design-table">
-          <table>
-            <colgroup>{[50,250,190,130,140,125,140,165,190,140,200,155].map((width,i) => <col key={i} style={{width}} />)}</colgroup>
-            <thead><tr>{["SL","Actions","Candidate","Contact","Passport / NID","Target Country","Trade / Profession","Agent","Interview","Processing File","Recruitment Stage","Financial Ledger"].map(label => <th key={label}>{label}</th>)}</tr></thead>
-            <tbody style={{opacity:query.isFetching ? .75 : 1}}>
-              {data.map((row,index) => (
+        <div className="desktop-candidates-table country-design-table directory-design-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+          {isProcessingManager ? (
+            <table style={{ minWidth: "1400px", width: "100%" }}>
+              <colgroup>
+                {[50, 270, 260, 140, 180, 160, 165, 165].map((width, i) => (
+                  <col key={i} style={{ width }} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  {["SL", "Actions", "Candidate Details", "Passport & Origin", "Destination & Trade", "Agent / Source", "Current Stage", "Financial Ledger"].map((label) => (
+                    <th key={label}>{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
+                {data.map((row, index) => (
+                  <tr key={row.id}>
+                    <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + index + 1}</td>
+                    <td style={{ width: "270px", minWidth: "270px" }}>
+                      <div className="directory-design-row-actions" style={{ display: "flex", alignItems: "center", flexWrap: "nowrap", gap: "5px", width: "100%" }}>
+                        {row.isPendingIncomingTransfer && row.pendingTransfer ? (
+                          <>
+                            <button
+                              data-action-ui="primary"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              style={{ background: "#16a34a", color: "#fff", fontWeight: 700, border: "none", padding: "5px 11px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", boxShadow: "0 1px 3px rgba(22, 163, 74, 0.25)", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                              onClick={() => handleAcceptTransfer(row.pendingTransfer!.id, row.fullName)}
+                              disabled={acceptingTransferId === row.pendingTransfer.id}
+                              title="Accept candidate to your desk"
+                            >
+                              <CheckCircle2 size={12} /> {acceptingTransferId === row.pendingTransfer.id ? "Accepting..." : "Accept"}
+                            </button>
+                            <button
+                              data-action-ui="neutral"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fca5a5", fontWeight: 700, padding: "5px 9px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                              onClick={() =>
+                                setRejectingTransfer({
+                                  transferId: row.pendingTransfer!.id,
+                                  candidateName: row.fullName,
+                                  senderName: row.pendingTransfer!.senderName,
+                                })
+                              }
+                              title="Decline / Reject this transfer"
+                            >
+                              <XCircle size={12} /> Decline
+                            </button>
+                          </>
+                        ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
+                          <>
+                            {row.activeFile && (
+                              <Link
+                                data-action-ui="secondary"
+                                data-action-size="compact"
+                                href={`/file/${row.activeFile.id}?view=pipeline`}
+                                title="Open Interactive Stage Processing Pipeline"
+                                className="country-design-dossier"
+                                style={{ background: "#007aff", color: "#fff", border: "none", padding: "5px 10px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, textDecoration: "none", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(0, 122, 255, 0.25)", flexShrink: 0 }}
+                              >
+                                <Layers size={11} /> Pipeline →
+                              </Link>
+                            )}
+                            <button
+                              data-action-ui="neutral"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", fontWeight: 700, padding: "5px 9px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                              onClick={() => handleCancelTransfer(row.pendingTransfer!.id, row.fullName)}
+                              disabled={cancellingTransferId === row.pendingTransfer.id}
+                              title="Cancel transfer and retain candidate on your desk"
+                            >
+                              <X size={11} /> {cancellingTransferId === row.pendingTransfer.id ? "..." : "Cancel"}
+                            </button>
+                          </>
+                        ) : (row.isAssignedToMe || isSuperAdmin) ? (
+                          <>
+                            {row.activeFile && (
+                              <Link
+                                data-action-ui="secondary"
+                                data-action-size="compact"
+                                href={`/file/${row.activeFile.id}?view=pipeline`}
+                                title="Open Interactive Stage Processing Pipeline"
+                                className="country-design-dossier"
+                                style={{ background: "#007aff", color: "#fff", border: "none", padding: "5px 10px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, textDecoration: "none", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(0, 122, 255, 0.25)", flexShrink: 0 }}
+                              >
+                                <Layers size={11} /> Pipeline →
+                              </Link>
+                            )}
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              onClick={() => openCandidateProfile(row)}
+                              title="View details and contact info"
+                              style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                            >
+                              <Eye size={11} /> Details
+                            </button>
+                            {row.activeFile && (
+                              <button
+                                data-action-ui="secondary"
+                                data-action-size="compact"
+                                type="button"
+                                className="country-design-dossier"
+                                onClick={() => {
+                                  setTransferCandidate(row);
+                                  setTransferTargetId("pool");
+                                  setTransferReason("");
+                                }}
+                                title="Transfer candidate to another officer or pool"
+                                style={{ color: "#7c3aed", borderColor: "#ddd6fe", background: "#f5f3ff", border: "1px solid #ddd6fe", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                              >
+                                <RefreshCcw size={11} /> Transfer
+                              </button>
+                            )}
+                          </>
+                        ) : row.isUnassigned ? (
+                          <>
+                            <button
+                              data-action-ui="primary"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              style={{ background: "#0284c7", color: "#fff", fontWeight: 700, border: "none", padding: "5px 11px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(2, 132, 199, 0.25)", flexShrink: 0 }}
+                              onClick={() => handleClaimFile(row)}
+                              disabled={claimingId === (row.activeFile?.id || row.id)}
+                              title="Claim this candidate file to your personal desk"
+                            >
+                              <Sparkles size={11} /> {claimingId === (row.activeFile?.id || row.id) ? "..." : "⚡ Claim"}
+                            </button>
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              onClick={() => openCandidateProfile(row)}
+                              style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                            >
+                              <Eye size={11} /> Preview
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10.5px", fontWeight: 700, color: "#64748b", background: "#f1f5f9", padding: "4px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", whiteSpace: "nowrap", flexShrink: 0 }}>
+                              🔒 {row.officerName}
+                            </span>
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              onClick={() => openCandidateProfile(row)}
+                              style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "4px 8px", borderRadius: "6px", fontSize: "10.5px", fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}
+                            >
+                              Preview
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ minWidth: "260px", paddingLeft: "10px" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "6px", padding: "4px 0", minWidth: 0 }}>
+                        <div>
+                          {row.activeFile && (row.isAssignedToMe || isSuperAdmin) ? (
+                            <Link
+                              href={`/file/${row.activeFile.id}?view=pipeline`}
+                              style={{ color: "#007aff", fontSize: "13.5px", fontWeight: 700, textDecoration: "none", lineHeight: "1.3" }}
+                              className="hover:underline"
+                            >
+                              {row.fullName}
+                            </Link>
+                          ) : (
+                            <span
+                              onClick={() => openCandidateProfile(row)}
+                              style={{ color: "#007aff", fontSize: "13.5px", fontWeight: 700, cursor: "pointer", lineHeight: "1.3" }}
+                              className="hover:underline"
+                            >
+                              {row.fullName}
+                            </span>
+                          )}
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              color: "#475569",
+                              background: "#f1f5f9",
+                              padding: "2px 7px",
+                              borderRadius: "4px",
+                              border: "1px solid #e2e8f0",
+                              fontFamily: "monospace",
+                              letterSpacing: "0.2px",
+                            }}
+                          >
+                            {row.candidateNo}
+                          </span>
+                          {row.activeFile && (
+                            <span
+                              style={{
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                color: "#007aff",
+                                background: "#eff6ff",
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                border: "1px solid #bfdbfe",
+                                fontFamily: "monospace",
+                                letterSpacing: "0.2px",
+                              }}
+                            >
+                              {row.activeFile.fileNo}
+                            </span>
+                          )}
+                        </div>
+
+                        {row.phone && (
+                          <div style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#64748b" }}>
+                            <Phone size={11} className="shrink-0 text-slate-400" />
+                            <span>{row.phone}</span>
+                          </div>
+                        )}
+
+                        <div>
+                          {row.isPendingIncomingTransfer && row.pendingTransfer ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                color: "#1d4ed8",
+                                background: "#eff6ff",
+                                padding: "2px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #bfdbfe",
+                                width: "fit-content",
+                              }}
+                            >
+                              <BellRing size={11} /> Incoming from {row.pendingTransfer.senderName}
+                            </span>
+                          ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                color: "#b45309",
+                                background: "#fffbeb",
+                                padding: "2px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #fde68a",
+                                width: "fit-content",
+                              }}
+                            >
+                              <Clock size={11} /> Sent to {row.pendingTransfer.recipientName}
+                            </span>
+                          ) : row.isAssignedToMe ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                color: "#15803d",
+                                background: "#ecfdf5",
+                                padding: "2px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #a7f3d0",
+                                width: "fit-content",
+                              }}
+                            >
+                              <UserCheck size={11} /> On Your Desk
+                            </span>
+                          ) : row.isUnassigned ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                color: "#0284c7",
+                                background: "#f0f9ff",
+                                padding: "2px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #bae6fd",
+                                width: "fit-content",
+                              }}
+                            >
+                              <Sparkles size={11} /> Open Pool File
+                            </span>
+                          ) : (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                color: "#64748b",
+                                background: "#f8fafc",
+                                padding: "2px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #e2e8f0",
+                                width: "fit-content",
+                                maxWidth: "100%",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              title={`Desk: ${row.officerName}`}
+                            >
+                              🔒 Desk: {row.officerName}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="country-design-cell">
+                        <b style={{ fontSize: "12.5px" }}>{row.passportNo || "—"}</b>
+                        <small style={{ color: "var(--muted)", fontSize: "11px" }}>{row.district || "—"}</small>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="country-design-cell">
+                        <span className="directory-design-country" style={{ fontSize: "12px", fontWeight: 700 }}>
+                          {getCountryFlag(row.preferredCountry)} {row.preferredCountry}
+                        </span>
+                        <b style={{ fontSize: "12px", marginTop: "2px" }}>{row.profession || "—"}</b>
+                        {row.activeFile?.company && (
+                          <small style={{ color: "var(--muted)", fontSize: "10.5px" }}>{row.activeFile.company}</small>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      {(() => {
+                        const isAgency = Boolean(row.agentId);
+                        const agentName = isAgency ? (row.agent || "Agency Partner") : "Direct Office";
+                        const badgeLabel = isAgency ? "Agency Partner" : "Direct Office";
+                        const agentTargetUrl = isAgency
+                          ? `/agent/${row.agentId}`
+                          : `/agents`;
+
+                        return (
+                          <div className="country-design-cell">
+                            <b>
+                              {isAgency ? (
+                                <Link
+                                  href={agentTargetUrl}
+                                  style={{ color: "#007aff", textDecoration: "none", fontSize: "12px" }}
+                                  className="hover:underline"
+                                >
+                                  {agentName}
+                                </Link>
+                              ) : (
+                                <span style={{ color: "var(--ink)", fontSize: "12px" }}>
+                                  {agentName}
+                                </span>
+                              )}
+                            </b>
+                            <small style={{ color: isAgency ? "#6366f1" : "var(--muted)", fontWeight: 600, fontSize: "10.5px" }}>
+                              {badgeLabel}
+                            </small>
+                          </div>
+                        );
+                      })()}
+                    </td>
+                    <td>
+                      {row.activeFile ? (
+                        (!row.isAssignedToMe && !isSuperAdmin) ? (
+                          <div className="directory-design-stage-cell">
+                            <span className="country-design-stage" style={{ background: "#f8fafc", color: "#64748b", border: "1px dashed #cbd5e1" }}>
+                              {row.isUnassigned ? "⚡ Pool File" : `🔒 Desk: ${row.officerName}`}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="directory-design-stage-cell">
+                            <span className="country-design-stage" style={directoryStageStyle(row.activeFile.currentStage)}>
+                              <CheckCircle2 size={12} /> {row.activeFile.currentStage}
+                            </span>
+                            <div className="directory-design-micro-badges">
+                              {row.activeFile.medicalResult && (
+                                <span className={`directory-design-micro ${/fit/i.test(row.activeFile.medicalResult) ? "medical" : "warning"}`}>
+                                  Med: {row.activeFile.medicalResult}
+                                </span>
+                              )}
+                              {row.activeFile.visaResult && (
+                                <span className="directory-design-micro visa">Visa: {row.activeFile.visaResult}</span>
+                              )}
+                              {row.activeFile.manpowerResult && (
+                                <span className="directory-design-micro manpower">BMET: {row.activeFile.manpowerResult}</span>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      ) : (
+                        <span className="directory-design-micro paid">Registered (No File)</span>
+                      )}
+                    </td>
+                    <td data-label="Financial Ledger">
+                      {(!row.isAssignedToMe && !isSuperAdmin) ? (
+                        <div className="country-design-cell financial" style={{ minWidth: "110px" }}>
+                          <span style={{ fontSize: "11px", color: "var(--muted)", fontStyle: "italic", background: "#f8fafc", padding: "2px 6px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
+                            {row.isUnassigned ? "🔒 Claim to view" : "🔒 Restricted desk"}
+                          </span>
+                        </div>
+                      ) : (
+                        (() => {
+                          const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                          const discount = Number(row.discount || 0);
+                          const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
+                          const paid = row.totalPaid || 0;
+                          const due = row.dueAmount !== undefined ? row.dueAmount : Math.max(0, pkgCost - paid);
+                          const advance = Math.max(0, paid - pkgCost);
+
+                          return (
+                            <div className="country-design-cell financial" style={{ minWidth: "110px" }}>
+                              <b style={{ fontSize: "13px", color: paid > 0 ? "#059669" : "#1d1d1f", display: "block", fontWeight: 700 }}>
+                                {formatTk(paid)}
+                              </b>
+                              <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "1px" }}>
+                                Pkg: {formatTk(pkgCost)}
+                              </small>
+                              <div style={{ marginTop: "2px" }}>
+                                {due > 0 ? (
+                                  <span style={{ fontSize: "10px", color: "#dc2626", fontWeight: 800, background: "#fef2f2", padding: "1px 5px", borderRadius: "3px", display: "inline-block" }}>
+                                    Due: {formatTk(due)}
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: "10px", color: "#7c3aed", fontWeight: 800, background: "#f5f3ff", padding: "1px 5px", borderRadius: "3px", display: "inline-block" }}>
+                                    {advance > 0 ? `+${formatTk(advance)} Adv` : "Paid in Full"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {query.isLoading && <tr><td colSpan={8} className="country-design-empty">Loading candidates...</td></tr>}
+                {!query.isLoading && data.length === 0 && <tr><td colSpan={8} className="country-design-empty">No candidates found matching criteria.</td></tr>}
+              </tbody>
+            </table>
+          ) : isAccountant ? (
+            <table style={{ minWidth: "1350px", width: "100%" }}>
+              <colgroup>
+                {[50, 160, 240, 150, 160, 140, 130, 130, 130, 110].map((width, i) => (
+                  <col key={i} style={{ width }} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr style={{ background: "#f2f2f7", borderBottom: "1px solid #e5e5ea", textAlign: "left" }}>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>SL</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", textAlign: "center" }}>Actions</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>Candidate Details</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>Passport &amp; Contact</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>Destination &amp; Trade</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>Current Stage</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", textAlign: "right" }}>Agreed Package</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", textAlign: "right" }}>Paid Amount</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", textAlign: "right" }}>Outstanding Due</th>
+                  <th style={{ height: "38px", padding: "0 12px", color: "#6b6b73", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", textAlign: "center" }}>Status</th>
+                </tr>
+              </thead>
+              <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
+                {data.map((row, index) => {
+                  const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                  const discount = Number(row.discount || 0);
+                  const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
+                  const paid = row.totalPaid || 0;
+                  const due = row.dueAmount !== undefined ? row.dueAmount : Math.max(0, pkgCost - paid);
+                  const billingStatus = due <= 0 && paid > 0 ? "PAID" : paid > 0 ? "PARTIAL" : "PENDING";
+
+                  return (
+                    <tr key={row.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td className="country-design-serial" style={{ padding: "10px 12px" }}>
+                        {(meta.page - 1) * meta.pageSize + index + 1}
+                      </td>
+                      <td style={{ padding: "10px 12px", textAlign: "center" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCollectingCandidate(row);
+                              setDirectAmount(due > 0 ? Math.min(due, 50000) : 50000);
+                              setDirectType(paid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
+                              setDirectMethod("Cash at Office");
+                              setDirectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                              setDirectNotes("");
+                            }}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: "5px",
+                              height: "28px",
+                              padding: "0 12px",
+                              background: "#007aff",
+                              color: "white",
+                              borderRadius: "14px",
+                              border: "none",
+                              fontWeight: 600,
+                              fontSize: "11.5px",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                              boxShadow: "0 1px 2px rgba(0, 122, 255, 0.2)",
+                            }}
+                            title="Collect counter deposit and issue receipt"
+                          >
+                            <CreditCard size={12} strokeWidth={2.2} />
+                            <span>Collect</span>
+                          </button>
+                          <button
+                            data-action-ui="secondary"
+                            data-action-size="compact"
+                            type="button"
+                            className="country-design-dossier"
+                            onClick={() => openCandidateProfile(row)}
+                            style={{
+                              background: "#f2f2f7",
+                              color: "#1d1d1f",
+                              border: "1px solid #e5e5ea",
+                              height: "28px",
+                              padding: "0 10px",
+                              borderRadius: "14px",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              whiteSpace: "nowrap",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              cursor: "pointer",
+                            }}
+                            title="View Candidate 360 Profile"
+                          >
+                            <Eye size={12} /> Preview
+                          </button>
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 12px" }}>
+                        <div className="dashboard-candidate-identity">
+                          <span className="dashboard-candidate-avatar">
+                            {row.fullName.slice(0, 2).toUpperCase()}
+                          </span>
+                          <div>
+                            <b
+                              onClick={() => openCandidateProfile(row)}
+                              style={{ display: "block", color: "var(--ink)", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+                              className="hover:underline"
+                            >
+                              {row.fullName}
+                            </b>
+                            <div style={{ display: "flex", gap: "4px", marginTop: "2px", alignItems: "center" }}>
+                              <small style={{ color: "#8e8e93", fontSize: "11px" }}>{row.candidateNo}</small>
+                              {row.activeFile?.fileNo && (
+                                <small style={{ color: "#007aff", fontSize: "11px", fontWeight: 600 }}>• {row.activeFile.fileNo}</small>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 12px" }}>
+                        <div>
+                          <b style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#1e293b" }}>
+                            📞 {row.phone}
+                          </b>
+                          <small style={{ display: "block", color: "#8e8e93", fontSize: "11px" }}>
+                            📘 {row.passportNo || "—"} {row.district ? `(${row.district})` : ""}
+                          </small>
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 12px" }}>
+                        <div>
+                          <b style={{ fontSize: "12.5px", fontWeight: 600 }}>
+                            {getCountryFlag(row.preferredCountry)} {row.preferredCountry}
+                          </b>
+                          <small style={{ display: "block", color: "#64748b", fontSize: "11px" }}>
+                            🛠️ {row.profession || "General Trade"}
+                          </small>
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 12px" }}>
+                        <div>
+                          <span
+                            style={{
+                              display: "inline-block",
+                              padding: "2px 8px",
+                              borderRadius: "10px",
+                              background: "#e0e7ff",
+                              color: "#4338ca",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            ● {row.activeFile?.currentStage || "Passport Entry"}
+                          </span>
+                          {row.agent && (
+                            <small style={{ display: "block", color: "#8e8e93", fontSize: "10.5px", marginTop: "2px" }}>
+                              Agent: {row.agent}
+                            </small>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 12px", textAlign: "right" }}>
+                        <b style={{ fontSize: "12.5px", fontWeight: 600 }}>{formatTk(pkgCost)}</b>
+                      </td>
+                      <td style={{ padding: "10px 12px", textAlign: "right" }}>
+                        <b style={{ color: "#16a34a", fontSize: "12.5px", fontWeight: 700 }}>{formatTk(paid)}</b>
+                      </td>
+                      <td style={{ padding: "10px 12px", textAlign: "right" }}>
+                        <b style={{ color: due > 0 ? "#dc2626" : "#64748b", fontSize: "12.5px", fontWeight: 700 }}>
+                          {formatTk(due)}
+                        </b>
+                      </td>
+                      <td style={{ padding: "10px 12px", textAlign: "center" }}>
+                        <span
+                          className={`country-design-status ${billingStatus.toLowerCase()}`}
+                          style={{
+                            fontSize: "10.5px",
+                            fontWeight: 600,
+                            padding: "2px 8px",
+                            borderRadius: "12px",
+                          }}
+                        >
+                          {billingStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {query.isLoading && (
+                  <tr><td colSpan={10} className="country-design-empty">Loading candidates...</td></tr>
+                )}
+                {!query.isLoading && data.length === 0 && (
+                  <tr><td colSpan={10} className="country-design-empty">No candidates found matching criteria.</td></tr>
+                )}
+              </tbody>
+            </table>
+          ) : (
+          <table style={{ minWidth: "1995px", width: "100%" }}>
+            <colgroup>{[50, 270, 260, 135, 140, 130, 140, 165, 180, 210, 190, 155].map((width, i) => <col key={i} style={{ width }} />)}</colgroup>
+            <thead><tr>{["SL", "Actions", "Candidate", "Contact", "Passport / NID", "Target Country", "Trade / Profession", "Agent", "Interview", "Processing File", "Recruitment Stage", "Financial Ledger"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+            <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
+              {data.map((row, index) => (
                 <tr key={row.id}>
                   <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + index + 1}</td>
-                  <td><div className="directory-design-row-actions">
-                    <button data-action-ui="secondary" data-action-size="compact" type="button" className="country-design-dossier" onClick={() => openCandidateProfile(row)} aria-label={`Details for ${row.fullName}`}><Eye size={12} /> Details</button>
-                    <Link data-action-ui="secondary" data-action-size="compact" href={`/candidate/${row.id}/cv`} title="Generate & Download Candidate CV" className="country-design-dossier"><FileText size={12} /> Generate CV</Link>
-                    {Boolean(/saudi/i.test(row.preferredCountry || "")) && (
-                      <Link data-action-ui="secondary" data-action-size="compact" href={`/candidate/${row.id}/mofa`} title="Generate Saudi Embassy MOFA Visa Application" className="country-design-dossier"><FileCheck size={12} /> Generate MOFA</Link>
+                  <td style={{ width: "270px", minWidth: "270px" }}>
+                    <div className="directory-design-row-actions" style={{ display: "flex", alignItems: "center", flexWrap: "nowrap", gap: "5px", width: "100%" }}>
+                    {row.isPendingIncomingTransfer && row.pendingTransfer ? (
+                      <>
+                        <button
+                          data-action-ui="primary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          style={{ background: "#16a34a", color: "#fff", fontWeight: 700, border: "none", padding: "5px 11px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", boxShadow: "0 1px 3px rgba(22, 163, 74, 0.25)", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                          onClick={() => handleAcceptTransfer(row.pendingTransfer!.id, row.fullName)}
+                          disabled={acceptingTransferId === row.pendingTransfer.id}
+                          title="Accept candidate to your desk"
+                        >
+                          <CheckCircle2 size={12} /> {acceptingTransferId === row.pendingTransfer.id ? "Accepting..." : "Accept"}
+                        </button>
+                        <button
+                          data-action-ui="neutral"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fca5a5", fontWeight: 700, padding: "5px 9px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                          onClick={() =>
+                            setRejectingTransfer({
+                              transferId: row.pendingTransfer!.id,
+                              candidateName: row.fullName,
+                              senderName: row.pendingTransfer!.senderName,
+                            })
+                          }
+                          title="Decline / Reject this transfer"
+                        >
+                          <XCircle size={12} /> Decline
+                        </button>
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          onClick={() => openCandidateProfile(row)}
+                          style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                        >
+                          <Eye size={11} /> Preview
+                        </button>
+                      </>
+                    ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
+                      <>
+                        {row.activeFile && (
+                          <Link
+                            data-action-ui="secondary"
+                            data-action-size="compact"
+                            href={`/file/${row.activeFile.id}?view=pipeline`}
+                            title="Open Interactive Stage Processing Pipeline"
+                            className="country-design-dossier"
+                            style={{ background: "#007aff", color: "#fff", border: "none", padding: "5px 10px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, textDecoration: "none", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(0, 122, 255, 0.25)", flexShrink: 0 }}
+                          >
+                            <Layers size={11} /> Pipeline →
+                          </Link>
+                        )}
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          onClick={() => openCandidateProfile(row)}
+                          title="View details and contact info"
+                          style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                        >
+                          <Eye size={11} /> Details
+                        </button>
+                        <button
+                          data-action-ui="neutral"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", fontWeight: 700, padding: "5px 9px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                          onClick={() => handleCancelTransfer(row.pendingTransfer!.id, row.fullName)}
+                          disabled={cancellingTransferId === row.pendingTransfer.id}
+                          title="Cancel transfer and retain candidate on your desk"
+                        >
+                          <X size={11} /> {cancellingTransferId === row.pendingTransfer.id ? "..." : "Cancel"}
+                        </button>
+                      </>
+                    ) : (row.isAssignedToMe || isSuperAdmin) ? (
+                      <>
+                        {row.activeFile && (
+                          <Link
+                            data-action-ui="secondary"
+                            data-action-size="compact"
+                            href={`/file/${row.activeFile.id}?view=pipeline`}
+                            title="Open Interactive Stage Processing Pipeline"
+                            className="country-design-dossier"
+                            style={{ background: "#007aff", color: "#fff", border: "none", padding: "5px 10px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, textDecoration: "none", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(0, 122, 255, 0.25)", flexShrink: 0 }}
+                          >
+                            <Layers size={11} /> Pipeline →
+                          </Link>
+                        )}
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          onClick={() => openCandidateProfile(row)}
+                          title="View details and contact info"
+                          style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                        >
+                          <Eye size={11} /> Details
+                        </button>
+                        {row.activeFile && (
+                          <button
+                            data-action-ui="secondary"
+                            data-action-size="compact"
+                            type="button"
+                            className="country-design-dossier"
+                            onClick={() => {
+                              setTransferCandidate(row);
+                              setTransferTargetId("pool");
+                              setTransferReason("");
+                            }}
+                            title="Transfer candidate to another officer or pool"
+                            style={{ color: "#7c3aed", borderColor: "#ddd6fe", background: "#f5f3ff", border: "1px solid #ddd6fe", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                          >
+                            <RefreshCcw size={11} /> Transfer
+                          </button>
+                        )}
+                      </>
+                    ) : row.isUnassigned ? (
+                      <>
+                        <button
+                          data-action-ui="primary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          style={{ background: "#0284c7", color: "#fff", fontWeight: 700, border: "none", padding: "5px 11px", borderRadius: "8px", fontSize: "11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", boxShadow: "0 1px 3px rgba(2, 132, 199, 0.25)", flexShrink: 0 }}
+                          onClick={() => handleClaimFile(row)}
+                          disabled={claimingId === (row.activeFile?.id || row.id)}
+                          title="Claim this candidate file to your personal desk"
+                        >
+                          <Sparkles size={11} /> {claimingId === (row.activeFile?.id || row.id) ? "..." : "⚡ Claim"}
+                        </button>
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          onClick={() => openCandidateProfile(row)}
+                          style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+                        >
+                          <Eye size={11} /> Preview
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10.5px", fontWeight: 700, color: "#64748b", background: "#f1f5f9", padding: "4px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", whiteSpace: "nowrap", flexShrink: 0 }}>
+                          🔒 {row.officerName}
+                        </span>
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="compact"
+                          type="button"
+                          className="country-design-dossier"
+                          onClick={() => openCandidateProfile(row)}
+                          style={{ background: "#f2f2f7", color: "#1d1d1f", border: "1px solid #e5e5ea", padding: "4px 8px", borderRadius: "6px", fontSize: "10.5px", fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}
+                        >
+                          Preview
+                        </button>
+                      </>
                     )}
-                    {row.activeFile && <Link data-action-ui="secondary" data-action-size="compact" href={`/file/${row.activeFile.id}?view=pipeline`} title="Open Interactive Stage Processing Pipeline" className="country-design-dossier"><Layers size={12} /> Pipeline →</Link>}
                   </div></td>
-                  <td><div className="country-design-cell client"><b>{row.fullName}</b><span className="country-design-candidate-id">{row.candidateNo}</span></div></td>
+                  <td style={{ minWidth: "260px" }}>
+                    <div className="country-design-cell client" style={{ minWidth: 0, gap: "4px" }}>
+                      <b>{row.fullName}</b>
+                      <span className="country-design-candidate-id">{row.candidateNo}</span>
+                      {row.isPendingIncomingTransfer && row.pendingTransfer ? (
+                        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "3px" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#1d4ed8", background: "#eff6ff", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bfdbfe", width: "fit-content", maxWidth: "100%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={`Incoming from ${row.pendingTransfer.senderName}`}>
+                            🔔 Incoming from {row.pendingTransfer.senderName} (Needs Accept)
+                          </span>
+                        </div>
+                      ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
+                        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "3px" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#b45309", background: "#fffbeb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #fde68a", width: "fit-content", maxWidth: "100%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={`Transferred to ${row.pendingTransfer.recipientName}`}>
+                            ⏳ Transferred to {row.pendingTransfer.recipientName}
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#15803d", background: "#ecfdf5", padding: "1px 6px", borderRadius: "4px", border: "1px solid #a7f3d0", width: "fit-content" }}>
+                            👤 On Your Desk
+                          </span>
+                        </div>
+                      ) : row.isAssignedToMe ? (
+                        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "3px" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#15803d", background: "#ecfdf5", padding: "1px 6px", borderRadius: "4px", border: "1px solid #a7f3d0", width: "fit-content" }}>
+                            👤 My Desk
+                          </span>
+                          {row.isTransferred && (
+                            <span title={row.transferNote || "Transferred to your desk"} style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#7c3aed", background: "#f5f3ff", padding: "1px 6px", borderRadius: "4px", border: "1px solid #ddd6fe", width: "fit-content" }}>
+                              🔁 Transferred to You
+                            </span>
+                          )}
+                        </div>
+                      ) : row.isUnassigned ? (
+                        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "3px" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#0284c7", background: "#f0f9ff", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bae6fd", width: "fit-content" }}>
+                            ⚡ Open Pool
+                          </span>
+                          {row.isTransferred && (
+                            <span title={row.transferNote || "Transferred to pool"} style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 800, color: "#b45309", background: "#fffbeb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #fde68a", width: "fit-content" }}>
+                              🔁 Transferred Pool
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", fontWeight: 700, color: "#475569", background: "#f8fafc", padding: "2px 7px", borderRadius: "4px", border: "1px solid #e2e8f0", marginTop: "2px", width: "fit-content", maxWidth: "100%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={`Assigned Officer: ${row.officerName}`}>
+                          🔒 {row.officerName}
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td><div className="country-design-cell"><b>{row.phone}</b><small>{row.district || "—"}</small></div></td>
                   <td><div className="country-design-cell"><b>{row.passportNo}</b>{row.nationalId !== "—" && <small>NID: {row.nationalId}</small>}</div></td>
                   <td><span className="directory-design-country">{getCountryFlag(row.preferredCountry)} {row.preferredCountry}</span></td>
                   <td><div className="country-design-cell"><b>{row.profession}</b></div></td>
                   <td>
                     {(() => {
-                      const agentName = row.agent && !/^(direct|direct walk-in)$/i.test(row.agent)
-                        ? row.agent
-                        : (row.source && !/^(direct|direct walk-in|website|walk-in)$/i.test(row.source)
-                          ? row.source
-                          : "Direct Office");
-                      const isAgency = (row.agent && !/^(direct|direct walk-in)$/i.test(row.agent)) ||
-                        (row.source && !/^(direct|direct walk-in|website|walk-in)$/i.test(row.source));
-                      const badgeLabel = isAgency ? "Agency Partner" : (row.source || "Direct Intake");
+                      const isAgency = Boolean(row.agentId);
+                      const agentName = isAgency ? (row.agent || "Agency Partner") : "Direct Office";
+                      const badgeLabel = isAgency ? "Agency Partner" : "Direct Office";
                       const agentTargetUrl = isAgency
-                        ? (row.agentId ? `/agent/${row.agentId}` : `/agent/${encodeURIComponent(agentName)}`)
+                        ? `/agent/${row.agentId}`
                         : `/agents`;
 
                       return (
                         <div className="country-design-cell">
                           <b>
-                            <Link
-                              href={agentTargetUrl}
-                              className="hover:underline transition-colors"
-                              style={{
-                                color: isAgency ? "#007aff" : "inherit",
-                                textDecoration: "none",
-                              }}
-                              title={isAgency ? `Open Agent Profile: ${agentName}` : "View Registered Agents Directory"}
-                            >
-                              {agentName}
-                            </Link>
+                            {isAgency ? (
+                              <Link
+                                href={agentTargetUrl}
+                                className="hover:underline transition-colors"
+                                style={{
+                                  color: "#007aff",
+                                  textDecoration: "none",
+                                }}
+                                title={`Open Agent Profile: ${agentName}`}
+                              >
+                                {agentName}
+                              </Link>
+                            ) : (
+                              <span style={{ color: "var(--ink)", fontSize: "12px" }}>
+                                {agentName}
+                              </span>
+                            )}
                           </b>
                           <small
                             style={{
@@ -874,47 +2209,161 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                       );
                     })()}
                   </td>
-                  <td>{row.activeFile ? <div className="country-design-cell"><Link href={`/file/${row.activeFile.id}`} className="country-design-candidate-id directory-design-file">{row.activeFile.fileNo}</Link><small>{row.activeFile.company}</small></div> : <span className="directory-design-muted">No File Yet</span>}</td>
-                  <td>{row.activeFile ? <div className="directory-design-stage-cell">
-                    <span className="country-design-stage" style={directoryStageStyle(row.activeFile.currentStage)}><CheckCircle2 size={12} /> {row.activeFile.currentStage}</span>
-                    <div className="directory-design-micro-badges">
-                      {row.activeFile.medicalResult && <span className={`directory-design-micro ${/fit/i.test(row.activeFile.medicalResult) ? "medical" : "warning"}`}>Med: {row.activeFile.medicalResult}</span>}
-                      {row.activeFile.visaResult && <span className="directory-design-micro visa">Visa: {row.activeFile.visaResult}</span>}
-                      {row.activeFile.manpowerResult && <span className="directory-design-micro manpower">BMET: {row.activeFile.manpowerResult}</span>}
-                    </div>
-                  </div> : <span className="directory-design-micro paid">Registered (No File)</span>}</td>
-                  <td data-label="Financial Ledger">
-                    {(() => {
-                      const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
-                      const discount = Number(row.discount || 0);
-                      const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
-                      const paid = row.totalPaid || 0;
-                      const due = row.dueAmount !== undefined ? row.dueAmount : Math.max(0, pkgCost - paid);
-                      const advance = Math.max(0, paid - pkgCost);
+                  <td>
+                    {row.activeFile ? (
+                      <div className="country-design-cell">
+                        {(row.isAssignedToMe || isSuperAdmin) ? (
+                          <Link href={`/file/${row.activeFile.id}`} className="country-design-candidate-id directory-design-file">
+                            {row.activeFile.fileNo}
+                          </Link>
+                        ) : (
+                          <span className="country-design-candidate-id directory-design-file" style={{ cursor: "default" }}>
+                            {row.activeFile.fileNo}
+                          </span>
+                        )}
+                        <small>{row.activeFile.company}</small>
+                        <small style={{ color: row.isAssignedToMe ? "#16a34a" : row.isUnassigned ? "#0284c7" : "#64748b", fontWeight: 600 }}>
+                          {row.isAssignedToMe ? "Desk: You (Assigned)" : row.isUnassigned ? "Desk: Open Pool" : `Desk: ${row.officerName}`}
+                        </small>
 
-                      return (
-                        <div className="country-design-cell financial" style={{ minWidth: "125px" }}>
-                          <b style={{ fontSize: "13.5px", color: paid > 0 ? "#059669" : "#1d1d1f", display: "block", fontWeight: 700 }}>
-                            {formatTk(paid)}
-                          </b>
-                          <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "1px" }}>
-                            Package: {formatTk(pkgCost)}
-                            {discount > 0 && <span style={{ color: "#059669", fontWeight: 700, marginLeft: "3px" }}>(Disc: -{formatTk(discount)})</span>}
-                          </small>
-                          <div style={{ marginTop: "3px" }}>
-                            {due > 0 ? (
-                              <span style={{ fontSize: "10.5px", color: "#dc2626", fontWeight: 800, background: "#fef2f2", padding: "1px 6px", borderRadius: "3px", display: "inline-block" }}>
-                                Due: {formatTk(due)}
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: "10.5px", color: "#7c3aed", fontWeight: 800, background: "#f5f3ff", padding: "1px 6px", borderRadius: "3px", display: "inline-block" }}>
-                                {advance > 0 ? `+ ${formatTk(advance)} Advance` : "Paid in Full"}
-                              </span>
+                        {row.pendingDiscountRequest && (
+                          <div style={{
+                            marginTop: "6px",
+                            padding: "6px 8px",
+                            borderRadius: "7px",
+                            background: "#fffbeb",
+                            border: "1px solid #fde68a",
+                            fontSize: "11px",
+                            color: "#92400e",
+                            lineHeight: "1.3",
+                          }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "4px", fontWeight: 800 }}>
+                              <Clock size={11} color="#d97706" />
+                              <span>Disc Req: ৳{Number(row.pendingDiscountRequest.requestedDiscount).toLocaleString()}</span>
+                            </div>
+                            {row.pendingDiscountRequest.reason && (
+                              <div style={{ fontSize: "10px", color: "#b45309", fontStyle: "italic", marginTop: "2px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "185px" }} title={row.pendingDiscountRequest.reason}>
+                                "{row.pendingDiscountRequest.reason}"
+                              </div>
+                            )}
+                            <div style={{ fontSize: "9.5px", color: "#92400e", opacity: 0.85, marginTop: "1px" }}>
+                              by {row.pendingDiscountRequest.requestedByName}
+                            </div>
+                            {isSuperAdmin && (
+                              <div style={{ display: "flex", gap: "5px", marginTop: "5px" }}>
+                                <button
+                                  type="button"
+                                  disabled={reviewingDiscountId === row.pendingDiscountRequest.id}
+                                  onClick={() => handleReviewDiscountFromDirectory(row.activeFile!.id, row.pendingDiscountRequest!.id, "APPROVE", row.pendingDiscountRequest!.requestedDiscount)}
+                                  style={{
+                                    padding: "3px 8px",
+                                    background: "#059669",
+                                    color: "#fff",
+                                    border: "none",
+                                    borderRadius: "4px",
+                                    fontSize: "10.5px",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "3px",
+                                    boxShadow: "0 1px 2px rgba(5, 150, 105, 0.2)",
+                                  }}
+                                  title={`Approve ৳${Number(row.pendingDiscountRequest.requestedDiscount).toLocaleString()} discount`}
+                                >
+                                  ✓ Approve ৳{Number(row.pendingDiscountRequest.requestedDiscount).toLocaleString()}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={reviewingDiscountId === row.pendingDiscountRequest.id}
+                                  onClick={() => handleReviewDiscountFromDirectory(row.activeFile!.id, row.pendingDiscountRequest!.id, "REJECT")}
+                                  style={{
+                                    padding: "3px 6px",
+                                    background: "#fff",
+                                    color: "#dc2626",
+                                    border: "1px solid #fca5a5",
+                                    borderRadius: "4px",
+                                    fontSize: "10.5px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                  }}
+                                  title="Reject discount request"
+                                >
+                                  Reject
+                                </button>
+                              </div>
                             )}
                           </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="directory-design-muted">No File Yet</span>
+                    )}
+                  </td>
+                  <td>
+                    {row.activeFile ? (
+                      (!row.isAssignedToMe && !isSuperAdmin) ? (
+                        <div className="directory-design-stage-cell">
+                          <span className="country-design-stage" style={{ background: "#f8fafc", color: "#64748b", border: "1px dashed #cbd5e1" }}>
+                            {row.isUnassigned ? "⚡ Pool File (Claim to unlock)" : `🔒 Desk: ${row.officerName}`}
+                          </span>
                         </div>
-                      );
-                    })()}
+                      ) : (
+                        <div className="directory-design-stage-cell">
+                          <span className="country-design-stage" style={directoryStageStyle(row.activeFile.currentStage)}>
+                            <CheckCircle2 size={12} /> {row.activeFile.currentStage}
+                          </span>
+                          <div className="directory-design-micro-badges">
+                            {row.activeFile.medicalResult && <span className={`directory-design-micro ${/fit/i.test(row.activeFile.medicalResult) ? "medical" : "warning"}`}>Med: {row.activeFile.medicalResult}</span>}
+                            {row.activeFile.visaResult && <span className="directory-design-micro visa">Visa: {row.activeFile.visaResult}</span>}
+                            {row.activeFile.manpowerResult && <span className="directory-design-micro manpower">BMET: {row.activeFile.manpowerResult}</span>}
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      <span className="directory-design-micro paid">Registered (No File)</span>
+                    )}
+                  </td>
+                  <td data-label="Financial Ledger">
+                    {(!row.isAssignedToMe && !isSuperAdmin) ? (
+                      <div className="country-design-cell financial" style={{ minWidth: "125px" }}>
+                        <span style={{ fontSize: "11px", color: "var(--muted)", fontStyle: "italic", background: "#f8fafc", padding: "2px 6px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
+                          {row.isUnassigned ? "🔒 Claim to view ledger" : "🔒 Restricted desk"}
+                        </span>
+                      </div>
+                    ) : (
+                      (() => {
+                        const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                        const discount = Number(row.discount || 0);
+                        const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
+                        const paid = row.totalPaid || 0;
+                        const due = row.dueAmount !== undefined ? row.dueAmount : Math.max(0, pkgCost - paid);
+                        const advance = Math.max(0, paid - pkgCost);
+
+                        return (
+                          <div className="country-design-cell financial" style={{ minWidth: "125px" }}>
+                            <b style={{ fontSize: "13.5px", color: paid > 0 ? "#059669" : "#1d1d1f", display: "block", fontWeight: 700 }}>
+                              {formatTk(paid)}
+                            </b>
+                            <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "1px" }}>
+                              Package: {formatTk(pkgCost)}
+                              {discount > 0 && <span style={{ color: "#059669", fontWeight: 700, marginLeft: "3px" }}>(Disc: -{formatTk(discount)})</span>}
+                            </small>
+                            <div style={{ marginTop: "3px" }}>
+                              {due > 0 ? (
+                                <span style={{ fontSize: "10.5px", color: "#dc2626", fontWeight: 800, background: "#fef2f2", padding: "1px 6px", borderRadius: "3px", display: "inline-block" }}>
+                                  Due: {formatTk(due)}
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: "10.5px", color: "#7c3aed", fontWeight: 800, background: "#f5f3ff", padding: "1px 6px", borderRadius: "3px", display: "inline-block" }}>
+                                  {advance > 0 ? `+ ${formatTk(advance)} Advance` : "Paid in Full"}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
                   </td>
                 </tr>
               ))}
@@ -922,6 +2371,7 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
               {!query.isLoading && data.length === 0 && <tr><td colSpan={12} className="country-design-empty">No candidates found matching criteria.</td></tr>}
             </tbody>
           </table>
+          )}
         </div>
 
         {/* Mobile Candidate Card Feed (Stitch Design Reference: 097f249f1dc6408c94f8b28aa2585c52) */}
@@ -937,6 +2387,23 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                     <div className="candidate-mobile-id-row">
                       <span className="candidate-mobile-id-badge">{row.candidateNo}</span>
                       <span className="candidate-mobile-trade">• {row.profession}</span>
+                      {row.isAssignedToMe ? (
+                        <>
+                          <span style={{ fontSize: "10px", fontWeight: 800, color: "#15803d", background: "#ecfdf5", padding: "1px 6px", borderRadius: "4px" }}>👤 My Desk</span>
+                          {row.isTransferred && (
+                            <span style={{ fontSize: "10px", fontWeight: 800, color: "#7c3aed", background: "#f5f3ff", padding: "1px 6px", borderRadius: "4px" }}>🔁 Transferred to You</span>
+                          )}
+                        </>
+                      ) : row.isUnassigned ? (
+                        <>
+                          <span style={{ fontSize: "10px", fontWeight: 800, color: "#0284c7", background: "#f0f9ff", padding: "1px 6px", borderRadius: "4px" }}>⚡ Open Pool</span>
+                          {row.isTransferred && (
+                            <span style={{ fontSize: "10px", fontWeight: 800, color: "#b45309", background: "#fffbeb", padding: "1px 6px", borderRadius: "4px" }}>🔁 Transferred Pool</span>
+                          )}
+                        </>
+                      ) : (
+                        <span style={{ fontSize: "10px", fontWeight: 700, color: "#475569", background: "#f8fafc", padding: "1px 6px", borderRadius: "4px" }}>🔒 {row.officerName}</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1026,6 +2493,16 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
 
               {/* Financial Ledger Mobile Strip */}
               {(() => {
+                if (!row.isAssignedToMe && !isSuperAdmin && !isAccountant) {
+                  return (
+                    <div style={{ padding: "7px 11px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "9px", margin: "5px 0 8px" }}>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", fontStyle: "italic" }}>
+                        {row.isUnassigned ? "🔒 Ledger locked (Claim to unlock)" : `🔒 Desk: ${row.officerName}`}
+                      </span>
+                    </div>
+                  );
+                }
+
                 const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
                 const discount = Number(row.discount || 0);
                 const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
@@ -1135,38 +2612,254 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                   })()}
                 </span>
                 <div className="candidate-mobile-actions">
-                  <button data-action-ui="secondary" data-action-size="normal"
-                    type="button"
-                    className="candidate-mobile-btn details"
-                    onClick={() => openCandidateProfile(row)}
-                  >
-                    <Eye size={14} /> Details
-                  </button>
-                  <Link data-action-ui="secondary" data-action-size="normal"
-                    href={`/candidate/${row.id}/cv`}
-                    className="candidate-mobile-btn cv"
-                    style={{ textDecoration: "none" }}
-                    title="Generate & Download CV"
-                  >
-                    <FileText size={14} /> Generate CV
-                  </Link>
-                  {Boolean(/saudi/i.test(row.preferredCountry || "")) && (
-                    <Link data-action-ui="secondary" data-action-size="normal"
-                      href={`/candidate/${row.id}/mofa`}
-                      className="candidate-mobile-btn mofa"
-                      style={{ textDecoration: "none" }}
-                      title="Generate Saudi Embassy MOFA Form"
-                    >
-                      <FileCheck size={14} /> MOFA
-                    </Link>
-                  )}
-                  {row.activeFile && (
-                    <Link data-action-ui="secondary" data-action-size="normal"
-                      href={`/file/${row.activeFile.id}?view=pipeline`}
-                      className="candidate-mobile-btn pipeline"
-                    >
-                      <Layers size={14} /> Pipeline
-                    </Link>
+                  {row.isPendingIncomingTransfer && row.pendingTransfer ? (
+                    <>
+                      <button
+                        data-action-ui="primary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        style={{ background: "#16a34a", color: "#fff", fontWeight: 800 }}
+                        onClick={() => handleAcceptTransfer(row.pendingTransfer!.id, row.fullName)}
+                        disabled={acceptingTransferId === row.pendingTransfer.id}
+                      >
+                        <CheckCircle2 size={14} /> {acceptingTransferId === row.pendingTransfer.id ? "Accepting..." : "✓ Accept Transfer"}
+                      </button>
+                      <button
+                        data-action-ui="neutral"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        style={{ background: "#fee2e2", color: "#dc2626", border: "1px solid #fca5a5" }}
+                        onClick={() =>
+                          setRejectingTransfer({
+                            transferId: row.pendingTransfer!.id,
+                            candidateName: row.fullName,
+                            senderName: row.pendingTransfer!.senderName,
+                          })
+                        }
+                      >
+                        <XCircle size={14} /> Decline
+                      </button>
+                      <button
+                        data-action-ui="secondary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        onClick={() =>
+                          setHistoryTarget({
+                            candidateName: row.fullName,
+                            candidateNo: row.candidateNo,
+                            fileNo: row.activeFile?.fileNo,
+                            fileId: row.activeFile?.id,
+                            candidateId: row.id,
+                          })
+                        }
+                        style={{ color: "#7c3aed" }}
+                      >
+                        <Clock size={14} /> Log
+                      </button>
+                    </>
+                  ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
+                    <>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn details"
+                        onClick={() => openCandidateProfile(row)}
+                      >
+                        <Eye size={14} /> Details
+                      </button>
+                      <button
+                        data-action-ui="neutral"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca" }}
+                        onClick={() => handleCancelTransfer(row.pendingTransfer!.id, row.fullName)}
+                        disabled={cancellingTransferId === row.pendingTransfer.id}
+                      >
+                        <X size={14} /> Cancel
+                      </button>
+                      <button
+                        data-action-ui="secondary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        onClick={() =>
+                          setHistoryTarget({
+                            candidateName: row.fullName,
+                            candidateNo: row.candidateNo,
+                            fileNo: row.activeFile?.fileNo,
+                            fileId: row.activeFile?.id,
+                            candidateId: row.id,
+                          })
+                        }
+                        style={{ color: "#7c3aed" }}
+                      >
+                        <Clock size={14} /> Log
+                      </button>
+                    </>
+                  ) : (row.isAssignedToMe || isSuperAdmin) ? (
+                    <>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn details"
+                        onClick={() => openCandidateProfile(row)}
+                      >
+                        <Eye size={14} /> Details
+                      </button>
+                      <Link data-action-ui="secondary" data-action-size="normal"
+                        href={`/candidate/${row.id}/cv`}
+                        className="candidate-mobile-btn cv"
+                        style={{ textDecoration: "none" }}
+                        title="Generate & Download CV"
+                      >
+                        <FileText size={14} /> CV
+                      </Link>
+                      {row.activeFile && (
+                        <Link data-action-ui="secondary" data-action-size="normal"
+                          href={`/file/${row.activeFile.id}?view=pipeline`}
+                          className="candidate-mobile-btn pipeline"
+                        >
+                          <Layers size={14} /> Pipeline
+                        </Link>
+                      )}
+                      {row.activeFile && (
+                        <button
+                          data-action-ui="secondary"
+                          data-action-size="normal"
+                          type="button"
+                          className="candidate-mobile-btn transfer"
+                          onClick={() => {
+                            setTransferCandidate(row);
+                            setTransferTargetId("pool");
+                            setTransferReason("");
+                          }}
+                          style={{ color: "#7c3aed" }}
+                        >
+                          <RefreshCcw size={14} /> Transfer
+                        </button>
+                      )}
+                      <button
+                        data-action-ui="secondary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        onClick={() =>
+                          setHistoryTarget({
+                            candidateName: row.fullName,
+                            candidateNo: row.candidateNo,
+                            fileNo: row.activeFile?.fileNo,
+                            fileId: row.activeFile?.id,
+                            candidateId: row.id,
+                          })
+                        }
+                        style={{ color: "#7c3aed" }}
+                      >
+                        <Clock size={14} /> Log
+                      </button>
+                    </>
+                  ) : row.isUnassigned ? (
+                    <>
+                      <button
+                        data-action-ui="primary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        style={{ background: "#2563eb", color: "#fff", fontWeight: 700 }}
+                        onClick={() => handleClaimFile(row)}
+                        disabled={claimingId === (row.activeFile?.id || row.id)}
+                      >
+                        <Sparkles size={14} /> {claimingId === (row.activeFile?.id || row.id) ? "Claiming..." : "⚡ Claim"}
+                      </button>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn details"
+                        onClick={() => openCandidateProfile(row)}
+                      >
+                        <Eye size={14} /> Preview
+                      </button>
+                      <button
+                        data-action-ui="secondary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        onClick={() =>
+                          setHistoryTarget({
+                            candidateName: row.fullName,
+                            candidateNo: row.candidateNo,
+                            fileNo: row.activeFile?.fileNo,
+                            fileId: row.activeFile?.id,
+                            candidateId: row.id,
+                          })
+                        }
+                        style={{ color: "#7c3aed" }}
+                      >
+                        <Clock size={14} /> Log
+                      </button>
+                    </>
+                  ) : isAccountant ? (
+                    <>
+                      <button
+                        type="button"
+                        className="candidate-mobile-btn"
+                        style={{ background: "#007aff", color: "#fff", fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", whiteSpace: "nowrap" }}
+                        onClick={() => {
+                          setCollectingCandidate(row);
+                          const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                          const discount = Number(row.discount || 0);
+                          const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
+                          const paid = row.totalPaid || 0;
+                          const due = row.dueAmount !== undefined ? row.dueAmount : Math.max(0, pkgCost - paid);
+                          setDirectAmount(due > 0 ? Math.min(due, 50000) : 50000);
+                          setDirectType(paid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
+                          setDirectMethod("Cash at Office");
+                          setDirectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                          setDirectNotes("");
+                        }}
+                      >
+                        <CreditCard size={14} />
+                        <span>Collect Payment</span>
+                      </button>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn details"
+                        onClick={() => openCandidateProfile(row)}
+                      >
+                        <Eye size={14} /> View Info
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span style={{ fontSize: "11px", fontWeight: 700, color: "#475569", background: "#f1f5f9", padding: "4px 8px", borderRadius: "6px" }}>
+                        🔒 {row.officerName}
+                      </span>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn details"
+                        onClick={() => openCandidateProfile(row)}
+                      >
+                        <Eye size={14} /> View Info
+                      </button>
+                      <button
+                        data-action-ui="secondary"
+                        data-action-size="normal"
+                        type="button"
+                        className="candidate-mobile-btn"
+                        onClick={() =>
+                          setHistoryTarget({
+                            candidateName: row.fullName,
+                            candidateNo: row.candidateNo,
+                            fileNo: row.activeFile?.fileNo,
+                            fileId: row.activeFile?.id,
+                            candidateId: row.id,
+                          })
+                        }
+                        style={{ color: "#7c3aed" }}
+                      >
+                        <Clock size={14} /> Log
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -1300,25 +2993,62 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <Link
-                  data-action-ui="primary"
+                <button
+                  type="button"
+                  data-action-ui="secondary"
                   data-action-size="compact"
-                  href={`/candidate/${selectedCandidate.id}/cv`}
-                  style={{ textDecoration: "none" }}
-                  title="Generate and Download CV"
+                  onClick={() =>
+                    setHistoryTarget({
+                      candidateName: selectedCandidate.fullName,
+                      candidateNo: selectedCandidate.candidateNo,
+                      fileNo: selectedCandidate.activeFile?.fileNo,
+                      fileId: selectedCandidate.activeFile?.id,
+                      candidateId: selectedCandidate.id,
+                    })
+                  }
+                  style={{ color: "#7c3aed" }}
+                  title="View full transfer history log"
                 >
-                  <FileText size={12} /> Generate CV
-                </Link>
-                {Boolean(/saudi/i.test(selectedCandidate.preferredCountry || "")) && (
-                  <Link
-                    data-action-ui="secondary"
+                  <Clock size={12} /> Transfer History
+                </button>
+                {(selectedCandidate.isAssignedToMe || isSuperAdmin) ? (
+                  <>
+                    <Link
+                      data-action-ui="primary"
+                      data-action-size="compact"
+                      href={`/candidate/${selectedCandidate.id}/cv`}
+                      style={{ textDecoration: "none" }}
+                      title="Generate and Download CV"
+                    >
+                      <FileText size={12} /> Generate CV
+                    </Link>
+                    {Boolean(/saudi/i.test(selectedCandidate.preferredCountry || "")) && (
+                      <Link
+                        data-action-ui="secondary"
+                        data-action-size="compact"
+                        href={`/candidate/${selectedCandidate.id}/mofa`}
+                        style={{ textDecoration: "none" }}
+                        title="Generate Saudi Embassy MOFA Form"
+                      >
+                        <FileCheck size={12} /> Generate MOFA
+                      </Link>
+                    )}
+                  </>
+                ) : selectedCandidate.isUnassigned ? (
+                  <button
+                    data-action-ui="primary"
                     data-action-size="compact"
-                    href={`/candidate/${selectedCandidate.id}/mofa`}
-                    style={{ textDecoration: "none" }}
-                    title="Generate Saudi Embassy MOFA Form"
+                    type="button"
+                    onClick={() => handleClaimFile(selectedCandidate)}
+                    disabled={claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id)}
+                    style={{ background: "#2563eb", color: "#fff", fontWeight: 700 }}
                   >
-                    <FileCheck size={12} /> Generate MOFA
-                  </Link>
+                    <Sparkles size={12} /> {claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id) ? "Claiming..." : "⚡ Claim File to My Desk"}
+                  </button>
+                ) : (
+                  <span style={{ fontSize: "11px", fontWeight: 700, color: "#475569", background: "#f1f5f9", padding: "4px 8px", borderRadius: "6px" }}>
+                    🔒 Managed by {selectedCandidate.officerName}
+                  </span>
                 )}
                 <button data-action-ui="neutral" data-action-size="icon" className="master-modal-close"
                   onClick={() => setSelectedCandidate(null)}
@@ -1338,6 +3068,43 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
 
             {/* Modal Body */}
             <div style={{ padding: "24px", display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", flex: 1 }}>
+              {/* Desk Alert Banner if candidate is not assigned to me */}
+              {(!selectedCandidate.isAssignedToMe && !isSuperAdmin) && (
+                selectedCandidate.isUnassigned ? (
+                  <div style={{ background: "linear-gradient(135deg, #eff6ff 0%, #e0e7ff 100%)", border: "1.5px solid #93c5fd", borderRadius: "12px", padding: "14px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: "13.5px", color: "#1e3a8a", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <Sparkles size={16} color="#2563eb" /> Unassigned Candidate in Office Pool
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#3b82f6", marginTop: "3px" }}>
+                        You are viewing public intake info. Claim this file to your desk to unlock confidential dossier notes, embassy MOFA/CV documents, and active pipeline stages.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-action-ui="primary"
+                      onClick={() => handleClaimFile(selectedCandidate)}
+                      disabled={claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id)}
+                      style={{ background: "#2563eb", color: "#fff", fontWeight: 800, padding: "8px 16px", borderRadius: "8px", border: "none", cursor: "pointer", whiteSpace: "nowrap" }}
+                    >
+                      {claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id) ? "Claiming..." : "⚡ Claim File to My Desk"}
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: "12px", padding: "12px 16px", display: "flex", alignItems: "center", gap: "10px" }}>
+                    <UserCheck size={18} color="#64748b" />
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: "13px", color: "#334155" }}>
+                        Active Processing File Managed by {selectedCandidate.officerName}
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                        This candidate dossier is assigned to another officer. Pipeline actions and file modifications are restricted to their desk.
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+
               {/* Profile Photo Editor */}
               <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
                 <CandidateProfileImageField
@@ -1367,34 +3134,38 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                 </a>
 
                 {selectedCandidate.activeFile ? (
-                  <>
+                  (selectedCandidate.isAssignedToMe || isSuperAdmin) ? (
+                    <>
+                      <Link
+                        className="candidate-detail-action"
+                        data-action-ui="primary"
+                        href={`/file/${selectedCandidate.activeFile.id}?view=pipeline`}
+                        aria-label="Open Stage Processing Pipeline"
+                      >
+                        <Layers size={16} aria-hidden="true" />
+                        <span>Processing Pipeline</span>
+                      </Link>
+                      <Link
+                        className="candidate-detail-action"
+                        data-action-ui="secondary"
+                        href={`/file/${selectedCandidate.activeFile.id}?view=dossier`}
+                      >
+                        <Sparkles size={16} aria-hidden="true" />
+                        <span>Master Dossier</span>
+                      </Link>
+                    </>
+                  ) : null
+                ) : (
+                  (selectedCandidate.isAssignedToMe || isSuperAdmin) && (
                     <Link
                       className="candidate-detail-action"
                       data-action-ui="primary"
-                      href={`/file/${selectedCandidate.activeFile.id}?view=pipeline`}
-                      aria-label="Open Stage Processing Pipeline"
+                      href={moduleItemPath("call-center", "Create Candidate")}
                     >
-                      <Layers size={16} aria-hidden="true" />
-                      <span>Processing Pipeline</span>
+                      <Plus size={16} aria-hidden="true" />
+                      <span>Open File</span>
                     </Link>
-                    <Link
-                      className="candidate-detail-action"
-                      data-action-ui="secondary"
-                      href={`/file/${selectedCandidate.activeFile.id}?view=dossier`}
-                    >
-                      <Sparkles size={16} aria-hidden="true" />
-                      <span>Master Dossier</span>
-                    </Link>
-                  </>
-                ) : (
-                  <Link
-                    className="candidate-detail-action"
-                    data-action-ui="primary"
-                    href={moduleItemPath("call-center", "Create Candidate")}
-                  >
-                    <Plus size={16} aria-hidden="true" />
-                    <span>Open File</span>
-                  </Link>
+                  )
                 )}
               </div>
 
@@ -1458,7 +3229,31 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
 
               {/* Processing File & Recruitment Stage Status */}
               {selectedCandidate.activeFile ? (
-                <div className="master-modal-panel" style={{ background: "#f5f3ff", padding: "16px", borderRadius: "12px", border: "1px solid #ddd6fe" }}>
+                (!selectedCandidate.isAssignedToMe && !isSuperAdmin) ? (
+                  <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "28px 20px", borderRadius: "12px", border: "1.5px dashed #cbd5e1", textAlign: "center", color: "#64748b" }}>
+                    <Layers size={32} style={{ margin: "0 auto 10px", opacity: 0.4 }} />
+                    <div style={{ fontWeight: 800, fontSize: "14px", color: "#1e293b" }}>
+                      {selectedCandidate.isUnassigned ? "Stage Pipeline & Document Workflow Locked" : `Restricted to ${selectedCandidate.officerName}`}
+                    </div>
+                    <p style={{ fontSize: "12px", color: "#64748b", margin: "6px auto 14px", maxWidth: "420px" }}>
+                      {selectedCandidate.isUnassigned
+                        ? "Full interactive stages (MOFA, Medical, Takamul, Biometrics, Visa Stamping) and financial records unlock once claimed to your desk."
+                        : `This candidate's processing pipeline is currently managed by ${selectedCandidate.officerName}.`}
+                    </p>
+                    {selectedCandidate.isUnassigned && (
+                      <button
+                        type="button"
+                        data-action-ui="primary"
+                        onClick={() => handleClaimFile(selectedCandidate)}
+                        disabled={claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id)}
+                        style={{ background: "#2563eb", color: "#fff", fontWeight: 800, padding: "8px 18px", borderRadius: "8px", border: "none", cursor: "pointer" }}
+                      >
+                        <Sparkles size={14} /> {claimingId === (selectedCandidate.activeFile?.id || selectedCandidate.id) ? "Claiming File..." : "⚡ Claim File to My Desk"}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="master-modal-panel" style={{ background: "#f5f3ff", padding: "16px", borderRadius: "12px", border: "1px solid #ddd6fe" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "8px" }}>
                     <h3 style={{ fontSize: "12px", fontWeight: 800, color: "#5b21b6", textTransform: "uppercase", letterSpacing: "0.5px", margin: 0, display: "flex", alignItems: "center", gap: "6px" }}>
                       <Layers size={14} /> Stage Processing Pipeline (Interactive Workflow)
@@ -1756,6 +3551,7 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                     <div><span style={{ color: "#6b21a8", display: "block", fontSize: "10.5px" }}>Balance Due:</span><b style={{ color: (selectedCandidate.dueAmount ?? 0) > 0 ? "#e11d48" : "#059669" }}>৳ {(selectedCandidate.dueAmount ?? 0).toLocaleString("en-IN")}</b></div>
                   </div>
                 </div>
+                )
               ) : (
                 <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px dashed var(--line)", textAlign: "center" }}>
                   <p style={{ margin: 0, fontSize: "12.5px", color: "var(--muted)", fontWeight: 600 }}>
@@ -1775,7 +3571,7 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
                       Optional — add or update these details whenever they become available.
                     </p>
                   </div>
-                  {!editingInterviewOptions && (
+                  {!editingInterviewOptions && (selectedCandidate.isAssignedToMe || isSuperAdmin) && (
                     <button data-action-ui="secondary" data-action-size="normal"
                       type="button"
                       onClick={() => setEditingInterviewOptions(true)}
@@ -1921,6 +3717,203 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
         </div>
       )}
 
+      {/* TRANSFER CANDIDATE MODAL */}
+      {transferCandidate && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.6)",
+            backdropFilter: "blur(4px)",
+            zIndex: 9999,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+          onClick={() => !transferring && setTransferCandidate(null)}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              width: "100%",
+              maxWidth: "480px",
+              boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+              overflow: "hidden",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                padding: "18px 24px",
+                borderBottom: "1px solid #e2e8f0",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                background: "#f8fafc",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div
+                  style={{
+                    width: "36px",
+                    height: "36px",
+                    borderRadius: "10px",
+                    background: "#ede9fe",
+                    color: "#7c3aed",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontWeight: "bold",
+                  }}
+                >
+                  <RefreshCcw size={18} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                    Transfer Candidate File
+                  </h3>
+                  <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
+                    {transferCandidate.fullName} ({transferCandidate.activeFile?.fileNo || transferCandidate.candidateNo})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferCandidate(null)}
+                disabled={transferring}
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  color: "#94a3b8",
+                  padding: "4px",
+                }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: "16px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+                  Transfer Destination
+                </label>
+                <select
+                  value={transferTargetId}
+                  onChange={(e) => setTransferTargetId(e.target.value)}
+                  disabled={transferring}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1.5px solid #cbd5e1",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    background: "#fff",
+                    color: "#0f172a",
+                    outline: "none",
+                  }}
+                >
+                  <option value="pool">⚡ Release to Unassigned &amp; Transferred Pool (Open to all)</option>
+                  {query.data?.filters?.officers
+                    ?.filter((o) => o.id !== userId)
+                    ?.map((officer) => (
+                      <option key={officer.id} value={officer.id}>
+                        👤 Handover to: {officer.name} ({officer.email})
+                      </option>
+                    ))}
+                </select>
+                <small style={{ display: "block", marginTop: "5px", color: "#64748b", fontSize: "11.5px" }}>
+                  {transferTargetId === "pool"
+                    ? "The file will be released into the Unassigned & Transferred Pool for any Processing Officer to claim."
+                    : "The file will immediately appear in the selected Processing Officer's 'My Desk'."}
+                </small>
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+                  Transfer Note / Reason
+                </label>
+                <textarea
+                  value={transferReason}
+                  onChange={(e) => setTransferReason(e.target.value)}
+                  disabled={transferring}
+                  placeholder="Reason for transfer (e.g. Workload rebalance, Medical processing handover, etc.)..."
+                  rows={3}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1.5px solid #cbd5e1",
+                    fontSize: "13px",
+                    fontFamily: "inherit",
+                    resize: "none",
+                    outline: "none",
+                  }}
+                />
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: "14px 24px",
+                background: "#f8fafc",
+                borderTop: "1px solid #e2e8f0",
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setTransferCandidate(null)}
+                disabled={transferring}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#475569",
+                  fontWeight: 600,
+                  fontSize: "13px",
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleTransferFile}
+                disabled={transferring}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#7c3aed",
+                  color: "#fff",
+                  fontWeight: 700,
+                  fontSize: "13px",
+                  cursor: transferring ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                {transferring ? (
+                  <>Transferring...</>
+                ) : (
+                  <>
+                    <RefreshCcw size={14} /> Confirm Transfer
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 7. BULK UPLOAD CANDIDATES MODAL */}
       <CandidateBulkUploadModal
         isOpen={showBulkUpload}
@@ -1929,6 +3922,360 @@ export function AllCandidatesListPage({ initialData }: { initialData?: ApiRespon
           void queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
         }}
       />
+
+      {/* 8. TRANSFER HISTORY LOG MODAL */}
+      <TransferHistoryModal
+        isOpen={Boolean(historyTarget)}
+        onClose={() => setHistoryTarget(null)}
+        candidateName={historyTarget?.candidateName}
+        candidateNo={historyTarget?.candidateNo}
+        fileNo={historyTarget?.fileNo}
+        fileId={historyTarget?.fileId}
+        candidateId={historyTarget?.candidateId}
+      />
+
+      {/* 9. DECLINE TRANSFER CONFIRMATION MODAL */}
+      {rejectingTransfer && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 99999,
+            background: "rgba(15, 23, 42, 0.65)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+          onClick={() => !rejecting && setRejectingTransfer(null)}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              width: "100%",
+              maxWidth: "480px",
+              boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+              border: "1px solid #e2e8f0",
+              overflow: "hidden",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ padding: "18px 24px", borderBottom: "1px solid #e2e8f0", background: "#fef2f2", display: "flex", alignItems: "center", gap: "12px" }}>
+              <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "#fee2e2", color: "#dc2626", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <XCircle size={20} />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 800, color: "#991b1b" }}>
+                  Decline Candidate Transfer
+                </h3>
+                <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#b91c1c" }}>
+                  Candidate: {rejectingTransfer.candidateName} • From: {rejectingTransfer.senderName}
+                </p>
+              </div>
+            </div>
+            <div style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <p style={{ margin: 0, fontSize: "13px", color: "#475569" }}>
+                Declining this transfer will keep this candidate on <b>{rejectingTransfer.senderName}</b>&apos;s desk and record your decline in the permanent transfer log.
+              </p>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+                  Reason for declining (optional):
+                </label>
+                <textarea
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="e.g. Current workload full, candidate preferred trade/country mismatch..."
+                  rows={3}
+                  style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                />
+              </div>
+            </div>
+            <div style={{ padding: "14px 24px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => setRejectingTransfer(null)}
+                disabled={rejecting}
+                style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 700, fontSize: "12.5px", cursor: "pointer" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReject}
+                disabled={rejecting}
+                style={{ padding: "8px 18px", borderRadius: "8px", border: "none", background: "#dc2626", color: "#fff", fontWeight: 700, fontSize: "12.5px", cursor: "pointer" }}
+              >
+                {rejecting ? "Declining..." : "Confirm Decline"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 10. DIRECT COLLECT PAYMENT MODAL (Accounts & Cashier) */}
+      {collectingCandidate && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.65)",
+            backdropFilter: "blur(4px)",
+            zIndex: 99999,
+            display: "grid",
+            placeItems: "center",
+            padding: "20px",
+            overflowY: "auto",
+          }}
+          onClick={() => !isSubmittingPayment && setCollectingCandidate(null)}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              maxWidth: "580px",
+              width: "100%",
+              padding: "24px 28px",
+              boxShadow: "0 20px 40px rgba(0,0,0,0.25)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "18px", borderBottom: "1px solid #e2e8f0", paddingBottom: "14px" }}>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontSize: "20px" }}>💳</span>
+                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1d1d1f" }}>
+                    Counter Cashier Deposit &amp; Money Receipt
+                  </h3>
+                </div>
+                <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#8e8e93" }}>
+                  Candidate: <b>{collectingCandidate.fullName}</b> ({collectingCandidate.candidateNo}) · Passport: <b>{collectingCandidate.passportNo || "—"}</b>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingPayment}
+                onClick={() => setCollectingCandidate(null)}
+                style={{
+                  background: "#f1f5f9",
+                  border: "none",
+                  borderRadius: "6px",
+                  width: "28px",
+                  height: "28px",
+                  cursor: "pointer",
+                  fontWeight: 700,
+                  color: "#64748b",
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Financial Snapshot Card */}
+            {(() => {
+              const gross = Number(collectingCandidate.contractPackage || collectingCandidate.packageCost) || (/dubai/i.test(collectingCandidate.rawCountry || collectingCandidate.preferredCountry) ? 300000 : 350000);
+              const discount = Number(collectingCandidate.discount || 0);
+              const pkgCost = collectingCandidate.packageCost !== undefined ? collectingCandidate.packageCost : Math.max(0, gross - discount);
+              const paid = collectingCandidate.totalPaid || 0;
+              const due = collectingCandidate.dueAmount !== undefined ? collectingCandidate.dueAmount : Math.max(0, pkgCost - paid);
+
+              return (
+                <div
+                  style={{
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "10px",
+                    padding: "12px 16px",
+                    marginBottom: "18px",
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, 1fr)",
+                    gap: "10px",
+                    textAlign: "center",
+                  }}
+                >
+                  <div>
+                    <small style={{ color: "#8e8e93", display: "block", fontSize: "11px", fontWeight: 600 }}>Total Package</small>
+                    <b style={{ fontSize: "14px", color: "#1e293b" }}>{formatTk(pkgCost)}</b>
+                  </div>
+                  <div>
+                    <small style={{ color: "#8e8e93", display: "block", fontSize: "11px", fontWeight: 600 }}>Already Paid</small>
+                    <b style={{ fontSize: "14px", color: "#16a34a" }}>{formatTk(paid)}</b>
+                  </div>
+                  <div>
+                    <small style={{ color: "#8e8e93", display: "block", fontSize: "11px", fontWeight: 600 }}>Outstanding Due</small>
+                    <b style={{ fontSize: "14px", color: due > 0 ? "#dc2626" : "#64748b" }}>
+                      {formatTk(due)}
+                    </b>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Deposit Form */}
+            <form onSubmit={handleDirectCollectSubmit} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                    Collection Amount (BDT) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={directAmount}
+                    onChange={(e) => setDirectAmount(Number(e.target.value))}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      border: "1.5px solid #007aff",
+                      fontSize: "15px",
+                      fontWeight: 700,
+                      color: "#0f172a",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                    Payment Method *
+                  </label>
+                  <select
+                    value={directMethod}
+                    onChange={(e) => setDirectMethod(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      background: "white",
+                    }}
+                  >
+                    <option value="Cash at Office">💵 Cash at Office (Physical Drawer)</option>
+                    <option value="Bank Transfer">🏦 Bank Transfer / Cheque</option>
+                    <option value="bKash / Nagad / MFS">📱 bKash / Nagad (MFS)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                    Payment Stage / Type *
+                  </label>
+                  <select
+                    value={directType}
+                    onChange={(e) => setDirectType(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                      background: "white",
+                    }}
+                  >
+                    <option value="First Payment (Medical Deposit)">First Payment (Medical Deposit)</option>
+                    <option value="Second Payment (Visa Fee)">Second Payment (Visa Fee)</option>
+                    <option value="Third Payment (Manpower & BMET)">Third Payment (Manpower & BMET)</option>
+                    <option value="Final Payment (Flight Clearance)">Final Payment (Flight Clearance)</option>
+                    <option value="Walk-in Counter Deposit">Walk-in Counter Deposit</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                    Receipt / Ref Slip No
+                  </label>
+                  <input
+                    type="text"
+                    value={directRef}
+                    onChange={(e) => setDirectRef(e.target.value)}
+                    placeholder="e.g. REC-849201"
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                  Remarks / Collection Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={directNotes}
+                  onChange={(e) => setDirectNotes(e.target.value)}
+                  placeholder="e.g. Received counter cash deposit"
+                  style={{
+                    width: "100%",
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "13px",
+                  }}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px", borderTop: "1px solid #e2e8f0", paddingTop: "14px" }}>
+                <button
+                  type="button"
+                  disabled={isSubmittingPayment}
+                  onClick={() => setCollectingCandidate(null)}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "white",
+                    color: "#475569",
+                    fontWeight: 600,
+                    fontSize: "13px",
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPayment}
+                  style={{
+                    padding: "8px 20px",
+                    borderRadius: "8px",
+                    border: "none",
+                    background: "#007aff",
+                    color: "white",
+                    fontWeight: 700,
+                    fontSize: "13px",
+                    cursor: isSubmittingPayment ? "wait" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {isSubmittingPayment ? "Saving Payment..." : "💳 Confirm & Issue Money Receipt"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 11. PRINTABLE MONEY RECEIPT MODAL */}
+      {activeReceipt && (
+        <MoneyReceiptModal
+          receipt={activeReceipt}
+          onClose={() => setActiveReceipt(null)}
+        />
+      )}
     </div>
   );
 }

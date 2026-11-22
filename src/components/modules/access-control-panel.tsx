@@ -3,6 +3,7 @@
 import { useEffect, useState, useId } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   ShieldCheck,
   Plus,
@@ -35,11 +36,18 @@ import {
   RotateCcw,
   Eye,
   EyeOff,
+  Pause,
+  Play,
+  KeyRound,
+  Activity,
+  ChevronDown,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PermissionMap, PermissionModule } from "@/lib/permission-policy";
 import styles from "./access-control.module.css";
 import { roleLabel, toAppRole } from "@/lib/roles";
+import { ROLE_DEFINITIONS, ROLE_MODULE_COVERAGE, RoleModuleCoverage } from "@/lib/rbac";
 
 type Role = {
   id: string;
@@ -252,13 +260,13 @@ export function AccessControlPanel() {
 
         <article className={styles.metricCard}>
           <div className={styles.metricTop}>
-            <span className={styles.metricLabel}>Permission Modules</span>
+            <span className={styles.metricLabel}>Security Framework</span>
             <div className={`${styles.metricIconBadge} ${styles.metricBadgeGreen}`}>
               <LockKeyhole size={16} />
             </div>
           </div>
-          <div className={styles.metricValue}>{data.catalog.length}</div>
-          <p className={styles.metricDesc}>Available access controls</p>
+          <div className={styles.metricValue}>RBAC</div>
+          <p className={styles.metricDesc}>Google Enterprise Model</p>
         </article>
       </section>
 
@@ -273,7 +281,7 @@ export function AccessControlPanel() {
             onClick={() => setTab("roles")}
           >
             <ShieldCheck size={16} />
-            <span>Roles & Permissions</span>
+            <span>Roles &amp; Capabilities</span>
             <span className={styles.segmentBadge}>{staffRoles.length}</span>
           </button>
           <button
@@ -284,7 +292,7 @@ export function AccessControlPanel() {
             onClick={() => setTab("staff")}
           >
             <Users size={16} />
-            <span>Staff & Access</span>
+            <span>Staff Directory &amp; Access</span>
           </button>
         </div>
       </nav>
@@ -297,21 +305,11 @@ export function AccessControlPanel() {
             <div className={styles.sidebarHeader}>
               <div className={styles.sidebarTitleWrap}>
                 <h2>Staff Roles</h2>
-                <span className={styles.sidebarCount}>{staffRoles.length} active</span>
+                <span className={styles.sidebarCount}>{staffRoles.length} standard roles</span>
               </div>
-              <button
-                type="button"
-                className={styles.newRoleBtn}
-                aria-label="Create custom role"
-                title="Create custom role"
-                onClick={() => setSelected("new")}
-              >
-                <Plus size={14} />
-                <span>New</span>
-              </button>
             </div>
             <p className={styles.sidebarSubtitle}>
-              Two default roles. Add custom roles for your team.
+              Predefined operational roles for your agency team. Select a role to configure permitted module actions.
             </p>
 
             <div className={styles.roleCardList} role="listbox" aria-label="Available staff roles">
@@ -345,7 +343,7 @@ export function AccessControlPanel() {
                         {isSuper && <span className={styles.roleBadgeProtected}>Protected</span>}
                       </div>
                       <div className={styles.roleCardMeta}>
-                        <span>{r.kind === "CUSTOM" ? "Custom role" : "Default role"}</span>
+                        <span>{isSuper ? "Root Authority" : "Standard role"}</span>
                         <span className={styles.metaDot}>•</span>
                         <span>{r.userCount} {r.userCount === 1 ? "user" : "users"}</span>
                       </div>
@@ -364,19 +362,10 @@ export function AccessControlPanel() {
             )}
           </aside>
 
-          {/* Detail Panel (Role Editor) */}
-          <RoleEditor
-            key={role ? role.id + role.updatedAt : "new"}
+          {/* Detail Panel (Google-Standard Role-Based Access Control Inspector) */}
+          <RoleDetailViewer
             role={role}
-            catalog={data.catalog}
-            onSaved={async (id) => {
-              await refresh();
-              setSelected(id);
-            }}
-            onDeleted={async () => {
-              setSelected(null);
-              await refresh();
-            }}
+            onAssignStaff={() => setTab("staff")}
           />
         </div>
       ) : (
@@ -386,419 +375,354 @@ export function AccessControlPanel() {
   );
 }
 
-function RoleEditor({
+function RoleDetailViewer({
   role,
-  catalog,
-  onSaved,
-  onDeleted,
+  onAssignStaff,
 }: {
   role?: Role;
-  catalog: PermissionModule[];
-  onSaved: (id: string) => Promise<void>;
-  onDeleted: () => Promise<void>;
+  onAssignStaff: () => void;
 }) {
-  const [name, setName] = useState(role?.name ?? "");
-  const [description, setDescription] = useState(role?.description ?? "");
-  const [map, setMap] = useState<PermissionMap>(role?.granularPermissions ?? {});
-  const [filter, setFilter] = useState("");
-
-  const locked = role?.kind === "SUPER_ADMIN";
-  const baseline = JSON.stringify(role?.granularPermissions ?? {});
-  const dirty =
-    name !== (role?.name ?? "") ||
-    description !== (role?.description ?? "") ||
-    JSON.stringify(map) !== baseline;
-
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
-
-  const save = useMutation({
-    mutationFn: () =>
-      api<{ data: { id: string } }>("/api/admin/roles", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          description,
-          granularMap: map,
-          ...(role ? { roleId: role.id, expectedUpdatedAt: role.updatedAt } : {}),
-        }),
-      }),
-    onSuccess: async (result) => {
-      toast.success("Role and permissions saved.");
-      await onSaved(result.data.id);
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  const remove = useMutation({
-    mutationFn: () => api("/api/admin/roles?roleId=" + role!.id, { method: "DELETE" }),
-    onSuccess: async () => {
-      toast.success("Unused role deleted.");
-      await onDeleted();
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  function toggle(moduleId: string, action: string) {
-    setMap((previous) => {
-      const current = previous[moduleId] ?? [];
-      const next = current.includes(action)
-        ? action === "read"
-          ? []
-          : current.filter((a) => a !== action)
-        : [...new Set([...current, "read", action])];
-      return { ...previous, [moduleId]: next };
-    });
-  }
-
-  function toggleModuleMaster(moduleId: string) {
-    setMap((previous) => {
-      const current = previous[moduleId] ?? [];
-      const isEnabled = current.includes("read");
-      if (isEnabled) {
-        return { ...previous, [moduleId]: [] };
-      }
-      return { ...previous, [moduleId]: ["read"] };
-    });
-  }
-
-  function handleSelectAllView() {
-    setMap((previous) => {
-      const next = { ...previous };
-      for (const m of catalog) {
-        const current = next[m.id] ?? [];
-        if (!current.includes("read")) {
-          next[m.id] = [...current, "read"];
-        }
-      }
-      return next;
-    });
-  }
-
-  function handleClearAll() {
-    setMap({});
-  }
-
-  function handleDiscard() {
-    setName(role?.name ?? "");
-    setDescription(role?.description ?? "");
-    setMap(role?.granularPermissions ?? {});
-  }
-
-  // Apple-grade Super Administrator screen
-  if (locked) {
-    return (
-      <div className={styles.lockedPanel}>
-        <div className={styles.lockedIconBox}>
-          <ShieldCheck size={36} />
-        </div>
-        <span className={styles.lockedBadge}>System Protected Role</span>
-        <h2>Super Administrator</h2>
-        <p className={styles.lockedLead}>
-          One protected account with full access. The Super Administrator creates roles, decides who can do each task, and assigns staff.
-          This role cannot be renamed, removed or restricted from this screen.
-        </p>
-        <div className={styles.lockedGrid}>
-          <div className={styles.lockedItem}>
-            <LockKeyhole size={18} />
-            <div>
-              <h4>Root Platform Authority</h4>
-              <p>Full permissions across all {catalog.length} system and country modules.</p>
-            </div>
-          </div>
-          <div className={styles.lockedItem}>
-            <Users size={18} />
-            <div>
-              <h4>1. Define staff roles</h4>
-              <p>Create roles for your team, such as Data Entry, Processing Officer or Accounts.</p>
-            </div>
-          </div>
-          <div className={styles.lockedItem}>
-            <CreditCard size={18} />
-            <div>
-              <h4>2. Choose permitted work</h4>
-              <p>Enable View first, then select Create, Edit, Delete, Export and other actions for each module. Unchecked actions are blocked.</p>
-            </div>
-          </div>
-          <div className={styles.lockedItem}>
-            <ShieldCheck size={18} />
-            <div>
-              <h4>3. Assign staff access</h4>
-              <p>Add staff in Staff & Access, choose their role and office. Role changes apply on their next request.</p>
-            </div>
-          </div>
-        </div>
-        <div className={styles.lockedNote}>
-          <Info size={15} />
-          <span>The single Super Administrator cannot be assigned to other staff, disabled or demoted.</span>
-        </div>
-      </div>
-    );
-  }
-
-  const enabledModulesCount = Object.values(map).filter((a) => a.includes("read")).length;
-  const filteredCatalog = catalog.filter((m) =>
-    (m.label + m.description).toLowerCase().includes(filter.toLowerCase())
-  );
+  const roleKind = toAppRole(role?.name || role?.kind || "");
+  const roleDef = ROLE_DEFINITIONS[roleKind] || ROLE_DEFINITIONS.PROCESSING_OFFICER;
+  const coverageList = ROLE_MODULE_COVERAGE[roleKind] || ROLE_MODULE_COVERAGE.PROCESSING_OFFICER;
 
   return (
-    <form
-      className={styles.detailPanel}
-      onSubmit={(event) => {
-        event.preventDefault();
-        save.mutate();
+    <div
+      style={{
+        background: "#ffffff",
+        padding: "28px",
+        borderRadius: "18px",
+        border: "1px solid rgba(0,0,0,0.08)",
+        boxShadow: "0 2px 12px rgba(0,0,0,0.02)",
+        flex: 1,
+        minWidth: 0,
       }}
     >
-      {/* Apple Panel Header */}
-      <div className={styles.panelHeader}>
-        <div className={styles.panelTitleWrap}>
-          <div className={styles.panelBadgeRow}>
+      {/* 1. Header & Identity */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          marginBottom: "20px",
+          borderBottom: "1px solid #f1f5f9",
+          paddingBottom: "18px",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
             <span
-              className={`${styles.roleKindPill} ${
-                role?.kind === "CUSTOM"
-                  ? styles.pillCustom
-                  : role?.kind === "SUPER_ADMIN"
-                  ? styles.pillSuper
-                  : styles.pillSystem
-              }`}
+              style={{
+                display: "inline-block",
+                padding: "4px 10px",
+                borderRadius: "6px",
+                background: `${roleDef.badgeColor}15`,
+                color: roleDef.badgeColor,
+                fontWeight: 700,
+                fontSize: "12px",
+                letterSpacing: "0.4px",
+                textTransform: "uppercase",
+              }}
             >
-              {role?.kind === "CUSTOM"
-                ? "Custom Role"
-                : role?.kind === "SUPER_ADMIN"
-                ? "Super Administrator"
-                : "System Role"}
+              {roleDef.badge}
             </span>
-            {dirty ? (
-              <span className={`${styles.statusIndicator} ${styles.dirtyStatus}`}>
-                <AlertCircle size={12} /> Unsaved changes
-              </span>
-            ) : (
-              <span className={`${styles.statusIndicator} ${styles.cleanStatus}`}>
-                <Check size={12} /> All changes saved
-              </span>
-            )}
+            <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
+              Standard System Role
+            </span>
           </div>
-          <h2>{role ? "Edit role" : "Create custom role"}</h2>
-          <p>
-            {role
-              ? `Changes apply to all ${role.userCount} assigned users on their next request.`
-              : "A new role starts with no access. Select only the work it needs."}
+          <h2
+            style={{
+              fontSize: "22px",
+              fontWeight: 800,
+              color: "#0f172a",
+              margin: "0 0 6px 0",
+              letterSpacing: "-0.02em",
+            }}
+          >
+            {roleDef.title}
+          </h2>
+          <p style={{ margin: 0, fontSize: "13px", color: "#64748b", maxWidth: "650px", lineHeight: "1.5" }}>
+            {roleDef.description}
           </p>
         </div>
 
-        <div className={styles.panelActionGroup}>
-          {dirty && (
-            <button
-              type="button"
-              className={styles.discardBtn}
-              onClick={handleDiscard}
-              title="Discard unsaved changes"
-            >
-              <RotateCcw size={13} />
-              <span>Discard</span>
-            </button>
-          )}
-          <button
-            type="submit"
-            className={styles.saveBtn}
-            disabled={save.isPending || !dirty || name.trim().length < 2}
-          >
-            <Save size={15} />
-            <span>{save.isPending ? "Saving…" : "Save role"}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Apple Grouped Form Inputs */}
-      <div className={styles.formGroup}>
-        <div className={styles.field}>
-          <label htmlFor="role-name-input">Role name</label>
-          <input
-            id="role-name-input"
-            className={styles.input}
-            required
-            minLength={2}
-            maxLength={80}
-            value={role?.kind === "CALL_CENTER" ? roleLabel(name) : name}
-            disabled={role?.kind === "CALL_CENTER"}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Dubai Processing Officer"
-          />
-        </div>
-        <div className={styles.field}>
-          <label htmlFor="role-description-input">Description</label>
-          <input
-            id="role-description-input"
-            className={styles.input}
-            maxLength={500}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe this team's responsibilities"
-          />
-        </div>
-      </div>
-
-      {/* Search & Bulk Filter Toolbar */}
-      <div className={styles.filterToolbar}>
-        <div className={styles.searchWrap}>
-          <Search size={15} className={styles.searchIcon} />
-          <input
-            className={styles.searchInput}
-            aria-label="Find permission module"
-            placeholder="Find a module or country…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          {filter && (
-            <button
-              type="button"
-              className={styles.searchClear}
-              onClick={() => setFilter("")}
-              aria-label="Clear filter"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-
-        <div className={styles.toolbarActions}>
-          <span className={styles.enabledCountBadge}>
-            <Check size={13} />
-            {enabledModulesCount} of {catalog.length} modules enabled
-          </span>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
           <button
             type="button"
-            className={styles.ghostBtn}
-            onClick={handleSelectAllView}
-            title="Enable view access for all modules"
+            onClick={onAssignStaff}
+            style={{
+              padding: "9px 16px",
+              borderRadius: "10px",
+              background: "#007aff",
+              color: "#ffffff",
+              border: "none",
+              fontWeight: 700,
+              fontSize: "13px",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              boxShadow: "0 2px 6px rgba(0, 122, 255, 0.2)",
+              transition: "all 0.15s ease",
+            }}
           >
-            Enable All View
-          </button>
-          <button
-            type="button"
-            className={styles.ghostBtn}
-            onClick={handleClearAll}
-            title="Clear all granted permissions"
-          >
-            Clear all
+            <Users size={15} />
+            <span>Manage Assigned Staff ({role?.userCount ?? 0}) →</span>
           </button>
         </div>
       </div>
 
-      {/* Apple Info Callout Banner */}
-      <div className={styles.infoCallout}>
-        <Info size={16} />
+      {/* 2. Operational Scope Callout */}
+      <div
+        style={{
+          background: "#f8fafc",
+          border: "1px solid #e2e8f0",
+          borderRadius: "12px",
+          padding: "14px 18px",
+          marginBottom: "24px",
+          display: "flex",
+          alignItems: "center",
+          gap: "12px",
+          fontSize: "13px",
+          color: "#334155",
+        }}
+      >
+        <div
+          style={{
+            width: "32px",
+            height: "32px",
+            borderRadius: "8px",
+            background: "#e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+            color: "#475569",
+          }}
+        >
+          <ShieldCheck size={18} />
+        </div>
         <div>
-          <strong>Permission Rules:</strong> View is required for other actions. Turning View off removes all actions
-          for that module. Dossier access includes its candidate details; payments and account provisioning have additional checks.
+          <b style={{ color: "#0f172a" }}>Operational Scope:</b> {roleDef.operationalScope}
         </div>
       </div>
 
-      {/* Permission Modules Cards */}
-      <fieldset disabled={save.isPending || remove.isPending} className={styles.modulesContainer}>
-        {filteredCatalog.length === 0 ? (
-          <div className={styles.emptyState}>
-            <Search size={28} />
-            <p>No permission modules match “{filter}”.</p>
-          </div>
-        ) : (
-          filteredCatalog.map((m) => {
-            const currentActions = map[m.id] ?? [];
-            const isModuleEnabled = currentActions.includes("read");
-
-            return (
-              <div
-                key={m.id}
-                className={`${styles.moduleCard} ${isModuleEnabled ? styles.moduleCardActive : ""}`}
-              >
-                <div className={styles.moduleHeader}>
-                  <div className={styles.moduleTitleGroup}>
-                    <div className={styles.moduleIconBox}>
-                      {getModuleIcon(m.id)}
-                    </div>
-                    <div className={styles.moduleText}>
-                      <h3>{m.label}</h3>
-                      <p>{m.description}</p>
-                    </div>
-                  </div>
-
-                  {/* Module Master Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => toggleModuleMaster(m.id)}
-                    className={`${styles.masterToggleBtn} ${
-                      isModuleEnabled ? styles.masterToggleBtnActive : ""
-                    }`}
-                    title={isModuleEnabled ? "Disable entire module" : "Enable module view"}
-                  >
-                    <Check size={12} />
-                    <span>{isModuleEnabled ? "Enabled" : "Disabled"}</span>
-                  </button>
-                </div>
-
-                {/* Action Chips */}
-                <div className={styles.actionChipsGroup}>
-                  {m.actions.map((action) => {
-                    const isChecked = currentActions.includes(action);
-                    return (
-                      <label
-                        key={action}
-                        className={`${styles.actionChip} ${isChecked ? styles.actionChipChecked : ""}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggle(m.id, action)}
-                        />
-                        {isChecked && <Check size={13} className={styles.chipCheckIcon} />}
-                        <span>{actionLabel[action] ?? action}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })
-        )}
-      </fieldset>
-
-      {/* Footer Controls */}
-      <div className={styles.panelFooter}>
-        <div>
-          {role?.kind === "CUSTOM" && (
-            <button
-              type="button"
-              className={styles.deleteBtn}
-              disabled={role.userCount > 0 || remove.isPending}
-              title={role.userCount > 0 ? "Reassign users before deleting" : undefined}
-              onClick={() => {
-                if (window.confirm(`Delete unused role “${role.name}”?`)) {
-                  remove.mutate();
-                }
+      {/* 3. Authorized Capabilities vs Restricted Boundaries */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+          gap: "18px",
+          marginBottom: "28px",
+        }}
+      >
+        {/* Allowed Capabilities Card */}
+        <div
+          style={{
+            background: "#f0fdf4",
+            border: "1px solid #bbf7d0",
+            borderRadius: "14px",
+            padding: "18px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              marginBottom: "12px",
+              color: "#166534",
+              fontWeight: 800,
+              fontSize: "14px",
+            }}
+          >
+            <div
+              style={{
+                width: "24px",
+                height: "24px",
+                borderRadius: "50%",
+                background: "#dcfce7",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              <Trash2 size={14} />
-              <span>Delete unused role</span>
-            </button>
-          )}
+              <Check size={14} color="#16a34a" />
+            </div>
+            <span>Authorized Capabilities</span>
+          </div>
+          <ul
+            style={{
+              margin: 0,
+              paddingLeft: "18px",
+              fontSize: "12.5px",
+              color: "#166534",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              lineHeight: "1.4",
+            }}
+          >
+            {roleDef.allowedHighlights.map((item, idx) => (
+              <li key={idx} style={{ fontWeight: 500 }}>
+                {item}
+              </li>
+            ))}
+          </ul>
         </div>
 
-        <button
-          type="submit"
-          className={styles.saveBtn}
-          disabled={save.isPending || !dirty || name.trim().length < 2}
+        {/* Restricted Security Boundaries Card */}
+        <div
+          style={{
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            borderRadius: "14px",
+            padding: "18px",
+          }}
         >
-          <Save size={15} />
-          <span>{save.isPending ? "Saving…" : "Save role"}</span>
-        </button>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              marginBottom: "12px",
+              color: "#991b1b",
+              fontWeight: 800,
+              fontSize: "14px",
+            }}
+          >
+            <div
+              style={{
+                width: "24px",
+                height: "24px",
+                borderRadius: "50%",
+                background: "#fee2e2",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <X size={14} color="#dc2626" />
+            </div>
+            <span>Restricted Security Boundaries</span>
+          </div>
+          {roleDef.restrictedHighlights.length === 0 ? (
+            <p style={{ margin: 0, fontSize: "12.5px", color: "#991b1b", lineHeight: "1.5" }}>
+              Unrestricted root authority across all agency operations, data, finances, and system settings.
+            </p>
+          ) : (
+            <ul
+              style={{
+                margin: 0,
+                paddingLeft: "18px",
+                fontSize: "12.5px",
+                color: "#991b1b",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                lineHeight: "1.4",
+              }}
+            >
+              {roleDef.restrictedHighlights.map((item, idx) => (
+                <li key={idx} style={{ fontWeight: 500 }}>
+                  {item}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
-    </form>
+
+      {/* 4. Operational Module Coverage Table */}
+      <div style={{ border: "1px solid #e2e8f0", borderRadius: "14px", overflow: "hidden" }}>
+        <div
+          style={{
+            padding: "14px 18px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
+        >
+          <div>
+            <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 800, color: "#0f172a" }}>
+              Functional Module Access &amp; Data Scope
+            </h4>
+            <p style={{ margin: "2px 0 0 0", fontSize: "11.5px", color: "#64748b" }}>
+              Standard operational access boundaries enforced across API endpoints and UI controls.
+            </p>
+          </div>
+          <span
+            style={{
+              fontSize: "11.5px",
+              fontWeight: 700,
+              color: "#059669",
+              background: "#ecfdf5",
+              padding: "4px 10px",
+              borderRadius: "6px",
+              border: "1px solid #a7f3d0",
+            }}
+          >
+            ✓ Enforced by RBAC
+          </span>
+        </div>
+
+        <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "12.5px" }}>
+          <thead>
+            <tr
+              style={{
+                background: "#fcfcfd",
+                borderBottom: "1px solid #e2e8f0",
+                color: "#64748b",
+                fontSize: "11px",
+                fontWeight: 700,
+                textTransform: "uppercase",
+              }}
+            >
+              <th style={{ padding: "10px 16px", width: "240px" }}>FUNCTIONAL MODULE</th>
+              <th style={{ padding: "10px 16px", width: "260px" }}>DATA SCOPE / BOUNDARY</th>
+              <th style={{ padding: "10px 16px" }}>AUTHORIZED OPERATIONS</th>
+              <th style={{ padding: "10px 16px", width: "130px", textAlign: "right" }}>ACCESS LEVEL</th>
+            </tr>
+          </thead>
+          <tbody>
+            {coverageList.map((cov: RoleModuleCoverage, idx: number) => (
+              <tr
+                key={idx}
+                style={{
+                  borderBottom: idx < coverageList.length - 1 ? "1px solid #f1f5f9" : "none",
+                }}
+              >
+                <td style={{ padding: "12px 16px", fontWeight: 700, color: "#1e293b" }}>{cov.area}</td>
+                <td style={{ padding: "12px 16px", color: "#64748b" }}>{cov.scope}</td>
+                <td style={{ padding: "12px 16px", color: "#334155" }}>{cov.operations}</td>
+                <td style={{ padding: "12px 16px", textAlign: "right" }}>
+                  <span
+                    style={{
+                      display: "inline-block",
+                      padding: "2px 8px",
+                      borderRadius: "5px",
+                      background: `${cov.accessColor}15`,
+                      color: cov.accessColor,
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {cov.accessLevel}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
@@ -812,16 +736,73 @@ function StaffManager({
   onChanged: () => Promise<void>;
 }) {
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Staff | null>(null);
+  const [monitoringStaffId, setMonitoringStaffId] = useState<string | null>(null);
+  const [deletingStaff, setDeletingStaff] = useState<Staff | null>(null);
 
   const query = useQuery({
-    queryKey: ["admin-users-list", page, search],
+    queryKey: ["admin-users-list", page, pageSize, search],
     queryFn: () =>
       api<{ data: Staff[]; meta: { total: number; totalPages: number } }>(
-        `/api/admin/users?page=${page}&pageSize=25&q=${encodeURIComponent(search)}`
+        `/api/admin/users?page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`
       ),
+  });
+
+  const holdMutation = useMutation({
+    mutationFn: async ({ userId, status }: { userId: string; status: "HOLD" | "ACTIVE" }) => {
+      return api("/api/admin/users", {
+        method: "PATCH",
+        body: JSON.stringify({ userId, status }),
+      });
+    },
+    onSuccess: async (_, vars) => {
+      toast.success(
+        vars.status === "HOLD"
+          ? "Account placed on HOLD. Active sessions terminated immediately."
+          : "Account resumed successfully."
+      );
+      await query.refetch();
+      await onChanged();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (userId: string) => {
+      return api(`/api/admin/users?userId=${userId}`, {
+        method: "DELETE",
+      });
+    },
+    onSuccess: async () => {
+      toast.success("Staff account deleted successfully.");
+      setDeletingStaff(null);
+      await query.refetch();
+      await onChanged();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const impersonateMutation = useMutation({
+    mutationFn: async (userId: string) => {
+      const res = await fetch("/api/admin/impersonate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || "Failed to switch into account");
+      }
+      return res.json();
+    },
+    onSuccess: (data) => {
+      toast.success(`Accessing workspace as ${data.staffName || "staff member"}`);
+      window.location.href = data.redirectUrl || "/dashboard";
+    },
+    onError: (err: Error) => toast.error(err.message),
   });
 
   function getInitials(name: string) {
@@ -838,6 +819,8 @@ function StaffManager({
     switch (status) {
       case "ACTIVE":
         return styles.statusActive;
+      case "HOLD":
+        return styles.statusHold;
       case "INACTIVE":
         return styles.statusInactive;
       case "LOCKED":
@@ -859,45 +842,87 @@ function StaffManager({
             Office staff accounts created by Super Administrator. Manage agent portal accounts from their agent profiles.
           </p>
         </div>
-        <button
-          type="button"
-          className={styles.saveBtn}
-          onClick={() => {
-            setEditing(null);
-            setAdding(true);
-          }}
-        >
-          <Plus size={15} />
-          <span>Add staff member</span>
-        </button>
-      </div>
-
-      {/* Search Input */}
-      <div className={styles.searchWrap}>
-        <Search size={15} className={styles.searchIcon} />
-        <input
-          className={styles.searchInput}
-          aria-label="Search staff"
-          placeholder="Search name, email or username…"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-        />
-        {search && (
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <Link
+            href="/staff-performance"
+            className={styles.discardBtn}
+            style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "6px" }}
+            title="Open comprehensive staff performance and candidate workload tracking"
+          >
+            <Activity size={14} color="#0071e3" />
+            <span>Staff Performance & Reports</span>
+          </Link>
           <button
             type="button"
-            className={styles.searchClear}
+            className={styles.saveBtn}
             onClick={() => {
-              setSearch("");
+              setEditing(null);
+              setAdding(true);
+            }}
+          >
+            <Plus size={15} />
+            <span>Add staff member</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Search Input & Per Page Toolbar */}
+      <div className={styles.filterToolbar}>
+        <div className={styles.searchWrap}>
+          <Search size={15} className={styles.searchIcon} />
+          <input
+            className={styles.searchInput}
+            aria-label="Search staff"
+            placeholder="Search name, email or username…"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
               setPage(1);
             }}
-            aria-label="Clear staff search"
+          />
+          {search && (
+            <button
+              type="button"
+              className={styles.searchClear}
+              onClick={() => {
+                setSearch("");
+                setPage(1);
+              }}
+              aria-label="Clear staff search"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
+          <span>Per Page:</span>
+          <select
+            aria-label="Staff per page"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+            style={{
+              height: "36px",
+              padding: "0 10px",
+              borderRadius: "10px",
+              border: "1px solid #e5e5ea",
+              background: "#ffffff",
+              fontSize: "12px",
+              fontWeight: 600,
+              color: "#1d1d1f",
+              cursor: "pointer",
+              outline: "none",
+            }}
           >
-            <X size={14} />
-          </button>
-        )}
+            <option value={5}>5</option>
+            <option value={10}>10</option>
+            <option value={20}>20</option>
+            <option value={50}>50</option>
+          </select>
+        </label>
       </div>
 
       {/* Staff Modal Editor */}
@@ -916,6 +941,35 @@ function StaffManager({
             setEditing(null);
             await onChanged();
           }}
+          onDeleteRequest={(u) => setDeletingStaff(u)}
+        />
+      )}
+
+      {/* Staff Monitoring Modal */}
+      {monitoringStaffId && (
+        <StaffMonitorModal
+          userId={monitoringStaffId}
+          onClose={() => setMonitoringStaffId(null)}
+          onAccess={(id) => impersonateMutation.mutate(id)}
+          onHoldToggle={(id, currentStatus) => {
+            const next = currentStatus === "HOLD" ? "ACTIVE" : "HOLD";
+            holdMutation.mutate({ userId: id, status: next });
+          }}
+          onManage={() => {
+            const user = query.data?.data.find((u) => u.id === monitoringStaffId);
+            setMonitoringStaffId(null);
+            if (user) setEditing(user);
+          }}
+        />
+      )}
+
+      {/* Delete Staff Confirmation Modal */}
+      {deletingStaff && (
+        <DeleteConfirmModal
+          user={deletingStaff}
+          onClose={() => setDeletingStaff(null)}
+          onConfirm={() => deleteMutation.mutate(deletingStaff.id)}
+          isPending={deleteMutation.isPending}
         />
       )}
 
@@ -943,51 +997,135 @@ function StaffManager({
                   <th>Role</th>
                   <th>Office</th>
                   <th>Status</th>
-                  <th>Access</th>
+                  <th>Actions & Access</th>
                 </tr>
               </thead>
               <tbody>
-                {query.data.data.map((user) => (
-                  <tr key={user.id}>
-                    <td>
-                      <div className={styles.userCell}>
-                        <div className={styles.avatar}>{getInitials(user.name)}</div>
-                        <div className={styles.userMeta}>
-                          <span className={styles.userName}>{user.name}</span>
-                          <span className={styles.userEmail}>{user.email}</span>
+                {query.data.data.map((user) => {
+                  const isSuperAdminUser = toAppRole(user.role.name) === "SUPER_ADMIN";
+                  const isHold = user.status === "HOLD";
+
+                  return (
+                    <tr key={user.id}>
+                      <td>
+                        <div className={styles.userCell}>
+                          <div className={styles.avatar}>{getInitials(user.name)}</div>
+                          <div className={styles.userMeta}>
+                            <span className={styles.userName}>{user.name}</span>
+                            <span className={styles.userEmail}>{user.email}</span>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span className={styles.rolePill}>
-                        {roleLabel(user.role.name)}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={styles.officePill}>
-                        {user.office?.name ?? "Not assigned"}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`${styles.statusPill} ${getStatusClass(user.status)}`}>
-                        <span className={styles.statusDot} />
-                        <span>{user.status}</span>
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className={styles.manageBtn}
-                        onClick={() => {
-                          setAdding(false);
-                          setEditing(user);
-                        }}
-                      >
-                        <span>Manage access</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <span className={styles.rolePill}>
+                          {roleLabel(user.role.name)}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={styles.officePill}>
+                          {user.office?.name ?? "Not assigned"}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`${styles.statusPill} ${getStatusClass(user.status)}`}>
+                          <span className={styles.statusDot} />
+                          <span>{user.status}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <div className={styles.actionGroup}>
+                          {/* Monitor Button */}
+                          <button
+                            type="button"
+                            className={`${styles.actionBtn} ${styles.monitorBtn}`}
+                            title={`Monitor ${user.name}'s assigned files & live activities`}
+                            onClick={() => setMonitoringStaffId(user.id)}
+                          >
+                            <Eye size={13} />
+                            <span>Monitor</span>
+                          </button>
+
+                          {/* Access Workspace Button */}
+                          {!isSuperAdminUser && (
+                            <button
+                              type="button"
+                              className={`${styles.actionBtn} ${styles.accessBtn}`}
+                              title={`Access and view workspace as ${user.name}`}
+                              disabled={isHold || impersonateMutation.isPending}
+                              onClick={() => impersonateMutation.mutate(user.id)}
+                            >
+                              <KeyRound size={13} />
+                              <span>Access</span>
+                            </button>
+                          )}
+
+                          {/* Hold / Resume Button */}
+                          {!isSuperAdminUser && (
+                            isHold ? (
+                              <button
+                                type="button"
+                                className={`${styles.actionBtn} ${styles.resumeBtn}`}
+                                title="Resume staff account so they can log in and work"
+                                disabled={holdMutation.isPending}
+                                onClick={() => {
+                                  if (confirm(`Resume ${user.name}'s account? They will be able to log in and work again.`)) {
+                                    holdMutation.mutate({ userId: user.id, status: "ACTIVE" });
+                                  }
+                                }}
+                              >
+                                <Play size={13} />
+                                <span>Resume</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={`${styles.actionBtn} ${styles.holdBtn}`}
+                                title="Put account on hold to immediately stop any work"
+                                disabled={holdMutation.isPending}
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      `Put ${user.name} on HOLD?\n\nTheir active sessions will be terminated immediately, and they will not be able to log in or do any work until resumed.`
+                                    )
+                                  ) {
+                                    holdMutation.mutate({ userId: user.id, status: "HOLD" });
+                                  }
+                                }}
+                              >
+                                <Pause size={13} />
+                                <span>Hold</span>
+                              </button>
+                            )
+                          )}
+
+                          {/* Manage Access Button */}
+                          <button
+                            type="button"
+                            className={styles.manageBtn}
+                            onClick={() => {
+                              setAdding(false);
+                              setEditing(user);
+                            }}
+                          >
+                            <span>Manage</span>
+                          </button>
+
+                          {/* Delete Account Button */}
+                          {!isSuperAdminUser && (
+                            <button
+                              type="button"
+                              className={`${styles.actionBtn} ${styles.deleteBtn}`}
+                              title="Delete this staff account"
+                              onClick={() => setDeletingStaff(user)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1001,25 +1139,71 @@ function StaffManager({
 
           {/* Pagination Controls */}
           <div className={styles.paginationBar}>
-            <span>
-              {query.data.meta.total} accounts · Page {page} of {query.data.meta.totalPages || 1}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 500 }}>
+                Showing <b>{query.data.meta.total === 0 ? 0 : (page - 1) * pageSize + 1}</b>–<b>{Math.min(page * pageSize, query.data.meta.total)}</b> of <b>{query.data.meta.total}</b> Staff Accounts
+              </span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span style={{ fontSize: "12px", color: "#86868b" }}>Per Page:</span>
+                <select
+                  aria-label="Staff per page selector"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  style={{
+                    height: "28px",
+                    padding: "0 8px",
+                    borderRadius: "6px",
+                    border: "1px solid #e5e5ea",
+                    background: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#1d1d1f",
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value={5}>5</option>
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                </select>
+              </div>
+            </div>
+
             <div className={styles.paginationButtons}>
               <button
                 type="button"
                 className={styles.pageBtn}
                 disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                Previous
+                ← Previous
               </button>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  height: "30px",
+                  padding: "0 12px",
+                  border: "1px solid #e5e5ea",
+                  borderRadius: "8px",
+                  background: "#ffffff",
+                  color: "#1d1d1f",
+                  fontWeight: 600,
+                  fontSize: "12px",
+                }}
+              >
+                Page {page} of {Math.max(1, query.data.meta.totalPages || 1)}
+              </span>
               <button
                 type="button"
                 className={styles.pageBtn}
-                disabled={page >= query.data.meta.totalPages}
+                disabled={page >= (query.data.meta.totalPages || 1)}
                 onClick={() => setPage((p) => p + 1)}
               >
-                Next
+                Next →
               </button>
             </div>
           </div>
@@ -1035,12 +1219,14 @@ function StaffEditor({
   offices,
   onClose,
   onSaved,
+  onDeleteRequest,
 }: {
   user: Staff | null;
   roles: Role[];
   offices: Office[];
   onClose: () => void;
   onSaved: () => Promise<void>;
+  onDeleteRequest?: (user: Staff) => void;
 }) {
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -1229,7 +1415,7 @@ function StaffEditor({
                 disabled={protectedUser}
                 className={styles.modalSelect}
               >
-                {["ACTIVE", "INACTIVE", "LOCKED", "ON_LEAVE"].map((s) => (
+                {["ACTIVE", "HOLD", "INACTIVE", "LOCKED", "ON_LEAVE"].map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
@@ -1269,25 +1455,532 @@ function StaffEditor({
           </div>
         </fieldset>
 
+        <div
+          className={styles.modalFooter}
+          style={{ justifyContent: user && !protectedUser ? "space-between" : "flex-end" }}
+        >
+          {user && !protectedUser && (
+            <button
+              type="button"
+              className={styles.dangerBtn}
+              onClick={() => {
+                onClose();
+                onDeleteRequest?.(user);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>Delete account</span>
+            </button>
+          )}
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              onClick={onClose}
+              disabled={mutation.isPending}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className={styles.saveBtn}
+              disabled={mutation.isPending}
+            >
+              <Save size={15} />
+              <span>{mutation.isPending ? "Saving…" : "Save staff access"}</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+type MonitorData = {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  phone: string | null;
+  status: string;
+  role: string;
+  office: string;
+  lastLoginAt: string | null;
+  createdAt: string;
+  totalFiles: number;
+  activeFiles: number;
+  completedFiles: number;
+  stageCounts: Record<string, number>;
+  files: Array<{
+    id: string;
+    fileNo: string;
+    candidateName: string;
+    passportNo: string;
+    country: string;
+    currentStage: string | null;
+    status: string;
+    openedAt: string;
+  }>;
+  recentLogins: Array<{
+    id: string;
+    createdAt: string;
+    ip: string | null;
+    device: string | null;
+    result: string;
+  }>;
+  recentActivities: Array<{
+    id: string;
+    createdAt: string;
+    action: string;
+    details: any;
+  }>;
+};
+
+function StaffMonitorModal({
+  userId,
+  onClose,
+  onAccess,
+  onHoldToggle,
+  onManage,
+}: {
+  userId: string;
+  onClose: () => void;
+  onAccess: (id: string) => void;
+  onHoldToggle: (id: string, currentStatus: string) => void;
+  onManage: () => void;
+}) {
+  const [activeTab, setActiveTab] = useState<"files" | "activities" | "logins">("files");
+
+  const query = useQuery({
+    queryKey: ["admin-user-monitor", userId],
+    queryFn: () => api<{ data: MonitorData }>(`/api/admin/users?monitorId=${userId}`),
+  });
+
+  const data = query.data?.data;
+  const isHold = data?.status === "HOLD";
+  const isSuperAdmin = data?.role && toAppRole(data.role) === "SUPER_ADMIN";
+
+  function getInitials(name: string) {
+    return name
+      .split(" ")
+      .map((part) => part[0])
+      .filter(Boolean)
+      .slice(0, 2)
+      .join("")
+      .toUpperCase() || "U";
+  }
+
+  return (
+    <div
+      className={styles.modalOverlay}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className={styles.monitorModalCard}>
+        <div className={styles.monitorHeader}>
+          {data ? (
+            <div className={styles.monitorTitleWrap}>
+              <div className={styles.monitorAvatar}>{getInitials(data.name)}</div>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>{data.name}</h3>
+                  <span
+                    className={`${styles.statusPill} ${
+                      data.status === "ACTIVE"
+                        ? styles.statusActive
+                        : data.status === "HOLD"
+                        ? styles.statusHold
+                        : styles.statusInactive
+                    }`}
+                  >
+                    <span className={styles.statusDot} />
+                    <span>{data.status}</span>
+                  </span>
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>
+                  <span>{roleLabel(data.role)}</span> · <span>{data.office}</span> · <span>{data.email}</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <h3 style={{ margin: 0 }}>Staff Monitoring</h3>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <Link
+              href="/staff-performance"
+              className={styles.discardBtn}
+              style={{
+                textDecoration: "none",
+                fontSize: "12px",
+                height: "30px",
+                padding: "0 10px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+              }}
+              title="Open full staff performance dashboard"
+            >
+              <ExternalLink size={12} />
+              <span>Full Analytics Page</span>
+            </Link>
+            <button type="button" className={styles.modalCloseBtn} onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.monitorBody}>
+          {query.isPending ? (
+            <div className={styles.loadingBox}>
+              <div className={styles.spinner} />
+              <p>Loading live staff monitoring data…</p>
+            </div>
+          ) : query.isError ? (
+            <div className={styles.errorBox}>
+              <AlertCircle size={28} color="#ef4444" />
+              <p>{query.error.message}</p>
+            </div>
+          ) : data ? (
+            <>
+              {/* Metrics cards */}
+              <div className={styles.monitorMetricsGrid}>
+                <div className={styles.metricCard}>
+                  <span className={styles.metricCardLabel}>Assigned Files</span>
+                  <span className={styles.metricCardValue}>{data.totalFiles}</span>
+                </div>
+                <div className={styles.metricCard}>
+                  <span className={styles.metricCardLabel}>In Processing</span>
+                  <span className={styles.metricCardValue} style={{ color: "#0284c7" }}>
+                    {data.activeFiles}
+                  </span>
+                </div>
+                <div className={styles.metricCard}>
+                  <span className={styles.metricCardLabel}>Completed Flights</span>
+                  <span className={styles.metricCardValue} style={{ color: "#16a34a" }}>
+                    {data.completedFiles}
+                  </span>
+                </div>
+                <div className={styles.metricCard}>
+                  <span className={styles.metricCardLabel}>Last Active</span>
+                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155", marginTop: "6px" }}>
+                    {data.lastLoginAt ? new Date(data.lastLoginAt).toLocaleString() : "No recent login"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Stage breakdown */}
+              <div>
+                <h4 style={{ margin: "0 0 10px", fontSize: "13px", fontWeight: 600, color: "#334155" }}>
+                  Candidate Processing Stages Breakdown
+                </h4>
+                {Object.keys(data.stageCounts).length === 0 ? (
+                  <p style={{ fontSize: "12px", color: "#94a3b8", fontStyle: "italic" }}>
+                    No files currently assigned.
+                  </p>
+                ) : (
+                  <div className={styles.stageGrid}>
+                    {Object.entries(data.stageCounts).map(([stage, count]) => (
+                      <div key={stage} className={styles.stageCard}>
+                        <span>{stage}</span>
+                        <span className={styles.stageCount}>{count}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Tabs */}
+              <div className={styles.monitorTabs}>
+                <button
+                  type="button"
+                  className={`${styles.monitorTabBtn} ${activeTab === "files" ? styles.monitorTabBtnActive : ""}`}
+                  onClick={() => setActiveTab("files")}
+                >
+                  Candidate Files ({data.files.length})
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.monitorTabBtn} ${activeTab === "activities" ? styles.monitorTabBtnActive : ""}`}
+                  onClick={() => setActiveTab("activities")}
+                >
+                  Recent Activities ({data.recentActivities.length})
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.monitorTabBtn} ${activeTab === "logins" ? styles.monitorTabBtnActive : ""}`}
+                  onClick={() => setActiveTab("logins")}
+                >
+                  Login History ({data.recentLogins.length})
+                </button>
+              </div>
+
+              {/* Tab Contents */}
+              {activeTab === "files" && (
+                <div className={styles.monitorTableWrap}>
+                  {data.files.length === 0 ? (
+                    <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8", fontSize: "13px" }}>
+                      No candidate files assigned to this officer.
+                    </div>
+                  ) : (
+                    <table className={styles.staffTable} style={{ margin: 0 }}>
+                      <thead>
+                        <tr>
+                          <th>File No</th>
+                          <th>Candidate</th>
+                          <th>Passport</th>
+                          <th>Country</th>
+                          <th>Stage</th>
+                          <th>Status</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.files.map((file) => (
+                          <tr key={file.id}>
+                            <td style={{ fontWeight: 600 }}>{file.fileNo}</td>
+                            <td>{file.candidateName}</td>
+                            <td>{file.passportNo}</td>
+                            <td>{file.country}</td>
+                            <td>
+                              <span style={{ fontSize: "11px", fontWeight: 600, color: "#0284c7" }}>
+                                {file.currentStage || "Unassigned"}
+                              </span>
+                            </td>
+                            <td>
+                              <span
+                                className={`${styles.statusPill} ${
+                                  file.status === "ACTIVE" ? styles.statusActive : styles.statusInactive
+                                }`}
+                              >
+                                <span>{file.status}</span>
+                              </span>
+                            </td>
+                            <td>
+                              <a
+                                href={`/files/${file.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  fontSize: "11px",
+                                  color: "#0071e3",
+                                  fontWeight: 600,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                Open File ↗
+                              </a>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+
+              {activeTab === "activities" && (
+                <div className={styles.monitorTableWrap}>
+                  {data.recentActivities.length === 0 ? (
+                    <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8", fontSize: "13px" }}>
+                      No logged activities recorded yet.
+                    </div>
+                  ) : (
+                    <div style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {data.recentActivities.map((act) => (
+                        <div
+                          key={act.id}
+                          style={{
+                            padding: "8px 12px",
+                            background: "#f8fafc",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                          }}
+                        >
+                          <div>
+                            <strong>{act.action}</strong>
+                            {act.details && (
+                              <span style={{ color: "#64748b", marginLeft: "6px" }}>
+                                {typeof act.details === "string" ? act.details : JSON.stringify(act.details)}
+                              </span>
+                            )}
+                          </div>
+                          <span style={{ color: "#94a3b8", fontSize: "11px" }}>
+                            {new Date(act.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === "logins" && (
+                <div className={styles.monitorTableWrap}>
+                  {data.recentLogins.length === 0 ? (
+                    <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8", fontSize: "13px" }}>
+                      No login records found.
+                    </div>
+                  ) : (
+                    <table className={styles.staffTable} style={{ margin: 0 }}>
+                      <thead>
+                        <tr>
+                          <th>Date & Time</th>
+                          <th>Result</th>
+                          <th>IP Address</th>
+                          <th>Device</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.recentLogins.map((login) => (
+                          <tr key={login.id}>
+                            <td>{new Date(login.createdAt).toLocaleString()}</td>
+                            <td>
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  color: login.result === "Success" ? "#16a34a" : "#dc2626",
+                                }}
+                              >
+                                {login.result}
+                              </span>
+                            </td>
+                            <td>{login.ip || "—"}</td>
+                            <td>{login.device || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+
+        {/* Modal Footer quick actions */}
+        <div
+          className={styles.modalFooter}
+          style={{ justifyContent: "space-between", background: "#f8fafc" }}
+        >
+          <div style={{ display: "flex", gap: "8px" }}>
+            {!isSuperAdmin && (
+              <>
+                <button
+                  type="button"
+                  className={`${styles.actionBtn} ${styles.accessBtn}`}
+                  disabled={isHold}
+                  onClick={() => onAccess(userId)}
+                >
+                  <KeyRound size={13} />
+                  <span>Access Workspace</span>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.actionBtn} ${isHold ? styles.resumeBtn : styles.holdBtn}`}
+                  onClick={() => onHoldToggle(userId, data?.status || "ACTIVE")}
+                >
+                  {isHold ? <Play size={13} /> : <Pause size={13} />}
+                  <span>{isHold ? "Resume Account" : "Put on Hold"}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={styles.manageBtn}
+              onClick={onManage}
+            >
+              <span>Manage Access</span>
+            </button>
+          </div>
+          <button type="button" className={styles.cancelBtn} onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DeleteConfirmModal({
+  user,
+  onClose,
+  onConfirm,
+  isPending,
+}: {
+  user: Staff;
+  onClose: () => void;
+  onConfirm: () => void;
+  isPending: boolean;
+}) {
+  return (
+    <div
+      className={styles.modalOverlay}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className={styles.modalCard} style={{ maxWidth: "460px" }}>
+        <div className={styles.modalHeader}>
+          <h3 style={{ color: "#dc2626", display: "flex", alignItems: "center", gap: "8px" }}>
+            <Trash2 size={18} />
+            <span>Delete Staff Account</span>
+          </h3>
+          <button type="button" className={styles.modalCloseBtn} onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div style={{ padding: "16px 20px", fontSize: "13px", lineHeight: "1.6", color: "#334155" }}>
+          <p style={{ margin: "0 0 12px" }}>
+            Are you sure you want to permanently delete <strong>{user.name}</strong> ({user.email})?
+          </p>
+          <div
+            style={{
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              borderRadius: "8px",
+              padding: "12px 14px",
+              color: "#991b1b",
+              fontSize: "12px",
+            }}
+          >
+            <ul style={{ margin: 0, paddingLeft: "16px" }}>
+              <li>Assigned candidate files and work calls will be safely unassigned.</li>
+              <li>Active sessions will be terminated immediately.</li>
+              <li>Audit trail and historical logs will be safely retained.</li>
+            </ul>
+          </div>
+          <p style={{ margin: "12px 0 0", color: "#64748b", fontSize: "12px" }}>
+            This action cannot be undone.
+          </p>
+        </div>
         <div className={styles.modalFooter}>
           <button
             type="button"
             className={styles.cancelBtn}
             onClick={onClose}
-            disabled={mutation.isPending}
+            disabled={isPending}
           >
             Cancel
           </button>
           <button
-            type="submit"
-            className={styles.saveBtn}
-            disabled={mutation.isPending}
+            type="button"
+            className={styles.dangerBtn}
+            onClick={onConfirm}
+            disabled={isPending}
           >
-            <Save size={15} />
-            <span>{mutation.isPending ? "Saving…" : "Save staff access"}</span>
+            <Trash2 size={14} />
+            <span>{isPending ? "Deleting…" : "Confirm Delete"}</span>
           </button>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

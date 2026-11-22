@@ -3,6 +3,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import type { AwaitedSession } from "@/lib/types";
 import { isTerminalStatus, unmetRequirements } from "./rules";
 import { countryModule } from "@/lib/permission-policy";
@@ -55,6 +56,16 @@ export async function transitionFile(input: {
 
   if (!file) {
     throw new AppError("NOT_FOUND", "File not found.", 404);
+  }
+
+  // Strict ownership check: prevent other officers from transitioning another officer's file
+  const isSuperAdminUser = toAppRole(input.session.user.role.name) === "SUPER_ADMIN";
+  if (!isSuperAdminUser && file.assignedToId && file.assignedToId !== input.session.userId) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Access Denied: This file is currently assigned to another officer. Only the assigned officer or Super Administrator can transition stages.",
+      403
+    );
   }
 
   if (isTerminalStatus(file.status)) {

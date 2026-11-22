@@ -6871,6 +6871,9 @@ td {
     margin: 0 !important;
     width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
     inset: auto !important;
     z-index: auto !important;
   }
@@ -6885,11 +6888,35 @@ td {
     background: #ffffff !important;
     border-radius: 0 !important;
     animation: none !important;
+    position: static !important;
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  /* Crucial: reset portal-scroll so it has no scrolling or overflow clipping in print */
+  .receipt-modal-container .portal-scroll,
+  .receipt-modal-overlay .portal-scroll,
+  .portal-scroll {
+    overflow: visible !important;
+    overflow-y: visible !important;
+    overflow-x: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    flex: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
   }
 
   .money-receipt-paper {
     padding: 0 !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
+    max-width: 100% !important;
+    width: 100% !important;
     background: #ffffff !important;
     box-shadow: none !important;
     border: none !important;
@@ -10511,9 +10538,19 @@ td {
     border-color: #bbf7d0 !important;
   }
 
-  .document-mobile-check-item.is-pending {
+  .document-mobile-check-item.is-expired {
+    background: #fef2f2 !important;
+    border-color: #fca5a5 !important;
+  }
+
+  .document-mobile-check-item.is-expiring {
     background: #fffbeb !important;
-    border-color: #fde68a !important;
+    border-color: #fcd34d !important;
+  }
+
+  .document-mobile-check-item.is-pending {
+    background: #fff7ed !important;
+    border-color: #fed7aa !important;
   }
 
   .document-mobile-check-item.is-none {
@@ -10568,8 +10605,16 @@ td {
     color: #15803d !important;
   }
 
-  .doc-status-badge.is-pending {
+  .doc-status-badge.is-expired {
+    color: #b91c1c !important;
+  }
+
+  .doc-status-badge.is-expiring {
     color: #b45309 !important;
+  }
+
+  .doc-status-badge.is-pending {
+    color: #c2410c !important;
   }
 
   .doc-status-badge.is-none {

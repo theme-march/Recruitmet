@@ -20,6 +20,7 @@ import {
   Printer,
   RefreshCw,
   ShieldCheck,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -27,6 +28,7 @@ import {
 import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { DashboardIcon } from "@/components/layout/dashboard-icon";
 import { MoneyReceiptModal, type ReceiptData, type ReceiptItem, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
@@ -166,6 +168,50 @@ export function AgentPortalView({
   const [activeReceiptsList, setActiveReceiptsList] = useState<ReceiptData[]>([]);
   const [activeReceiptIndex, setActiveReceiptIndex] = useState<number>(0);
 
+  // Candidate Submission State for Agent
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [subForm, setSubForm] = useState({
+    fullName: "",
+    phone: "",
+    passportNo: "",
+    country: "Saudi Arabia",
+    profession: "General Worker",
+  });
+
+  async function handleSubmitCandidate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!subForm.fullName.trim() || !subForm.phone.trim()) {
+      toast.error("Candidate full name and phone number are required.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/agents/${agentId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "submit-candidate",
+          fullName: subForm.fullName,
+          phone: subForm.phone,
+          passportNo: subForm.passportNo,
+          targetCountry: subForm.country,
+          profession: subForm.profession,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || data.error || "Submission failed");
+      toast.success(data.message || "Candidate submitted successfully! Awaiting office approval.");
+      setShowSubmitModal(false);
+      setSubForm({ fullName: "", phone: "", passportNo: "", country: "Saudi Arabia", profession: "General Worker" });
+      refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to submit candidate.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   // Synchronize Tab and Country with URL query params
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -293,7 +339,15 @@ export function AgentPortalView({
         discount: cand.discount,
         previouslyPaid,
         totalPaid: runningPaid,
-        officerName: "Central Accounts",
+        officerName: (p as any).collector || "Central Accounts",
+        collectorName: (p as any).collector || "Central Accounts",
+        collectorRole: ((p as any).collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
+        collectorBranch: "Dhaka Head Office",
+        receivingAccount: p.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : p.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet"
+          : "Dhaka Head Office · Cash Drawer",
         notes: p.notes || (p.type === "MAD" ? "BMET Manpower & Final Processing Fee Settlement" : undefined),
       };
     });
@@ -1133,9 +1187,6 @@ export function AgentPortalView({
                 <button type="button" className="dashboard-action" onClick={() => selectTab("docs")}>
                   <DashboardIcon name="FileCheck" /> Documents
                 </button>
-                <button type="button" className="dashboard-action" onClick={() => window.print()}>
-                  <Printer size={14} /> Print Statement
-                </button>
               </>
             ),
           })}
@@ -1528,11 +1579,6 @@ export function AgentPortalView({
             badge: "FINANCIAL CONTROL & VAULT",
             title: "Payment Collection & Accounts Ledger",
             subtitle: "Transparent record of candidate package costs, collected payments, deposit receipts, and balance dues",
-            actions: (
-              <button type="button" className="dashboard-action" onClick={() => window.print()}>
-                <Printer size={14} /> Print Statement
-              </button>
-            ),
           })}
 
           {/* 4 Financial KPI Cards */}
@@ -1600,14 +1646,6 @@ export function AgentPortalView({
                     placeholder="Search ledger candidate, file no..."
                   />
                 </label>
-
-                <button
-                  type="button"
-                  className="portal-toolbar-btn"
-                  onClick={() => window.print()}
-                >
-                  <Printer size={13} /> Print Statement
-                </button>
               </div>
             </div>
 
@@ -2583,6 +2621,148 @@ export function AgentPortalView({
             setActiveReceiptsList([]);
           }}
         />
+      )}
+
+      {/* AGENT CANDIDATE SUBMISSION MODAL */}
+      {showSubmitModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.6)",
+            backdropFilter: "blur(4px)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              width: "100%",
+              maxWidth: "520px",
+              padding: "24px",
+              boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "#eff6ff", color: "#0284c7", display: "grid", placeItems: "center" }}>
+                  <UserPlus size={20} />
+                </div>
+                <div>
+                  <h3 style={{ fontSize: "16px", fontWeight: 700, margin: 0, color: "#0f172a" }}>Submit Candidate Profile</h3>
+                  <p style={{ fontSize: "12px", color: "#64748b", margin: 0 }}>Candidate application will be routed to agency staff for approval.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSubmitModal(false)}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCandidate} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  Candidate Full Name *
+                </label>
+                <input
+                  required
+                  value={subForm.fullName}
+                  onChange={(e) => setSubForm((f) => ({ ...f, fullName: e.target.value }))}
+                  placeholder="e.g. Md. Kamal Hossain"
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                />
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Mobile Number *
+                  </label>
+                  <input
+                    required
+                    value={subForm.phone}
+                    onChange={(e) => setSubForm((f) => ({ ...f, phone: e.target.value }))}
+                    placeholder="017XXXXXXXX"
+                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Passport Number (MRP / E-Pass)
+                  </label>
+                  <input
+                    value={subForm.passportNo}
+                    onChange={(e) => setSubForm((f) => ({ ...f, passportNo: e.target.value }))}
+                    placeholder="e.g. A01234567"
+                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Target Country *
+                  </label>
+                  <select
+                    value={subForm.country}
+                    onChange={(e) => setSubForm((f) => ({ ...f, country: e.target.value }))}
+                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px", background: "white" }}
+                  >
+                    <option value="Saudi Arabia">🇸🇦 Saudi Arabia</option>
+                    <option value="Dubai">🇦🇪 Dubai (UAE)</option>
+                    <option value="Oman">🇴🇲 Oman</option>
+                    <option value="Qatar">🇶🇦 Qatar</option>
+                    <option value="Malta">🇲🇹 Malta</option>
+                    <option value="Other">🌐 Other Country</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Trade / Profession
+                  </label>
+                  <input
+                    value={subForm.profession}
+                    onChange={(e) => setSubForm((f) => ({ ...f, profession: e.target.value }))}
+                    placeholder="e.g. Electrician, Driver, Mason"
+                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ background: "#f8fafc", padding: "12px", borderRadius: "8px", border: "1px solid #e2e8f0", fontSize: "12px", color: "#64748b" }}>
+                ℹ️ <strong>Workflow Notice:</strong> Submitting this candidate will create a pending application. Agency operations (Super Admin, Processing Manager, or Front Desk) will review and approve the candidate before live processing begins.
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "8px" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowSubmitModal(false)}
+                  style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "white", fontSize: "13px", cursor: "pointer", fontWeight: 600 }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  style={{ padding: "8px 20px", borderRadius: "8px", border: "none", background: "#0284c7", color: "white", fontSize: "13px", cursor: "pointer", fontWeight: 700 }}
+                >
+                  {submitting ? "Submitting…" : "Submit Candidate Application"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

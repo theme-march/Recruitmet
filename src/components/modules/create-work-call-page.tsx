@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { moduleItemPath } from "@/lib/modules";
+import { useAccess } from "@/hooks/use-access";
 import { getCountryFlagEmoji } from "@/components/modules/country-management-page";
 import { CandidateProfileImageField } from "@/components/modules/candidate-profile-image-field";
 import { CandidateBulkUploadModal } from "@/components/modules/candidate-bulk-upload-modal";
@@ -32,6 +33,7 @@ function isValidISODate(dateStr?: string | null): boolean {
 
 export function CreateWorkCallPage({ officerName }: { officerName: string }) {
   const router = useRouter();
+  const { allows } = useAccess();
   const [saving, setSaving] = useState(false);
   const [agents, setAgents] = useState<AgentOption[]>([]);
   const [selectedAgent, setSelectedAgent] = useState("");
@@ -255,7 +257,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
         }
       });
 
-    void fetch("/api/agents?pageSize=100")
+    void fetch("/api/agents?pageSize=500&status=Active&all=true")
       .then((res) => (res.ok ? res.json() : { data: [] }))
       .then((body) => {
         if (body?.data?.length) {
@@ -458,12 +460,17 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               </div>
             </div>
 
-            <Link data-action-ui="primary" data-action-size="normal"
-              href="/module/agents"
-              prefetch={true}
-            >
-              <UserPlus size={14} /> Create New Agent
-            </Link>
+            {allows("agents", "create") && (
+              <button
+                type="button"
+                data-action-ui="primary"
+                data-action-size="normal"
+                onClick={() => setShowAgentModal(true)}
+                className="candidate-create-agent-btn"
+              >
+                <UserPlus size={14} /> Create New Agent
+              </button>
+            )}
           </div>
 
           <label>

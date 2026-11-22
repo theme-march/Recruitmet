@@ -3,6 +3,7 @@ import {
   BellRing,
   BookMarked,
   Building2,
+  Calendar,
   Database,
   FolderGit2,
   Globe,
@@ -33,6 +34,7 @@ export const modules: AppModule[] = [
   { id: "agents", label: "Agents", icon: Users, items: list("Agent List") },
   { id: "payment-collection", label: "Payment Collection", icon: Receipt, items: list("Payment Collect") },
   { id: "document", label: "Document", icon: FolderGit2, items: list("Dubai Document") },
+  { id: "expiry-tracker", label: "Expiry Tracker", icon: Calendar, items: list("Expiry Tracker") },
   { id: "passport-handover", label: "Passport Handover", icon: BookMarked, items: list("Passport Handover") },
   { id: "country-setup", label: "Country Setup", icon: Globe, items: list("Destination Countries") },
   { id: "tutorials", label: "Tutorials", icon: GraduationCap, items: list("Tutorial Categories|Tutorials") },
@@ -69,7 +71,10 @@ export const getModuleItemBySlug = (moduleId: string, slug: string) => {
   if (!mod) return undefined;
   const found = mod.items.find((item) => moduleItemSlug(item.label) === slug);
   if (found) return found;
-  return { id: "1", label: "Candidates List" };
+  if (moduleId === "document" && (slug === "dubai-document" || slug === "documents")) {
+    return mod.items[0];
+  }
+  return mod.items[0] || { id: "1", label: "Candidates List" };
 };
 export const moduleItemPath = (moduleId: string, label: string) => {
   if (moduleId === "portal-agent" || moduleId === "portal/agent") return "/portal/agent";

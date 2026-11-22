@@ -9,6 +9,7 @@ import { WorksDemandsPage } from "@/components/modules/works-demands-page";
 import { AgentsPage } from "@/components/modules/agents-page";
 import { PaymentCollectionPage } from "@/components/modules/payment-collection-page";
 import { DubaiDocumentsPage } from "@/components/modules/dubai-documents-page";
+import { ExpiryTrackerPage } from "@/components/modules/expiry-tracker-page";
 import { CountryManagementPage } from "@/components/modules/country-management-page";
 import { TutorialLibraryPage } from "@/components/modules/tutorial-library-page";
 import { PassportHandoverPage } from "@/components/modules/passport-handover-page";
@@ -78,9 +79,14 @@ function renderModuleContent(moduleId: string, initialTab: string, officerName: 
     return <PassportHandoverPage />;
   }
 
+  // Expiry Tracker module route
+  if (moduleId === "expiry-tracker") {
+    return <ExpiryTrackerPage />;
+  }
+
   // Document module routes
   if (moduleId === "document" || moduleId === "documents") {
-    return <DubaiDocumentsPage />;
+    return <DubaiDocumentsPage initialTab={initialTab} />;
   }
 
   // Country Setup / Destination Countries module route

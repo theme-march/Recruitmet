@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { redirect, notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: "Candidate Profile | Orbit Overseas" };
@@ -16,6 +17,11 @@ export default async function CandidateProfileRedirectPage({
   await connection();
   const session = await getSession();
   if (!session) redirect("/login");
+
+  const roleName = session.user?.role?.name || "";
+  const roleKey = toAppRole(roleName);
+  const isAccountant = roleKey === "ACCOUNTS";
+  const defaultView = isAccountant ? "dossier" : "pipeline";
 
   const { id } = await params;
 
@@ -39,7 +45,7 @@ export default async function CandidateProfileRedirectPage({
   });
 
   if (candidate?.files?.[0]) {
-    redirect(`/file/${candidate.files[0].id}?view=pipeline`);
+    redirect(`/file/${candidate.files[0].id}?view=${defaultView}`);
   }
 
   // Also check if id directly matches a processing file
@@ -51,7 +57,7 @@ export default async function CandidateProfileRedirectPage({
   });
 
   if (directFile) {
-    redirect(`/file/${directFile.id}?view=pipeline`);
+    redirect(`/file/${directFile.id}?view=${defaultView}`);
   }
 
   if (candidate) {

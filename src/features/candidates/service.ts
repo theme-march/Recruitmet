@@ -1,7 +1,8 @@
 import "server-only";
 
 import type { z } from "zod";
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, isSuperAdmin } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import type { AwaitedSession } from "@/lib/types";
@@ -13,8 +14,15 @@ export async function createCandidate(
   input: CandidateInput,
   session: NonNullable<AwaitedSession>,
 ) {
-  if (!(await can(session, "call-center", "Add"))) {
-    throw new AppError("FORBIDDEN", "Add permission is required.", 403);
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isSuper = appRole === "SUPER_ADMIN";
+  const isManager = appRole === "PROCESSING_OFFICER";
+  const isFrontDesk = appRole === "CALL_CENTER";
+
+  const canCreate = isSuper || isManager || isFrontDesk || (await can(session, "call-center", "Add")) || (await can(session, "files", "create"));
+  if (!canCreate) {
+    throw new AppError("FORBIDDEN", "Add permission is required to create candidate.", 403);
   }
 
   const identifiers = [
@@ -22,8 +30,26 @@ export async function createCandidate(
     ...(input.passportNo ? [{ passportNo: input.passportNo }] : []),
     ...(input.nationalId ? [{ nationalId: input.nationalId }] : []),
   ];
-  const duplicate = await prisma.candidate.findFirst({ where: { OR: identifiers } });
+  const duplicate = await prisma.candidate.findFirst({
+    where: { OR: identifiers },
+    include: {
+      files: {
+        where: { status: "ACTIVE" },
+        select: { fileNo: true, country: true, agent: true },
+      },
+    },
+  });
   if (duplicate) {
+    const activeFile = duplicate.files.find(
+      (f) => f.agent && !/^(direct|direct office|direct walk-in)$/i.test(f.agent)
+    );
+    if (activeFile) {
+      throw new AppError(
+        "DUPLICATE_CANDIDATE",
+        `Candidate with this passport/NID already exists (${duplicate.candidateNo}) and is actively in progress for ${activeFile.country} under Agent "${activeFile.agent}". Cannot register under another agent while an active file is running!`,
+        409
+      );
+    }
     throw new AppError(
       "DUPLICATE_CANDIDATE",
       `A candidate already exists as ${duplicate.candidateNo}.`,
@@ -34,6 +60,12 @@ export async function createCandidate(
   const { alternatePhones, ...candidateInput } = input;
   const suffix = Date.now().toString().slice(-8);
 
+  // If Processing Manager creates, strictly assign to their own desk/profile
+  const targetAssignedToId = isManager
+    ? session.userId
+    : (input as any).assignedToId || session.userId;
+  const targetAccountantId = (input as any).assignedAccountantId || null;
+
   return prisma.$transaction(async (tx) => {
     const candidate = await tx.candidate.create({
       data: {
@@ -41,6 +73,9 @@ export async function createCandidate(
         registrationNo: `REG-${suffix}`,
         ...candidateInput,
         officeId: session.user.officeId,
+        createdById: session.userId,
+        assignedToId: targetAssignedToId,
+        assignedAccountantId: targetAccountantId,
         status: "VERIFIED",
         phones: {
           create: [
@@ -59,7 +94,7 @@ export async function createCandidate(
           : candidateInput.preferredCountry;
       const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
 
-      await tx.processingFile.create({
+      const pf = await tx.processingFile.create({
         data: {
           fileNo,
           candidateId: candidate.id,
@@ -68,10 +103,21 @@ export async function createCandidate(
           status: "ACTIVE",
           profession: candidateInput.profession || "General Worker",
           agent: candidateInput.source || "Direct",
-          assignedToId: session.userId,
+          assignedToId: targetAssignedToId,
           officeId: candidate.officeId ?? session.user.officeId,
         },
       });
+
+      if (targetAssignedToId) {
+        await tx.fileAssignment.create({
+          data: {
+            fileId: pf.id,
+            officerId: targetAssignedToId,
+            assignedBy: session.userId,
+            reason: isManager ? "Initial candidate registration by processing manager" : "Assigned upon candidate creation",
+          },
+        });
+      }
     }
     await tx.activityLog.create({
       data: {
@@ -108,8 +154,23 @@ export async function listCandidates(
   if (!(await can(session, "call-center", "View"))) {
     throw new AppError("FORBIDDEN", "View permission is required.", 403);
   }
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+  const deskFilter = isProcessingOfficer
+    ? {
+        OR: [
+          { assignedToId: session.userId },
+          { createdById: session.userId },
+          { assignedToId: null },
+        ],
+      }
+    : {};
+
   const where = {
     ...officeScope(session),
+    ...deskFilter,
     ...(input.q
       ? {
           OR: [
@@ -144,4 +205,117 @@ export async function listCandidates(
     prisma.candidate.count({ where }),
   ]);
   return { data, total };
+}
+
+export async function assignCandidate(
+  input: {
+    candidateId: string;
+    assignedToId?: string | null;
+    assignedAccountantId?: string | null;
+    reason?: string;
+  },
+  session: NonNullable<AwaitedSession>,
+) {
+  const isSuper = session.user.role.name === "Super Administrator";
+  if (!isSuper && !(await can(session, "call-center", "assign")) && !(await can(session, "payment-collection", "assign"))) {
+    throw new AppError("FORBIDDEN", "You do not have permission to assign candidate portfolios.", 403);
+  }
+
+  const candidate = await prisma.candidate.findFirst({
+    where: { id: input.candidateId, ...officeScope(session) },
+    include: { files: true },
+  });
+
+  if (!candidate) {
+    throw new AppError("NOT_FOUND", "Candidate not found in your office scope.", 404);
+  }
+
+  let targetOfficerName = "";
+  if (input.assignedToId) {
+    const targetOfficer = await prisma.user.findFirst({
+      where: { id: input.assignedToId, status: "ACTIVE", ...officeScope(session) },
+    });
+    if (!targetOfficer) {
+      throw new AppError("OFFICER_NOT_FOUND", "Processing manager/officer not found or inactive.", 404);
+    }
+    targetOfficerName = targetOfficer.name;
+  }
+
+  let targetAccountantName = "";
+  if (input.assignedAccountantId) {
+    const targetAccountant = await prisma.user.findFirst({
+      where: { id: input.assignedAccountantId, status: "ACTIVE", ...officeScope(session) },
+    });
+    if (!targetAccountant) {
+      throw new AppError("ACCOUNTANT_NOT_FOUND", "Target accountant not found or inactive.", 404);
+    }
+    targetAccountantName = targetAccountant.name;
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const updateData: { assignedToId?: string | null; assignedAccountantId?: string | null } = {};
+    if (input.assignedToId !== undefined) {
+      updateData.assignedToId = input.assignedToId;
+    }
+    if (input.assignedAccountantId !== undefined) {
+      updateData.assignedAccountantId = input.assignedAccountantId;
+    }
+
+    const updatedCandidate = await tx.candidate.update({
+      where: { id: candidate.id },
+      data: updateData,
+    });
+
+    if (input.assignedToId !== undefined) {
+      for (const file of candidate.files) {
+        await tx.processingFile.update({
+          where: { id: file.id },
+          data: {
+            assignedToId: input.assignedToId,
+            claimedAt: input.assignedToId ? new Date() : null,
+          },
+        });
+
+        await tx.fileAssignment.updateMany({
+          where: { fileId: file.id, endedAt: null },
+          data: { endedAt: new Date() },
+        });
+
+        if (input.assignedToId) {
+          await tx.fileAssignment.create({
+            data: {
+              fileId: file.id,
+              officerId: input.assignedToId,
+              assignedBy: session.userId,
+              reason: input.reason || `Assigned to ${targetOfficerName} by ${session.user.name}`,
+            },
+          });
+        }
+      }
+    }
+
+    await tx.activityLog.create({
+      data: {
+        userId: session.userId,
+        module: "Candidate",
+        recordId: candidate.id,
+        action: "PORTFOLIO_ASSIGNED",
+        summary: `Portfolio updated: Manager (${targetOfficerName || "Unassigned"}), Accountant (${targetAccountantName || "Unassigned"})`,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        userId: session.userId,
+        role: session.user.role.name,
+        module: "Candidate",
+        recordId: candidate.id,
+        action: "ASSIGN_PORTFOLIO",
+        newValue: updateData,
+        correlationId: crypto.randomUUID(),
+      },
+    });
+
+    return updatedCandidate;
+  });
 }

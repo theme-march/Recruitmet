@@ -6,7 +6,59 @@ export type AgentQueryOptions = {
   status?: string;
   page?: number;
   pageSize?: number;
+  officerId?: string;
+  all?: boolean;
 };
+
+export async function isAgentAssignedToOfficer(officerId: string, agentIdOrCodeOrName: string): Promise<boolean> {
+  const decoded = decodeURIComponent(agentIdOrCodeOrName).trim();
+  const agent = await prisma.agent.findFirst({
+    where: {
+      OR: [
+        { id: decoded },
+        { code: decoded },
+        { name: decoded },
+      ],
+    },
+    select: { id: true, code: true, name: true },
+  });
+  if (!agent) return false;
+
+  const match = await prisma.processingFile.findFirst({
+    where: {
+      OR: [
+        { assignedToId: officerId },
+        { candidate: { assignedToId: officerId } },
+      ],
+      AND: [
+        {
+          OR: [
+            { agent: agent.name },
+            { agent: agent.code },
+            { candidate: { source: agent.name } },
+            { candidate: { source: agent.code } },
+          ],
+        },
+      ],
+    },
+    select: { id: true },
+  });
+
+  if (match) return true;
+
+  const candMatch = await prisma.candidate.findFirst({
+    where: {
+      assignedToId: officerId,
+      OR: [
+        { source: agent.name },
+        { source: agent.code },
+      ],
+    },
+    select: { id: true },
+  });
+
+  return Boolean(candMatch);
+}
 
 export async function getAgentsData(options: AgentQueryOptions = {}) {
   const q = (options.q || "").trim().toLowerCase();
@@ -38,10 +90,28 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
     if (u.email) userByEmail.set(u.email.toLowerCase().trim(), u);
   });
 
-  const agents = allAgents;
+  let agents = allAgents;
+
+  const fileFilter = options.officerId
+    ? {
+        OR: [
+          { assignedToId: options.officerId },
+          { candidate: { assignedToId: options.officerId } },
+        ],
+      }
+    : undefined;
+  const candidateFilter = options.officerId
+    ? {
+        OR: [
+          { assignedToId: options.officerId },
+          { files: { some: { assignedToId: options.officerId } } },
+        ],
+      }
+    : undefined;
 
   const [files, candidates] = await Promise.all([
     prisma.processingFile.findMany({
+      where: fileFilter,
       select: {
         id: true,
         fileNo: true,
@@ -50,6 +120,7 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
         currentStage: true,
         status: true,
         candidateId: true,
+        assignedToId: true,
         candidate: {
           select: {
             id: true,
@@ -61,6 +132,7 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
       },
     }),
     prisma.candidate.findMany({
+      where: candidateFilter,
       select: {
         id: true,
         fullName: true,
@@ -127,7 +199,7 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
       profileImageUrl: agent.profileImageObjectId
         ? `/api/agents/${agent.id}/profile-image?v=${agent.updatedAt.getTime()}`
         : null,
-      totalCandidates: agentFiles.length,
+      totalCandidates,
       activeDossiers,
       completedDossiers,
       hasPortalAccess: Boolean(portalUser),
@@ -139,7 +211,11 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
     };
   });
 
-  let filtered = enrichedAgents.filter((agent) => {
+  const scopedAgents = (options.officerId && !options.all)
+    ? enrichedAgents.filter((a) => a.totalCandidates > 0)
+    : enrichedAgents;
+
+  let filtered = scopedAgents.filter((agent) => {
     if (status !== "All" && agent.status.toLowerCase() !== status.toLowerCase()) {
       return false;
     }
@@ -157,10 +233,10 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
   });
 
   const stats = {
-    totalAgents: enrichedAgents.length,
-    activeAgents: enrichedAgents.filter((a) => a.status === "Active").length,
-    totalReferredCandidates: enrichedAgents.reduce((sum, a) => sum + a.totalCandidates, 0),
-    activeDossiers: enrichedAgents.reduce((sum, a) => sum + a.activeDossiers, 0),
+    totalAgents: scopedAgents.length,
+    activeAgents: scopedAgents.filter((a) => a.status === "Active").length,
+    totalReferredCandidates: scopedAgents.reduce((sum, a) => sum + a.totalCandidates, 0),
+    activeDossiers: scopedAgents.reduce((sum, a) => sum + a.activeDossiers, 0),
   };
 
   const offset = (page - 1) * pageSize;

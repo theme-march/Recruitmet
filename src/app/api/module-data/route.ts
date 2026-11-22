@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("module-data", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope, candidateDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { pageResult, parsePagination } from "@/lib/pagination";
 import { prisma } from "@/lib/prisma";
@@ -26,7 +26,7 @@ async function GETHandler(request: Request) {
     if (fileModules.has(moduleId)) {
       const country = countryFor(moduleId);
       const where: Prisma.ProcessingFileWhereInput = {
-        ...officeScope(session),
+        ...processingFileDeskScope(session),
         ...(country ? { country } : {}),
         ...(p.q ? { OR: [{ fileNo: { contains: p.q } }, { candidate: { fullName: { contains: p.q } } }, { candidate: { phone: { contains: p.q } } }] } : {}),
       };
@@ -129,7 +129,7 @@ async function GETHandler(request: Request) {
       const preferredCountry = url.searchParams.get("country") || undefined;
       const profession = url.searchParams.get("profession") || undefined;
       const where: Prisma.CandidateWhereInput = {
-        ...officeScope(session),
+        ...candidateDeskScope(session),
         ...(preferredCountry ? { preferredCountry: { contains: preferredCountry } } : {}),
         ...(profession ? { profession: { contains: profession } } : {}),
         ...(p.q ? { OR: [{ candidateNo: { contains: p.q } }, { fullName: { contains: p.q } }, { phone: { contains: p.q } }, { passportNo: { contains: p.q } }] } : {}),

@@ -1,9 +1,11 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import type { getSession } from "@/lib/session";
+import { getActivePendingTransfersMap } from "@/features/transfers/service";
 
 type SessionData = NonNullable<Awaited<ReturnType<typeof getSession>>>;
-import { officeScope } from "@/lib/authorization";
+import { officeScope, isSuperAdmin } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 
 function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -17,6 +19,8 @@ export type CandidateQueryOptions = {
   stage?: string;
   status?: string;
   interviewStatus?: string;
+  paymentStatus?: string;
+  desk?: string;
   page?: number;
   pageSize?: number;
 };
@@ -30,7 +34,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
   const page = Math.max(1, Number(options.page) || 1);
   const pageSize = Math.min(100, Math.max(5, Number(options.pageSize) || 20));
 
-  const [dbCountries, allCandidates, registeredAgents] = await Promise.all([
+  const [dbCountries, allCandidates, registeredAgents, staffOfficers, pendingTransfers] = await Promise.all([
     prisma.country.findMany({
       where: { active: true },
       orderBy: { name: "asc" },
@@ -41,11 +45,16 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       include: {
         phones: true,
         office: { select: { id: true, name: true } },
+        assignedTo: { select: { id: true, name: true } },
         files: {
           orderBy: { createdAt: "desc" },
           include: {
             assignedTo: { select: { id: true, name: true } },
             companyRecord: { select: { id: true, name: true } },
+            assignments: {
+              orderBy: { assignedAt: "desc" },
+              take: 2,
+            },
             payments: { select: { amount: true, status: true, type: true } },
             passport: { select: { passportNumber: true, verificationStatus: true, issueDate: true, expiryDate: true, issuingAuthority: true } },
             medical: { select: { result: true, center: true, testDate: true, expiryDate: true }, take: 1 },
@@ -56,6 +65,11 @@ export async function getCandidatesData(session: SessionData, options: Candidate
             visas: { select: { visaNumber: true, status: true, issueDate: true, expiryDate: true }, take: 1 },
             manpower: { select: { reference: true, status: true, company: true, profession: true, approvedAt: true }, take: 1 },
             flights: { select: { ticketNo: true, flown: true, baggage: true }, take: 1 },
+            workflowEvents: {
+              where: { stage: "DISCOUNT_REQUEST", status: "PENDING" },
+              take: 1,
+              select: { id: true, stage: true, status: true, completedBy: true, data: true, createdAt: true },
+            },
           },
         },
         calls: {
@@ -77,6 +91,22 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     prisma.agent.findMany({
       select: { id: true, code: true, name: true },
     }),
+    prisma.user.findMany({
+      where: {
+        status: "ACTIVE",
+        agentId: null,
+        role: {
+          name: { contains: "Processing" },
+        },
+        ...(session.user.officeId ? { officeId: session.user.officeId } : {}),
+      },
+      select: { id: true, name: true, email: true },
+      orderBy: { name: "asc" },
+    }),
+    getActivePendingTransfersMap().catch(() => ({
+      byFileId: new Map(),
+      byCandidateId: new Map(),
+    })),
   ]);
 
   const agentLookup = new Map<string, string>();
@@ -98,6 +128,38 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     const callNotes = objectValue(latestCall?.notes);
     const interviewOptions = objectValue(callNotes.interview);
     const workOptions = objectValue(callNotes.work);
+
+    const assigneeId = activeFile ? (activeFile.assignedTo?.id || null) : (c.assignedToId || null);
+    const assigneeName = activeFile ? (activeFile.assignedTo?.name || null) : (c.assignedTo?.name || null);
+    const isAssignedToMe = Boolean(assigneeId && assigneeId === session.userId);
+    const isUnassigned = !assigneeId;
+    const isLockedByOther = Boolean(assigneeId && assigneeId !== session.userId);
+
+    const latestAssignment = activeFile?.assignments?.[0];
+    const isTransferred = Boolean(
+      latestAssignment &&
+      (latestAssignment.reason?.toLowerCase().includes("transfer") ||
+       latestAssignment.reason?.toLowerCase().includes("pool") ||
+       latestAssignment.reason?.toLowerCase().includes("release") ||
+       (activeFile?.assignments && activeFile.assignments.length > 1))
+    );
+    const transferNote = isTransferred ? latestAssignment?.reason || "Transferred" : null;
+
+    const pendingTransfer = (activeFile && pendingTransfers.byFileId.get(activeFile.id)) ||
+      pendingTransfers.byCandidateId.get(c.id) ||
+      null;
+
+    const isPendingIncomingTransfer = Boolean(
+      pendingTransfer &&
+      pendingTransfer.status === "PENDING" &&
+      pendingTransfer.recipientId === session.userId
+    );
+
+    const isPendingOutgoingTransfer = Boolean(
+      pendingTransfer &&
+      pendingTransfer.status === "PENDING" &&
+      pendingTransfer.senderId === session.userId
+    );
 
     const totalPaid = c.files.reduce((sum, f) => {
       const filePaid = f.payments
@@ -127,14 +189,35 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     const visaResult = activeFile?.visas?.[0]?.status || null;
     const manpowerResult = activeFile?.manpower?.[0]?.status || null;
 
-    const agent = (activeFile?.agent && !/^(direct|direct walk-in)$/i.test(activeFile.agent))
-      ? activeFile.agent
-      : (c.source && !["Direct", "Walk-in", "Website"].includes(c.source))
-        ? c.source
-        : (activeFile?.agent || c.source || "Direct Office");
+    const isNonAgencySource = (val?: string | null) =>
+      Boolean(
+        val &&
+          /^(direct|direct office|direct walk-in|walk-in|website|website referral|online|facebook|facebook campaign|direct intake)$/i.test(
+            val.trim()
+          )
+      );
 
-    const isDirect = /^(direct|direct walk-in|website|walk-in)$/i.test(agent.trim());
-    const matchedAgentId = !isDirect ? (agentLookup.get(agent.trim().toLowerCase()) || null) : null;
+    const isDirectCandidate =
+      isNonAgencySource(activeFile?.agent) ||
+      isNonAgencySource(c.source) ||
+      (!activeFile?.agent && (!c.source || isNonAgencySource(c.source)));
+
+    const matchedAgentId = (!isDirectCandidate && activeFile?.agent)
+      ? (agentLookup.get(activeFile.agent.trim().toLowerCase()) || null)
+      : (!isDirectCandidate && c.source)
+        ? (agentLookup.get(c.source.trim().toLowerCase()) || null)
+        : null;
+
+    const agent: string = (matchedAgentId ? (activeFile?.agent || c.source) : "Direct Office") || "Direct Office";
+
+    const pendingDiscountEvent = activeFile?.workflowEvents?.[0];
+    const pendingDiscountRequest = pendingDiscountEvent ? {
+      id: pendingDiscountEvent.id,
+      requestedDiscount: Number((pendingDiscountEvent.data as any)?.requestedDiscount || 0),
+      reason: String((pendingDiscountEvent.data as any)?.reason || ""),
+      requestedByName: pendingDiscountEvent.completedBy || "Processing Officer",
+      createdAt: pendingDiscountEvent.createdAt.toISOString(),
+    } : null;
 
     return {
       id: c.id,
@@ -168,6 +251,28 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       discount,
       packageTitle,
       dueAmount,
+      pendingDiscountRequest,
+      assignedToId: assigneeId,
+      officerName: assigneeName || "Unassigned",
+      isAssignedToMe,
+      isUnassigned,
+      isLockedByOther,
+      isTransferred,
+      transferNote,
+      pendingTransfer: pendingTransfer
+        ? {
+            id: pendingTransfer.id,
+            senderId: pendingTransfer.senderId,
+            senderName: pendingTransfer.senderName,
+            recipientId: pendingTransfer.recipientId,
+            recipientName: pendingTransfer.recipientName,
+            reason: pendingTransfer.reason,
+            createdAt: pendingTransfer.createdAt,
+            status: pendingTransfer.status,
+          }
+        : null,
+      isPendingIncomingTransfer,
+      isPendingOutgoingTransfer,
       activeFile: activeFile
         ? {
             id: activeFile.id,
@@ -301,7 +406,30 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     };
   });
 
-  const filtered = enriched.filter((row) => {
+  const appRole = toAppRole(session.user?.role?.name || "");
+  const isSuper = isSuperAdmin(session);
+  const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+  // For Processing Officers, strictly isolate candidate visibility to their own account desk,
+  // their incoming/outgoing transfers, and unassigned candidates in the pool. Never leak other officers' candidates.
+  const visibleCandidates = isProcessingOfficer
+    ? enriched.filter((r) => r.isAssignedToMe || r.isUnassigned || r.isPendingIncomingTransfer || r.isPendingOutgoingTransfer)
+    : enriched;
+
+  const defaultDesk = isProcessingOfficer ? "my" : "all";
+  const effectiveDesk = options.desk || defaultDesk;
+
+  const filtered = visibleCandidates.filter((row) => {
+    if (isProcessingOfficer && row.isLockedByOther) return false;
+
+    if (effectiveDesk && effectiveDesk !== "all") {
+      if (effectiveDesk === "incoming" && !row.isPendingIncomingTransfer) return false;
+      if (effectiveDesk === "outgoing" && !row.isPendingOutgoingTransfer) return false;
+      if (effectiveDesk === "my" && !row.isAssignedToMe) return false;
+      if ((effectiveDesk === "unassigned" || effectiveDesk === "pool") && !row.isUnassigned && !(row.isTransferred && row.isAssignedToMe)) return false;
+      if (effectiveDesk === "other" && !row.isLockedByOther) return false;
+    }
+
     if (q) {
       const match = [
         row.fullName,
@@ -316,7 +444,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
         row.activeFile?.fileNo || "",
         row.latestCall?.leadNo || "",
         ...row.additionalPhones,
-      ].some((v) => v.toLowerCase().includes(q));
+      ].some((v) => Boolean(v && v.toLowerCase().includes(q)));
       if (!match) return false;
     }
 
@@ -397,11 +525,18 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       if (row.latestInterview?.status !== interviewStatus) return false;
     }
 
+    if (options.paymentStatus && options.paymentStatus !== "all") {
+      const ps = options.paymentStatus.toLowerCase();
+      if (ps === "due" && (row.dueAmount || 0) <= 0) return false;
+      if (ps === "paid" && ((row.dueAmount || 0) > 0 || (row.totalPaid || 0) <= 0)) return false;
+      if (ps === "none" && (row.totalPaid || 0) > 0) return false;
+    }
+
     return true;
   });
 
   const countryScopeCandidates = country && country !== "All" && country !== "All Countries"
-    ? enriched.filter((row) => {
+    ? visibleCandidates.filter((row) => {
         const target = country.trim().toLowerCase();
         const rowC = row.preferredCountry.toLowerCase();
         const rowRaw = row.rawCountry.toLowerCase();
@@ -413,7 +548,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
           (target.includes("other") && !/saudi|dubai|uae|emirates/i.test(rowC))
         );
       })
-    : enriched;
+    : visibleCandidates;
 
   const totalCandidates = countryScopeCandidates.length;
   const inProcessingFiles = countryScopeCandidates.filter((r) => Boolean(r.activeFile)).length;
@@ -458,10 +593,19 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       inProcessingFiles,
       withInterviews,
       withoutFiles,
+      totalPackageValue: countryScopeCandidates.reduce((sum, r) => sum + (r.packageCost || 0), 0),
+      totalCollected: countryScopeCandidates.reduce((sum, r) => sum + (r.totalPaid || 0), 0),
+      totalDue: countryScopeCandidates.reduce((sum, r) => sum + (r.dueAmount || 0), 0),
+      myDeskCount: visibleCandidates.filter((r) => r.isAssignedToMe).length,
+      incomingTransfersCount: visibleCandidates.filter((r) => r.isPendingIncomingTransfer).length,
+      outgoingPendingTransfersCount: visibleCandidates.filter((r) => r.isPendingOutgoingTransfer).length,
+      poolCount: visibleCandidates.filter((r) => r.isUnassigned || (r.isTransferred && r.isAssignedToMe)).length,
+      allCount: visibleCandidates.length,
     },
     filters: {
       countries: activeCountryNames,
       stages: getCountrySpecificStages(country),
+      officers: staffOfficers.map((u) => ({ id: u.id, name: u.name, email: u.email })),
     },
     meta: {
       page,

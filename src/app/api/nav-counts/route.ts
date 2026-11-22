@@ -3,6 +3,7 @@ export const GET = withApiAccess("nav-counts", GETHandler);
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { officeScope } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import { NextResponse } from "next/server";
 
 async function GETHandler() {
@@ -14,10 +15,73 @@ async function GETHandler() {
 
     const scope = officeScope(session);
 
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+    const fileScope = isProcessingOfficer ? { ...scope, assignedToId: session.userId } : scope;
+    const candidateScope = isProcessingOfficer
+      ? {
+          ...scope,
+          OR: [
+            { assignedToId: session.userId },
+            { files: { some: { assignedToId: session.userId } } },
+          ],
+        }
+      : scope;
+
+    const agentsCountPromise = isProcessingOfficer
+      ? (async () => {
+          const [officerFiles, officerCandidates, activeAgents] = await Promise.all([
+            prisma.processingFile.findMany({
+              where: {
+                OR: [
+                  { assignedToId: session.userId },
+                  { candidate: { assignedToId: session.userId } },
+                ],
+              },
+              select: { agent: true, candidate: { select: { source: true } } },
+            }),
+            prisma.candidate.findMany({
+              where: {
+                OR: [
+                  { assignedToId: session.userId },
+                  { files: { some: { assignedToId: session.userId } } },
+                ],
+              },
+              select: { source: true },
+            }),
+            prisma.agent.findMany({
+              where: { status: "Active" },
+              select: { id: true, name: true, code: true },
+            }),
+          ]);
+
+          const matchingAgentIds = new Set<string>();
+          for (const agent of activeAgents) {
+            const aName = (agent.name || "").toLowerCase().trim();
+            const aCode = (agent.code || "").toLowerCase().trim();
+            const inFiles = officerFiles.some((f) => {
+              const fAgent = (f.agent || "").toLowerCase().trim();
+              const cSrc = (f.candidate?.source || "").toLowerCase().trim();
+              return (fAgent && (fAgent === aName || fAgent === aCode)) || (cSrc && (cSrc === aName || cSrc === aCode));
+            });
+            const inCandidates = officerCandidates.some((c) => {
+              const cSrc = (c.source || "").toLowerCase().trim();
+              return cSrc && (cSrc === aName || cSrc === aCode);
+            });
+            if (inFiles || inCandidates) {
+              matchingAgentIds.add(agent.id);
+            }
+          }
+          return matchingAgentIds.size;
+        })()
+      : prisma.agent.count({ where: { status: "Active" } });
+
     // Live counts for all country pipelines and office operations
-    const [ksaFiles, dubaiFiles, otherFiles, workCalls, interviews, demands, agentsCount, countriesCount, totalCandidatesCount] = await Promise.all([
+    const [ksaFiles, dubaiFiles, otherFiles, workCalls, interviews, demands, agentsCount, countriesCount, totalCandidatesCount, expiredDocsCount] = await Promise.all([
       prisma.processingFile.findMany({
-        where: { ...scope, country: { contains: "Saudi" } },
+        where: { ...fileScope, country: { contains: "Saudi" } },
         select: {
           id: true,
           currentStage: true,
@@ -35,7 +99,7 @@ async function GETHandler() {
         },
       }),
       prisma.processingFile.findMany({
-        where: { ...scope, country: { in: ["Dubai", "UAE", "United Arab Emirates"] } },
+        where: { ...fileScope, country: { in: ["Dubai", "UAE", "United Arab Emirates"] } },
         select: {
           id: true,
           currentStage: true,
@@ -46,7 +110,7 @@ async function GETHandler() {
         },
       }),
       prisma.processingFile.findMany({
-        where: { ...scope, country: { notIn: ["Saudi", "Saudi Arabia", "Dubai", "UAE", "United Arab Emirates"] } },
+        where: { ...fileScope, country: { notIn: ["Saudi", "Saudi Arabia", "Dubai", "UAE", "United Arab Emirates"] } },
         select: {
           id: true,
           currentStage: true,
@@ -59,9 +123,14 @@ async function GETHandler() {
       prisma.workCall.count(),
       prisma.interviewSchedule.count(),
       prisma.demand.count(),
-      prisma.agent.count(),
+      agentsCountPromise,
       prisma.country.count({ where: { active: true } }),
-      prisma.candidate.count({ where: scope }),
+      prisma.candidate.count({ where: candidateScope }),
+      Promise.all([
+        prisma.passportProcess.count({ where: { expiryDate: { lt: new Date() } } }).catch(() => 0),
+        prisma.medicalProcess.count({ where: { expiryDate: { lt: new Date() } } }).catch(() => 0),
+        prisma.visaProcess.count({ where: { expiryDate: { lt: new Date() } } }).catch(() => 0),
+      ]).then(([p, m, v]) => p + m + v).catch(() => 0),
     ]);
 
     type FileRecord = (typeof ksaFiles)[number];
@@ -89,38 +158,38 @@ async function GETHandler() {
     const computeDubai = () => ({
       "Candidates List": dubaiFiles.length,
       "Passport List": dubaiFiles.length,
-      "Passport Entry": dubaiFiles.filter((f) => !!f.passport).length,
-      "Medical": dubaiFiles.filter((f) => f.medical.length > 0).length,
+      "Passport Entry": dubaiFiles.filter((f: any) => !!f.passport).length,
+      "Medical": dubaiFiles.filter((f: any) => f.medical.length > 0).length,
       "First Payment": 0,
       "Approval Application": 0,
-      "E-Visa Stumping": dubaiFiles.filter((f) => f.visas.length > 0).length,
-      "E-Visa Hold": dubaiFiles.filter((f) => f.holds.some((h) => /hold/i.test(h.type))).length,
+      "E-Visa Stumping": dubaiFiles.filter((f: any) => f.visas.length > 0).length,
+      "E-Visa Hold": dubaiFiles.filter((f: any) => f.holds.some((h: any) => /hold/i.test(h.type))).length,
       "Second Payment": 0,
-      "Visa Done": dubaiFiles.filter((f) => f.visas.length > 0).length,
+      "Visa Done": dubaiFiles.filter((f: any) => f.visas.length > 0).length,
       "Manpower": 0,
       "Ready to Flight": 0,
       "Flight": 0,
-      "Hold File": dubaiFiles.filter((f) => f.holds.some((h) => /hold/i.test(h.type))).length,
-      "Return File": dubaiFiles.filter((f) => f.holds.some((h) => /return/i.test(h.type))).length,
+      "Hold File": dubaiFiles.filter((f: any) => f.holds.some((h: any) => /hold/i.test(h.type))).length,
+      "Return File": dubaiFiles.filter((f: any) => f.holds.some((h: any) => /return/i.test(h.type))).length,
     });
 
     const computeOther = () => ({
       "Candidates List": otherFiles.length,
       "Passport List": otherFiles.length,
-      "Passport Entry": otherFiles.filter((f) => !!f.passport).length,
-      "Medical": otherFiles.filter((f) => f.medical.length > 0).length,
+      "Passport Entry": otherFiles.filter((f: any) => !!f.passport).length,
+      "Medical": otherFiles.filter((f: any) => f.medical.length > 0).length,
       "First Payment": 0,
       "Approval Application": 0,
       "Confirm File": 0,
-      "E-Visa Stumping": otherFiles.filter((f) => f.visas.length > 0).length,
-      "E-Visa Hold": otherFiles.filter((f) => f.holds.some((h) => /hold/i.test(h.type))).length,
+      "E-Visa Stumping": otherFiles.filter((f: any) => f.visas.length > 0).length,
+      "E-Visa Hold": otherFiles.filter((f: any) => f.holds.some((h: any) => /hold/i.test(h.type))).length,
       "Second Payment": 0,
-      "Visa Done": otherFiles.filter((f) => f.visas.length > 0).length,
+      "Visa Done": otherFiles.filter((f: any) => f.visas.length > 0).length,
       "Manpower": 0,
       "Ready to Flight": 0,
       "Flight": 0,
-      "Hold File": otherFiles.filter((f) => f.holds.some((h) => /hold/i.test(h.type))).length,
-      "Return File": otherFiles.filter((f) => f.holds.some((h) => /return/i.test(h.type))).length,
+      "Hold File": otherFiles.filter((f: any) => f.holds.some((h: any) => /hold/i.test(h.type))).length,
+      "Return File": otherFiles.filter((f: any) => f.holds.some((h: any) => /return/i.test(h.type))).length,
     });
 
 
@@ -140,6 +209,16 @@ async function GETHandler() {
           },
           "agents": {
             "Agent List": agentsCount,
+          },
+          "document": {
+            "Dubai Document": totalCandidatesCount,
+            "Documents Collect": totalCandidatesCount,
+          },
+          "expiry-tracker": {
+            "Expiry Tracker": expiredDocsCount,
+          },
+          "passport-handover": {
+            "Passport Handover": 0,
           },
           "country-setup": {
             "Destination Countries": countriesCount,

@@ -323,15 +323,15 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
           <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={() => refetch()} title="Refresh agents">
             <CountryDesignIcon name="Refresh" className={isRefetching ? "animate-spin" : ""} /> Refresh
           </button>
-          <button data-action-ui="primary" data-action-size="normal"
-            className="channel-create-action"
-            type="button"
-            disabled={!allows("agents", "create")}
-            title={!allows("agents", "create") ? "Create permission is required" : undefined}
-            onClick={() => { setCreateImageFile(null); setShowCreateModal(true); }}
-          >
-            + Create New Agent
-          </button>
+          {allows("agents", "create") && (
+            <button data-action-ui="primary" data-action-size="normal"
+              className="channel-create-action"
+              type="button"
+              onClick={() => { setCreateImageFile(null); setShowCreateModal(true); }}
+            >
+              + Create New Agent
+            </button>
+          )}
         </div>
       </div>
 
@@ -434,9 +434,11 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
                       <div className="channel-partner-row-actions">
                         <Link data-action-ui="secondary" data-action-size="compact" href={`/agent/${agent.id}`} className="channel-partner-profile">View Profile</Link>
                         <Link data-action-ui="secondary" data-action-size="compact" href={`/portal/agent?agentId=${agent.id}`} title="Preview Agent Self-Service Portal" className="channel-partner-portal">Portal</Link>
-                        <button data-action-ui="danger" data-action-size="icon" type="button" onClick={() => handleDeleteAgent(agent)} title="Delete Agent" aria-label={`Delete ${agent.name}`}>
-                          <AgentsDesignIcon name="Trash" />
-                        </button>
+                        {isSuperAdmin && (
+                          <button data-action-ui="danger" data-action-size="icon" type="button" onClick={() => handleDeleteAgent(agent)} title="Delete Agent" aria-label={`Delete ${agent.name}`}>
+                            <AgentsDesignIcon name="Trash" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -496,24 +498,26 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
                       </span>
                     </div>
 
-                    <button data-action-ui="danger" data-action-size="icon"
-                      type="button"
-                      onClick={() => handleDeleteAgent(agent)}
-                      title="Delete Agent"
-                      style={{
-                        width: "28px",
-                        height: "28px",
-                        borderRadius: "7px",
-                        background: "#fff1f2",
-                        color: "#e11d48",
-                        border: "1px solid #fecdd3",
-                        cursor: "pointer",
-                        display: "grid",
-                        placeItems: "center",
-                      }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {isSuperAdmin && (
+                      <button data-action-ui="danger" data-action-size="icon"
+                        type="button"
+                        onClick={() => handleDeleteAgent(agent)}
+                        title="Delete Agent"
+                        style={{
+                          width: "28px",
+                          height: "28px",
+                          borderRadius: "7px",
+                          background: "#fff1f2",
+                          color: "#e11d48",
+                          border: "1px solid #fecdd3",
+                          cursor: "pointer",
+                          display: "grid",
+                          placeItems: "center",
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
 
                   {/* Profile info: Avatar + Name + Owner */}

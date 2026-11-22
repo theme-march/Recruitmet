@@ -10,6 +10,7 @@ datasource db {
 enum UserStatus {
   ACTIVE
   INACTIVE
+  HOLD
   LOCKED
   ON_LEAVE
 }
@@ -163,6 +164,9 @@ model User {
   verifications DocumentVerification[]
   agentId       String?
   agent         Agent?                 @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  createdCandidates            Candidate[]   @relation("CandidateCreatedBy")
+  assignedCandidates           Candidate[]   @relation("CandidateAssignedTo")
+  assignedAccountantCandidates Candidate[]   @relation("CandidateAssignedAccountant")
   createdAt     DateTime               @default(now())
   updatedAt     DateTime               @updatedAt
 }
@@ -237,10 +241,19 @@ model Candidate {
   educations       CandidateEducation[]
   experiences      CandidateExperience[]
   passportHandovers PassportHandoverItem[]
+  createdById          String?
+  createdBy            User?                 @relation("CandidateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  assignedToId         String?
+  assignedTo           User?                 @relation("CandidateAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  assignedAccountantId String?
+  assignedAccountant   User?                 @relation("CandidateAssignedAccountant", fields: [assignedAccountantId], references: [id], onDelete: SetNull)
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
 
   @@index([fullName, phone])
+  @@index([assignedToId])
+  @@index([createdById])
+  @@index([assignedAccountantId])
 }
 
 model CandidatePhone {

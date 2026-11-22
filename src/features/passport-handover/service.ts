@@ -9,6 +9,7 @@ export type CreateHandoverItemInput = {
   expectedReturn?: string | Date | null;
   takenReason?: string | null;
   returnDate?: string | Date | null;
+  isTransfer?: boolean;
 };
 
 export type CreateHandoverInput = {
@@ -23,6 +24,7 @@ export type CreateHandoverInput = {
   takenReason?: string | null;
   returnDate?: string | Date | null;
   remarks?: string | null;
+  allowTransfer?: boolean;
   items: CreateHandoverItemInput[];
 };
 
@@ -35,42 +37,96 @@ export type ListHandoversParams = {
 };
 
 /**
- * Generates sequential Handover Number like PH-008/26
+ * Generates sequential Handover Number like PH-008/26 (collision-free)
  */
-export async function generateHandoverNo(): Promise<string> {
+export async function generateHandoverNo(tx?: any): Promise<string> {
+  const db = tx || prisma;
   const currentYear = new Date().getFullYear();
   const yearSuffix = String(currentYear).slice(-2); // e.g. "26"
 
-  const count = await prisma.passportHandover.count({
+  const existing = await db.passportHandover.findMany({
     where: {
       handoverNo: {
         endsWith: `/${yearSuffix}`,
       },
     },
+    select: { handoverNo: true },
   });
 
-  const nextSeq = count + 1;
+  let maxSeq = 0;
+  for (const item of existing) {
+    const match = item.handoverNo.match(/^PH-(\d+)\/\d+$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (!isNaN(num) && num > maxSeq) {
+        maxSeq = num;
+      }
+    }
+  }
+
+  const nextSeq = maxSeq + 1;
   const seqStr = String(nextSeq).padStart(3, "0"); // e.g. "001", "008"
   return `PH-${seqStr}/${yearSuffix}`;
 }
 
+function candidateDeskWhere(officerId?: string) {
+  if (!officerId) return null;
+  return {
+    OR: [
+      { assignedToId: officerId },
+      { files: { some: { assignedToId: officerId } } },
+    ],
+  };
+}
+
+function handoverDeskWhere(officerId?: string) {
+  if (!officerId) return null;
+  return {
+    items: {
+      some: {
+        candidate: {
+          OR: [
+            { assignedToId: officerId },
+            { files: { some: { assignedToId: officerId } } },
+          ],
+        },
+      },
+    },
+  };
+}
+
 /**
- * Searches candidates by passport or name, reporting availability
+ * Searches candidates by passport, name, or phone, reporting availability
  */
-export async function searchAvailablePassports(q: string) {
+export async function searchAvailablePassports(q: string, officerId?: string) {
   const trimmed = q.trim();
   if (!trimmed || trimmed.length < 2) return [];
 
+  const cleanPhone = trimmed.replace(/[^0-9]/g, "");
+  const textConditions: any[] = [
+    { passportNo: { contains: trimmed } },
+    { fullName: { contains: trimmed } },
+    { candidateNo: { contains: trimmed } },
+    { phone: { contains: trimmed } },
+    { phones: { some: { phone: { contains: trimmed } } } },
+    { files: { some: { fileNo: { contains: trimmed } } } },
+  ];
+
+  if (cleanPhone.length >= 3 && cleanPhone !== trimmed) {
+    textConditions.push({ phone: { contains: cleanPhone } });
+    textConditions.push({ phones: { some: { phone: { contains: cleanPhone } } } });
+  }
+
+  const textFilter = { OR: textConditions };
+
+  const deskFilter = candidateDeskWhere(officerId);
+  const whereClause = deskFilter
+    ? { AND: [textFilter, deskFilter] }
+    : textFilter;
+
   const candidates = await prisma.candidate.findMany({
-    where: {
-      OR: [
-        { passportNo: { contains: trimmed } },
-        { fullName: { contains: trimmed } },
-        { candidateNo: { contains: trimmed } },
-        { phone: { contains: trimmed } },
-      ],
-    },
-    take: 12,
+    where: whereClause,
+    take: 15,
     select: {
       id: true,
       candidateNo: true,
@@ -87,7 +143,7 @@ export async function searchAvailablePassports(q: string) {
         take: 1,
         include: {
           handover: {
-            select: { handoverNo: true, takerName: true, takerPhone: true, takenAt: true },
+            select: { id: true, handoverNo: true, takerName: true, takerPhone: true, takenAt: true, takenReason: true },
           },
         },
       },
@@ -108,10 +164,13 @@ export async function searchAvailablePassports(q: string) {
       isHandedOut: Boolean(activeHandover),
       activeHandover: activeHandover
         ? {
+            handoverId: activeHandover.handoverId,
+            itemId: activeHandover.id,
             handoverNo: activeHandover.handover.handoverNo,
             takerName: activeHandover.handover.takerName,
             takerPhone: activeHandover.handover.takerPhone,
             takenAt: activeHandover.handover.takenAt,
+            takenReason: activeHandover.takenReason || activeHandover.handover.takenReason || "In Transit",
           }
         : null,
     };
@@ -121,41 +180,68 @@ export async function searchAvailablePassports(q: string) {
 /**
  * List all passport handovers with filters & pagination
  */
-export async function listPassportHandovers(params: ListHandoversParams = {}) {
+export async function listPassportHandovers(
+  params: ListHandoversParams = {},
+  officerId?: string
+) {
   const page = Math.max(1, Number(params.page) || 1);
   const pageSize = Math.max(1, Math.min(100, Number(params.pageSize) || 10));
   const skip = (page - 1) * pageSize;
 
-  const whereClause: any = {};
+  const andClauses: any[] = [];
+
+  const deskScope = handoverDeskWhere(officerId);
+  if (deskScope) {
+    andClauses.push(deskScope);
+  }
 
   // Status Filter
   if (params.status && params.status !== "ALL" && params.status !== "All Status") {
-    whereClause.status = params.status;
+    andClauses.push({ status: params.status });
   }
 
-  // Taker or Handover No Search
+  // Search by Handover No, Taker details, Candidate Name, Phone, or Passport No
   if (params.search && params.search.trim()) {
     const term = params.search.trim();
-    whereClause.OR = [
-      { handoverNo: { contains: term } },
-      { takerName: { contains: term } },
-      { takerPhone: { contains: term } },
-      { takerDesignation: { contains: term } },
-    ];
+    andClauses.push({
+      OR: [
+        { handoverNo: { contains: term } },
+        { takerName: { contains: term } },
+        { takerPhone: { contains: term } },
+        { takerDesignation: { contains: term } },
+        {
+          items: {
+            some: {
+              OR: [
+                { candidateName: { contains: term } },
+                { passportNumber: { contains: term } },
+                { candidate: { fullName: { contains: term } } },
+                { candidate: { phone: { contains: term } } },
+              ],
+            },
+          },
+        },
+      ],
+    });
   }
 
   // Passport Number Search
   if (params.passportNo && params.passportNo.trim()) {
     const pTerm = params.passportNo.trim();
-    whereClause.items = {
-      some: {
-        OR: [
-          { passportNumber: { contains: pTerm } },
-          { candidateName: { contains: pTerm } },
-        ],
+    andClauses.push({
+      items: {
+        some: {
+          OR: [
+            { passportNumber: { contains: pTerm } },
+            { candidateName: { contains: pTerm } },
+          ],
+        },
       },
-    };
+    });
   }
+
+  const whereClause: any = andClauses.length > 0 ? { AND: andClauses } : {};
+  const metricsWhereClause: any = deskScope || {};
 
   const [total, records, allCounts] = await Promise.all([
     prisma.passportHandover.count({ where: whereClause }),
@@ -177,6 +263,7 @@ export async function listPassportHandovers(params: ListHandoversParams = {}) {
     prisma.passportHandover.groupBy({
       by: ["status"],
       _count: { id: true },
+      where: metricsWhereClause,
     }),
   ]);
 
@@ -233,6 +320,7 @@ export async function listPassportHandovers(params: ListHandoversParams = {}) {
       takenReason: record.takenReason,
       returnDate: record.returnDate,
       status: record.status,
+      remarks: record.remarks,
       passportsSummary,
       counts: {
         total: record.items.length,
@@ -273,7 +361,11 @@ export async function listPassportHandovers(params: ListHandoversParams = {}) {
 /**
  * Create a new Passport Handover
  */
-export async function createPassportHandover(input: CreateHandoverInput, createdById?: string) {
+export async function createPassportHandover(
+  input: CreateHandoverInput,
+  createdById?: string,
+  officerId?: string
+) {
   if (!input.takerName || !input.takerPhone) {
     throw new Error("Taker Name and Taker Phone are required.");
   }
@@ -281,70 +373,163 @@ export async function createPassportHandover(input: CreateHandoverInput, created
     throw new Error("At least one candidate passport must be selected.");
   }
 
+  // Strict desk scope validation for processing officers
+  if (officerId) {
+    const candidateIds = Array.from(
+      new Set(input.items.map((i) => i.candidateId).filter(Boolean))
+    );
+
+    if (candidateIds.length !== input.items.length) {
+      throw new Error(
+        "Access Denied: Every passport must be linked to a candidate assigned to your desk."
+      );
+    }
+
+    if (candidateIds.length > 0) {
+      const allowedCount = await prisma.candidate.count({
+        where: {
+          id: { in: candidateIds },
+          OR: [
+            { assignedToId: officerId },
+            { files: { some: { assignedToId: officerId } } },
+          ],
+        },
+      });
+
+      if (allowedCount !== candidateIds.length) {
+        throw new Error(
+          "Access Denied: You can only create passport handover for candidates assigned to your desk."
+        );
+      }
+    }
+  }
+
   // Safety Check: Check for active PENDING handovers
   const passportNumbers = input.items.map((i) => i.passportNumber.trim()).filter(Boolean);
-  const alreadyOut = await prisma.passportHandoverItem.findFirst({
+  const activeItems = await prisma.passportHandoverItem.findMany({
     where: {
       passportNumber: { in: passportNumbers },
       status: "PENDING",
     },
     include: {
       handover: {
-        select: { handoverNo: true, takerName: true },
+        select: { id: true, handoverNo: true, takerName: true, status: true, handoverMode: true },
       },
     },
   });
 
-  if (alreadyOut) {
+  if (activeItems.length > 0 && !input.allowTransfer) {
+    const first = activeItems[0];
     throw new Error(
-      `Passport "${alreadyOut.passportNumber}" is already handed out under ${alreadyOut.handover.handoverNo} to "${alreadyOut.handover.takerName}". Please collect it before handing over again.`
+      `Passport "${first.passportNumber}" is already handed out under ${first.handover.handoverNo} to "${first.handover.takerName}". Please collect it or enable Chain Transfer to re-assign custody.`
     );
   }
 
-  const handoverNo = await generateHandoverNo();
+  // Execute in an atomic transaction to ensure safe concurrency and avoid double-dispatch
+  return await prisma.$transaction(async (tx) => {
+    const handoverNo = await generateHandoverNo(tx);
 
-  // Overall status
-  const initialStatus: HandoverStatus =
-    input.handoverMode === "PERMANENT" ? "PERMANENT" : "HANDED_OVER";
+    const transferNotes: string[] = [];
+    if (activeItems.length > 0 && input.allowTransfer) {
+      for (const oldItem of activeItems) {
+        // 1. Mark previous handover item as COLLECTED with transfer audit remark
+        await tx.passportHandoverItem.update({
+          where: { id: oldItem.id },
+          data: {
+            status: "COLLECTED",
+            returnedAt: new Date(),
+            returnedById: createdById || null,
+            returnRemarks: `Direct chain transfer to ${input.takerName.trim()} (${input.takerPhone.trim()}) under ${handoverNo} for ${input.takenReason || "next assignment"}.`,
+          },
+        });
 
-  const initialItemStatus: HandoverItemStatus =
-    input.handoverMode === "PERMANENT" ? "PERMANENT" : "PENDING";
+        transferNotes.push(
+          `Passport ${oldItem.passportNumber} transferred from ${oldItem.handover.handoverNo} (${oldItem.handover.takerName})`
+        );
 
-  const handover = await prisma.passportHandover.create({
-    data: {
-      handoverNo,
-      handoverType: input.handoverType,
-      handoverMode: input.handoverMode,
-      takerName: input.takerName.trim(),
-      takerPhone: input.takerPhone.trim(),
-      takerDesignation: input.takerDesignation?.trim() || null,
-      takerNid: input.takerNid?.trim() || null,
-      takenAt: input.takenAt ? new Date(input.takenAt) : new Date(),
-      expectedReturn: input.expectedReturn ? new Date(input.expectedReturn) : null,
-      takenReason: input.takenReason?.trim() || null,
-      returnDate: input.returnDate ? new Date(input.returnDate) : null,
-      status: initialStatus,
-      remarks: input.remarks?.trim() || null,
-      createdById: createdById || null,
-      items: {
-        create: input.items.map((item) => ({
-          candidateId: item.candidateId,
-          fileId: item.fileId || null,
-          passportNumber: item.passportNumber.trim(),
-          candidateName: item.candidateName?.trim() || null,
-          expectedReturn: item.expectedReturn ? new Date(item.expectedReturn) : null,
-          takenReason: item.takenReason?.trim() || null,
-          returnDate: item.returnDate ? new Date(item.returnDate) : null,
-          status: initialItemStatus,
-        })),
+        // 2. Re-evaluate and update old parent handover's overall status
+        const remainingPending = await tx.passportHandoverItem.count({
+          where: {
+            handoverId: oldItem.handoverId,
+            status: "PENDING",
+          },
+        });
+        const collectedItems = await tx.passportHandoverItem.count({
+          where: {
+            handoverId: oldItem.handoverId,
+            status: "COLLECTED",
+          },
+        });
+
+        let updatedOldStatus: HandoverStatus = oldItem.handover.status;
+        if (oldItem.handover.handoverMode === "PERMANENT") {
+          updatedOldStatus = "PERMANENT";
+        } else if (remainingPending === 0 && collectedItems > 0) {
+          updatedOldStatus = "COLLECTED";
+        } else if (collectedItems > 0 && remainingPending > 0) {
+          updatedOldStatus = "PARTIALLY_COLLECTED";
+        }
+
+        await tx.passportHandover.update({
+          where: { id: oldItem.handoverId },
+          data: {
+            status: updatedOldStatus,
+            returnDate: remainingPending === 0 ? new Date() : undefined,
+          },
+        });
+      }
+    }
+
+    // Overall status
+    const initialStatus: HandoverStatus =
+      input.handoverMode === "PERMANENT" ? "PERMANENT" : "HANDED_OVER";
+
+    const initialItemStatus: HandoverItemStatus =
+      input.handoverMode === "PERMANENT" ? "PERMANENT" : "PENDING";
+
+    const finalRemarks = [
+      input.remarks?.trim() || null,
+      transferNotes.length > 0 ? `[Chain Transfer: ${transferNotes.join("; ")}]` : null,
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    const handover = await tx.passportHandover.create({
+      data: {
+        handoverNo,
+        handoverType: input.handoverType,
+        handoverMode: input.handoverMode,
+        takerName: input.takerName.trim(),
+        takerPhone: input.takerPhone.trim(),
+        takerDesignation: input.takerDesignation?.trim() || null,
+        takerNid: input.takerNid?.trim() || null,
+        takenAt: input.takenAt ? new Date(input.takenAt) : new Date(),
+        expectedReturn: input.expectedReturn ? new Date(input.expectedReturn) : null,
+        takenReason: input.takenReason?.trim() || null,
+        returnDate: input.returnDate ? new Date(input.returnDate) : null,
+        status: initialStatus,
+        remarks: finalRemarks || null,
+        createdById: createdById || null,
+        items: {
+          create: input.items.map((item) => ({
+            candidateId: item.candidateId,
+            fileId: item.fileId || null,
+            passportNumber: item.passportNumber.trim(),
+            candidateName: item.candidateName?.trim() || null,
+            expectedReturn: item.expectedReturn ? new Date(item.expectedReturn) : null,
+            takenReason: item.takenReason?.trim() || null,
+            returnDate: item.returnDate ? new Date(item.returnDate) : null,
+            status: initialItemStatus,
+          })),
+        },
       },
-    },
-    include: {
-      items: true,
-    },
-  });
+      include: {
+        items: true,
+      },
+    });
 
-  return handover;
+    return handover;
+  });
 }
 
 /**
@@ -358,68 +543,140 @@ export async function collectPassportItems(
     returnRemarks?: string;
     returnedAt?: string | Date;
   }[],
-  returnedById?: string
+  returnedById?: string,
+  officerId?: string
 ) {
   const handover = await prisma.passportHandover.findUnique({
     where: { id: handoverId },
-    include: { items: true },
+    include: {
+      items: {
+        include: {
+          candidate: {
+            select: {
+              id: true,
+              assignedToId: true,
+              createdById: true,
+              files: { select: { assignedToId: true } },
+            },
+          },
+        },
+      },
+    },
   });
 
   if (!handover) {
     throw new Error("Handover record not found.");
   }
 
+  if (officerId) {
+    const isOwner = handover.items.every((it) => {
+      const c = it.candidate;
+      if (!c) return false;
+      return (
+        c.assignedToId === officerId ||
+        c.files.some((f) => f.assignedToId === officerId)
+      );
+    });
+
+    if (!isOwner) {
+      throw new Error(
+        "Access Denied: You cannot collect or update another officer's passport handover."
+      );
+    }
+  }
+
   const now = new Date();
 
-  // Update specified items
-  for (const c of collections) {
-    await prisma.passportHandoverItem.update({
-      where: { id: c.itemId },
-      data: {
-        status: c.status || "COLLECTED",
-        returnedAt: c.returnedAt ? new Date(c.returnedAt) : now,
-        returnRemarks: c.returnRemarks || null,
-        returnedById: returnedById || null,
-      },
+  return await prisma.$transaction(async (tx) => {
+    // Update specified items
+    for (const c of collections) {
+      await tx.passportHandoverItem.update({
+        where: { id: c.itemId },
+        data: {
+          status: c.status || "COLLECTED",
+          returnedAt: c.returnedAt ? new Date(c.returnedAt) : now,
+          returnRemarks: c.returnRemarks || null,
+          returnedById: returnedById || null,
+        },
+      });
+    }
+
+    // Refresh items to calculate new overall handover status
+    const updatedItems = await tx.passportHandoverItem.findMany({
+      where: { handoverId },
     });
-  }
 
-  // Refresh items to calculate new overall handover status
-  const updatedItems = await prisma.passportHandoverItem.findMany({
-    where: { handoverId },
+    const total = updatedItems.length;
+    const collected = updatedItems.filter((i) => i.status === "COLLECTED").length;
+    const pending = updatedItems.filter((i) => i.status === "PENDING").length;
+
+    let newOverallStatus: HandoverStatus = handover.status;
+    if (handover.handoverMode === "PERMANENT") {
+      newOverallStatus = "PERMANENT";
+    } else if (pending === 0 && collected > 0) {
+      newOverallStatus = "COLLECTED";
+    } else if (collected > 0 && pending > 0) {
+      newOverallStatus = "PARTIALLY_COLLECTED";
+    } else if (pending === total) {
+      newOverallStatus = "HANDED_OVER";
+    }
+
+    const updatedHandover = await tx.passportHandover.update({
+      where: { id: handoverId },
+      data: {
+        status: newOverallStatus,
+        returnDate: pending === 0 ? now : handover.returnDate,
+      },
+      include: { items: true },
+    });
+
+    return updatedHandover;
   });
-
-  const total = updatedItems.length;
-  const collected = updatedItems.filter((i) => i.status === "COLLECTED").length;
-  const pending = updatedItems.filter((i) => i.status === "PENDING").length;
-
-  let newOverallStatus: HandoverStatus = handover.status;
-  if (handover.handoverMode === "PERMANENT") {
-    newOverallStatus = "PERMANENT";
-  } else if (pending === 0 && collected > 0) {
-    newOverallStatus = "COLLECTED";
-  } else if (collected > 0 && pending > 0) {
-    newOverallStatus = "PARTIALLY_COLLECTED";
-  } else if (pending === total) {
-    newOverallStatus = "HANDED_OVER";
-  }
-
-  const updatedHandover = await prisma.passportHandover.update({
-    where: { id: handoverId },
-    data: {
-      status: newOverallStatus,
-      returnDate: pending === 0 ? now : handover.returnDate,
-    },
-    include: { items: true },
-  });
-
-  return updatedHandover;
 }
 
 /**
  * Delete a handover
  */
-export async function deletePassportHandover(handoverId: string) {
+export async function deletePassportHandover(handoverId: string, officerId?: string) {
+  const handover = await prisma.passportHandover.findUnique({
+    where: { id: handoverId },
+    include: {
+      items: {
+        include: {
+          candidate: {
+            select: {
+              assignedToId: true,
+              files: { select: { assignedToId: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!handover) {
+    throw new Error("Handover record not found.");
+  }
+
+  if (officerId) {
+    const isDeskOwner =
+      handover.items.length > 0 &&
+      handover.items.every((it) => {
+        const c = it.candidate;
+        if (!c) return false;
+        return (
+          c.assignedToId === officerId ||
+          c.files.some((f) => f.assignedToId === officerId)
+        );
+      });
+
+    if (!isDeskOwner) {
+      throw new Error(
+        "Access Denied: You can only delete passport handovers for candidates assigned to your desk."
+      );
+    }
+  }
+
   return await prisma.passportHandover.delete({
     where: { id: handoverId },
   });

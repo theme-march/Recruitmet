@@ -6,6 +6,7 @@ import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { z } from "zod";
 
 const categories = [
@@ -33,11 +34,19 @@ async function GETHandler(request: Request) {
     const agent = url.searchParams.get("agent") ?? "";
     const stage = url.searchParams.get("stage") ?? "";
     const selectedCategory = url.searchParams.get("category") ?? "";
+    const health = (url.searchParams.get("health") ?? "").toUpperCase();
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize")) || 20));
 
-    const isSuperAdmin = session.user.role?.name === "Super Administrator" || (session.user as any).roleKey === "SUPER_ADMIN";
-    const whereScope = isSuperAdmin ? {} : officeScope(session);
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+    const whereScope = isSuperAdmin
+      ? {}
+      : isProcessingOfficer
+        ? { ...officeScope(session), assignedToId: session.userId }
+        : officeScope(session);
 
     const [files, dbCountries] = await Promise.all([
       prisma.processingFile.findMany({
@@ -212,6 +221,117 @@ async function GETHandler(request: Request) {
         },
       };
 
+      const now = new Date();
+      let expiredDocsCount = 0;
+      let expiringSoonDocsCount = 0;
+      let missingDocsCount = 0;
+      let validDocsCount = 0;
+
+      const docValidity: Record<
+        (typeof categories)[number],
+        {
+          validity: "EXPIRED" | "EXPIRING_SOON" | "VALID" | "MISSING" | "NOT_REQUIRED";
+          urgency?: "EXPIRED" | "CRITICAL" | "WARNING" | "SAFE";
+          label: string;
+          subText: string;
+          daysRemaining?: number;
+          expiryDate?: string;
+        }
+      > = {} as any;
+
+      for (const cat of categories) {
+        const st = statuses[cat];
+        const meta = docMeta[cat];
+
+        if (st === "NO NEED") {
+          docValidity[cat] = {
+            validity: "NOT_REQUIRED",
+            label: "NO NEED",
+            subText: "Not required",
+          };
+          continue;
+        }
+
+        if (st === "PENDING") {
+          missingDocsCount++;
+          docValidity[cat] = {
+            validity: "MISSING",
+            label: "PENDING",
+            subText: "Not submitted",
+          };
+          continue;
+        }
+
+        // It is DONE - determine expiry
+        let expDate: Date | null = null;
+        if (meta?.expiry) {
+          const d = new Date(meta.expiry);
+          if (!isNaN(d.getTime())) expDate = d;
+        } else if (cat === "Police Clearance" && meta?.date) {
+          const d = new Date(meta.date);
+          if (!isNaN(d.getTime())) {
+            expDate = new Date(d.getTime() + 180 * 24 * 60 * 60 * 1000);
+          }
+        }
+
+        if (!expDate) {
+          validDocsCount++;
+          docValidity[cat] = {
+            validity: "VALID",
+            label: "DONE",
+            subText: meta?.number ? `#${meta.number}` : meta?.detail || "Valid",
+          };
+          continue;
+        }
+
+        const diffMs = expDate.getTime() - now.getTime();
+        const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+        const formattedDate = expDate.toISOString().split("T")[0];
+
+        const urgency =
+          diffDays < 0
+            ? "EXPIRED"
+            : diffDays <= 15
+            ? "CRITICAL"
+            : diffDays <= 60
+            ? "WARNING"
+            : "SAFE";
+
+        if (diffDays < 0) {
+          expiredDocsCount++;
+          docValidity[cat] = {
+            validity: "EXPIRED",
+            urgency,
+            label: "EXPIRED",
+            subText: `Expired (${formattedDate})`,
+            daysRemaining: diffDays,
+            expiryDate: formattedDate,
+          };
+        } else if (diffDays <= 30) {
+          expiringSoonDocsCount++;
+          docValidity[cat] = {
+            validity: "EXPIRING_SOON",
+            urgency,
+            label: "EXPIRING",
+            subText: `Exp in ${diffDays}d (${formattedDate})`,
+            daysRemaining: diffDays,
+            expiryDate: formattedDate,
+          };
+        } else {
+          validDocsCount++;
+          docValidity[cat] = {
+            validity: "VALID",
+            urgency,
+            label: "VALID",
+            subText: `Exp: ${formattedDate}`,
+            daysRemaining: diffDays,
+            expiryDate: formattedDate,
+          };
+        }
+      }
+
+      const isFullyReady = missingDocsCount === 0 && expiredDocsCount === 0;
+
       return {
         id: file.id,
         fileNo: file.fileNo,
@@ -237,6 +357,12 @@ async function GETHandler(request: Request) {
         statuses,
         docAttachments,
         docMeta,
+        docValidity,
+        expiredDocsCount,
+        expiringSoonDocsCount,
+        missingDocsCount,
+        validDocsCount,
+        isFullyReady,
       };
     });
 
@@ -276,8 +402,14 @@ async function GETHandler(request: Request) {
           ? /direct/i.test(row.agent)
           : row.agent.toLowerCase() === agent.toLowerCase());
       const matchesStage = !stage || row.currentStage.toLowerCase() === stage.toLowerCase();
+      const matchesHealth =
+        !health ||
+        (health === "EXPIRED" && row.expiredDocsCount > 0) ||
+        (health === "EXPIRING_SOON" && row.expiringSoonDocsCount > 0) ||
+        (health === "MISSING" && row.missingDocsCount > 0) ||
+        (health === "VALID" && row.isFullyReady);
 
-      return matchesQ && matchesStatus && matchesCategory && matchesCountry && matchesAgent && matchesStage;
+      return matchesQ && matchesStatus && matchesCategory && matchesCountry && matchesAgent && matchesStage && matchesHealth;
     });
 
     const summary = Object.fromEntries(
@@ -291,13 +423,52 @@ async function GETHandler(request: Request) {
       ])
     );
 
+    let totalCriticalDocs = 0;
+    let totalWarningDocs = 0;
+    let totalSafeDocs = 0;
+
+    for (const r of rows) {
+      for (const cat of categories) {
+        const val = r.docValidity?.[cat];
+        if (!val || val.validity === "NOT_REQUIRED" || val.validity === "MISSING") continue;
+        if (typeof val.daysRemaining === "number") {
+          if (val.daysRemaining < 0) {
+            // Already counted in expired
+          } else if (val.daysRemaining <= 15) {
+            totalCriticalDocs++;
+          } else if (val.daysRemaining <= 60) {
+            totalWarningDocs++;
+          } else {
+            totalSafeDocs++;
+          }
+        }
+      }
+    }
+
+    const healthSummary = {
+      totalExpiredDocs: rows.reduce((acc, r) => acc + r.expiredDocsCount, 0),
+      totalExpiringSoonDocs: rows.reduce((acc, r) => acc + r.expiringSoonDocsCount, 0),
+      totalCriticalDocs,
+      totalWarningDocs,
+      totalSafeDocs,
+      totalMissingDocs: rows.reduce((acc, r) => acc + r.missingDocsCount, 0),
+      totalValidDocs: rows.reduce((acc, r) => acc + r.validDocsCount, 0),
+      candidatesWithExpired: rows.filter((r) => r.expiredDocsCount > 0).length,
+      candidatesWithExpiringSoon: rows.filter((r) => r.expiringSoonDocsCount > 0).length,
+      candidatesWithMissing: rows.filter((r) => r.missingDocsCount > 0).length,
+      candidatesComplete: rows.filter((r) => r.isFullyReady).length,
+    };
+
     const offset = (page - 1) * pageSize;
     return Response.json({
       data: filtered.slice(offset, offset + pageSize),
       summary,
+      healthSummary,
       categories,
       filters: {
-        countries: activeCountryNames,
+        countries: isProcessingOfficer
+          ? [...new Set(rows.map((r) => r.country).filter(Boolean))].sort()
+          : activeCountryNames,
         agents: [...new Set(rows.map((r) => r.agent).filter(Boolean))].sort(),
         stages: [...new Set(rows.map((r) => r.currentStage).filter(Boolean))].sort(),
       },
@@ -346,11 +517,17 @@ async function POSTHandler(request: Request) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
     const input = uploadSchema.parse(await request.json());
     const processingFile = await prisma.processingFile.findFirst({
       where: {
         ...(input.fileId ? { id: input.fileId } : { candidateId: input.candidateId }),
         ...officeScope(session),
+        ...(isProcessingOfficer ? { assignedToId: session.userId } : {}),
       },
       orderBy: { createdAt: "desc" },
       select: { id: true },

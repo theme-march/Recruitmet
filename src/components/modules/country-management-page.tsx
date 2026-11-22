@@ -29,6 +29,7 @@ import {
   Sparkles,
   X,
   AlertCircle,
+  ChevronDown,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -65,6 +66,8 @@ export function CountryManagementPage() {
   const pendingClicks = useRef(new Set<string>());
   const [searchQuery, setSearchQuery] = useState("");
   const [filterTab, setFilterTab] = useState<"ALL" | "ACTIVE" | "INACTIVE">("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   // Modal States
   const [modalMode, setModalMode] = useState<"CREATE" | "EDIT" | null>(null);
@@ -490,6 +493,14 @@ export function CountryManagementPage() {
   const activeCount = countries.filter((c) => c.active).length;
   const totalCandidatesAcrossAll = countries.reduce((acc, c) => acc + (c.candidateCount || 0), 0);
 
+  // Pagination
+  const totalPages = Math.max(1, Math.ceil(filteredCountries.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedCountries = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredCountries.slice(start, start + pageSize);
+  }, [filteredCountries, currentPage, pageSize]);
+
   return (
     <div className="country-management-page country-design-page management-design-page country-setup-design-page">
       <div className="country-design-breadcrumb">Dashboard / Administration / Country Setup</div>
@@ -507,7 +518,7 @@ export function CountryManagementPage() {
           <div className="country-filter-tabs">
             <button  
               type="button"
-              onClick={() => setFilterTab("ALL")}
+              onClick={() => { setFilterTab("ALL"); setPage(1); }}
               className={`country-tab-btn ${filterTab === "ALL" ? "active all" : ""}`}
             >
               <span className="tab-label-full">All Countries</span>
@@ -516,7 +527,7 @@ export function CountryManagementPage() {
             </button>
             <button  
               type="button"
-              onClick={() => setFilterTab("ACTIVE")}
+              onClick={() => { setFilterTab("ACTIVE"); setPage(1); }}
               className={`country-tab-btn ${filterTab === "ACTIVE" ? "active active-corridors" : ""}`}
             >
               <span className="tab-label-full">Active</span>
@@ -525,7 +536,7 @@ export function CountryManagementPage() {
             </button>
             <button  
               type="button"
-              onClick={() => setFilterTab("INACTIVE")}
+              onClick={() => { setFilterTab("INACTIVE"); setPage(1); }}
               className={`country-tab-btn ${filterTab === "INACTIVE" ? "active inactive-corridors" : ""}`}
             >
               <span className="tab-label-full">Inactive</span>
@@ -534,31 +545,55 @@ export function CountryManagementPage() {
             </button>
           </div>
 
-          {/* Search bar */}
-          <div className="country-search-wrap">
-            <Search size={16} className="country-search-icon" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by country, code, currency..."
-              className="country-search-input"
-              style={{ paddingLeft: "38px", paddingRight: "34px" }}
-            />
-            {searchQuery && (
-              <button data-action-ui="ghost" data-action-size="icon"
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="country-search-clear"
-                aria-label="Clear search"
-              >
-                <X size={14} />
-              </button>
-            )}
+          {/* Right Controls: Search & Per Page */}
+          <div className="country-toolbar-right" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+            <div className="country-search-wrap">
+              <Search size={16} className="country-search-icon" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+                placeholder="Search by country, code, currency..."
+                className="country-search-input"
+                style={{ paddingLeft: "38px", paddingRight: "34px" }}
+              />
+              {searchQuery && (
+                <button data-action-ui="ghost" data-action-size="icon"
+                  type="button"
+                  onClick={() => { setSearchQuery(""); setPage(1); }}
+                  className="country-search-clear"
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <label className="country-design-page-size" style={{ display: "inline-flex", alignItems: "center", gap: "6px", margin: 0 }}>
+              <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Per Page:</span>
+              <span className="country-design-select">
+                <select
+                  aria-label="Destination countries per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                >
+                  <option value="5">5</option>
+                  <option value="10">10</option>
+                  <option value="20">20</option>
+                  <option value="50">50</option>
+                </select>
+                <ChevronDown size={10} />
+              </span>
+            </label>
           </div>
         </div>
 
-        <div className="country-design-count">Showing {filteredCountries.length} of {totalCountries} Total Destination Countries</div>
+        <div className="country-design-count">
+          Showing {filteredCountries.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, filteredCountries.length)} of {filteredCountries.length} Total Destination Countries
+        </div>
         {/* Countries Table / Cards */}
         {countryQuery.isError && !countryQuery.data ? (
           <div role="alert" className="country-error-alert">
@@ -604,7 +639,7 @@ export function CountryManagementPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredCountries.map((c) => {
+                  {paginatedCountries.map((c) => {
                     const flag = c.flag || getCountryFlagEmoji(c.code, c.name, c.flag);
                     return (
                       <tr
@@ -810,7 +845,7 @@ export function CountryManagementPage() {
 
             {/* Mobile Stream View (Stitch Spec: dd52cdcb5891488da2e76e3586cbdbf7) */}
             <div className="mobile-country-stream">
-              {filteredCountries.map((c) => {
+              {paginatedCountries.map((c) => {
                 const flag = c.flag || getCountryFlagEmoji(c.code, c.name, c.flag);
                 return (
                   <div key={c.id} className="country-mobile-card">
@@ -912,6 +947,36 @@ export function CountryManagementPage() {
                   </div>
                 );
               })}
+            </div>
+
+            {/* Pagination Footer */}
+            <div className="country-design-pagination">
+              <div style={{ color: "#6b6b73", fontSize: "12px" }}>
+                Showing {filteredCountries.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, filteredCountries.length)} of {filteredCountries.length} Total Destination Countries
+              </div>
+              <div>
+                <button
+                  data-action-ui="neutral"
+                  data-action-size="normal"
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  ← Previous
+                </button>
+                <span className="country-design-page-indicator">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <button
+                  data-action-ui="neutral"
+                  data-action-size="normal"
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next →
+                </button>
+              </div>
             </div>
           </>
         )}

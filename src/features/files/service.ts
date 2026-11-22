@@ -1,7 +1,8 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { can, officeScope, requireFilePermission } from "@/lib/authorization";
+import { can, officeScope, requireFilePermission, isSuperAdmin } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import { AppError } from "@/lib/errors";
 import type { AwaitedSession } from "@/lib/types";
 import { getWorkflow } from "@/features/workflow/service";
@@ -37,6 +38,32 @@ export async function createFile(
       `${candidate.candidateNo} already has an active ${input.country} file (${existing.fileNo}).`,
       409
     );
+  }
+
+  // Check if candidate already has an active running file under a different agent
+  const activeAgentFile = await prisma.processingFile.findFirst({
+    where: {
+      candidateId: candidate.id,
+      status: "ACTIVE",
+      agent: { not: null },
+      NOT: [
+        { agent: "Direct" },
+        { agent: "Direct Office" },
+        { agent: "Direct Walk-in" },
+        { agent: "" },
+      ],
+    },
+    select: { fileNo: true, country: true, agent: true },
+  });
+
+  if (activeAgentFile && input.agent && !/^(direct|direct office|direct walk-in)$/i.test(input.agent.trim())) {
+    if (activeAgentFile.agent?.trim().toLowerCase() !== input.agent.trim().toLowerCase()) {
+      throw new AppError(
+        "CONFLICT",
+        `Candidate ${candidate.candidateNo} already has an active file (${activeAgentFile.fileNo} - ${activeAgentFile.country}) in progress under Agent "${activeAgentFile.agent}". Multiple active agents for one candidate are not allowed!`,
+        409
+      );
+    }
   }
 
   if (input.assignedToId) {
@@ -164,4 +191,398 @@ export async function createFile(
 
     return file;
   });
+}
+
+/**
+ * Claim an unassigned file from the pool into the officer's own desk.
+ */
+export async function claimFile(fileId: string, session: Session) {
+  const scope = officeScope(session);
+  const file = await prisma.processingFile.findFirst({
+    where: { id: fileId, ...scope },
+    include: { candidate: true },
+  });
+
+  if (!file) {
+    throw new AppError("NOT_FOUND", "Candidate file not found in your office.", 404);
+  }
+
+  if (file.assignedToId && file.assignedToId !== session.userId && !isSuperAdmin(session)) {
+    throw new AppError(
+      "ALREADY_ASSIGNED",
+      "This candidate file is already claimed by another officer.",
+      409
+    );
+  }
+
+  // Quota check: max active files an officer can hold concurrently (e.g. 35)
+  if (!isSuperAdmin(session)) {
+    const activeCount = await prisma.processingFile.count({
+      where: {
+        assignedToId: session.userId,
+        status: "ACTIVE",
+      },
+    });
+    if (activeCount >= 35) {
+      throw new AppError(
+        "QUOTA_EXCEEDED",
+        "Workload limit reached: You currently have 35 active files. Please advance or complete existing files before claiming new ones.",
+        429
+      );
+    }
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // End any open assignment
+    await tx.fileAssignment.updateMany({
+      where: { fileId: file.id, endedAt: null },
+      data: { endedAt: new Date() },
+    });
+
+    const updated = await tx.processingFile.update({
+      where: { id: file.id },
+      data: {
+        assignedToId: session.userId,
+        claimedAt: new Date(),
+      },
+    });
+
+    // Also link candidate assignedToId
+    await tx.candidate.update({
+      where: { id: file.candidateId },
+      data: { assignedToId: session.userId },
+    });
+
+    // Create assignment history
+    await tx.fileAssignment.create({
+      data: {
+        fileId: file.id,
+        officerId: session.userId,
+        assignedBy: session.userId,
+        reason: "Self-claimed from unassigned pool",
+      },
+    });
+
+    await tx.activityLog.create({
+      data: {
+        userId: session.userId,
+        module: "Files",
+        recordId: file.id,
+        action: "FILE_CLAIMED",
+        summary: `Claimed file ${file.fileNo} (${file.candidate.fullName})`,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        userId: session.userId,
+        role: session.user.role.name,
+        module: "Files",
+        recordId: file.id,
+        action: "FILE_CLAIMED",
+        newValue: { fileNo: file.fileNo, assignedToId: session.userId },
+        correlationId: crypto.randomUUID(),
+      },
+    });
+
+    return updated;
+  });
+}
+
+/**
+ * Approve a pending candidate file submitted by an agent or partner.
+ * Accessible by: Super Administrator, Processing Manager, or Data Entry / Front Desk.
+ * Rule: If Processing Manager approves, the file is automatically assigned to their own profile/desk.
+ * If Super Admin or Front Desk approves, they can specify an assignee or leave in pool.
+ */
+export async function approveFile(
+  fileId: string,
+  session: NonNullable<AwaitedSession>,
+  targetAssignedToId?: string | null
+) {
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isSuper = appRole === "SUPER_ADMIN";
+  const isManager = appRole === "PROCESSING_OFFICER";
+  const isFrontDesk = appRole === "CALL_CENTER";
+
+  const canApprove =
+    isSuper ||
+    isManager ||
+    isFrontDesk ||
+    (await can(session, "files", "edit")) ||
+    (await can(session, "call-center", "verify"));
+
+  if (!canApprove) {
+    throw new AppError("FORBIDDEN", "You do not have permission to approve candidates.", 403);
+  }
+
+  const file = await prisma.processingFile.findUnique({
+    where: { id: fileId },
+    include: { candidate: true },
+  });
+  if (!file) throw new AppError("NOT_FOUND", "Candidate file not found.", 404);
+
+  // If Processing Manager approves, strictly assign to their own desk/profile
+  const assigneeId = isManager
+    ? session.userId
+    : targetAssignedToId !== undefined
+      ? targetAssignedToId
+      : (file.assignedToId || null);
+
+  return prisma.$transaction(async (tx) => {
+    // 1. Update ProcessingFile status to ACTIVE
+    const updated = await tx.processingFile.update({
+      where: { id: file.id },
+      data: {
+        status: "ACTIVE",
+        currentStage: file.currentStage === "Agent Submission" ? "Passport Entry" : file.currentStage,
+        assignedToId: assigneeId,
+        claimedAt: assigneeId ? new Date() : null,
+      },
+    });
+
+    // 2. Update Candidate status to ACTIVE
+    await tx.candidate.update({
+      where: { id: file.candidateId },
+      data: {
+        status: "ACTIVE",
+        assignedToId: assigneeId,
+      },
+    });
+
+    // 3. Record assignment history if assigned
+    if (assigneeId) {
+      await tx.fileAssignment.create({
+        data: {
+          fileId: file.id,
+          officerId: assigneeId,
+          assignedBy: session.userId,
+          reason: isManager ? "Self-approved & assigned to manager desk" : "Approved and assigned by staff",
+        },
+      });
+    }
+
+    // 4. Activity and audit
+    await tx.activityLog.create({
+      data: {
+        userId: session.userId,
+        module: "Files",
+        recordId: file.id,
+        action: "FILE_APPROVED",
+        summary: `Approved candidate ${file.candidate.fullName} (${file.fileNo}) from agent submission`,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        userId: session.userId,
+        role: session.user.role.name,
+        module: "Files",
+        recordId: file.id,
+        action: "APPROVE_FILE",
+        oldValue: { status: file.status, assignedToId: file.assignedToId },
+        newValue: { status: "ACTIVE", assignedToId: assigneeId },
+        correlationId: crypto.randomUUID(),
+      },
+    });
+
+    return updated;
+  });
+}
+
+/**
+ * Transfer / Handover a file to another active officer.
+ * Allowed for the current assigned officer OR Super Administrator.
+ */
+export async function transferFile(
+  fileId: string,
+  targetOfficerId: string,
+  reason: string,
+  session: Session
+) {
+  const scope = officeScope(session);
+  const file = await prisma.processingFile.findFirst({
+    where: { id: fileId, ...scope },
+    include: { candidate: true },
+  });
+
+  if (!file) {
+    throw new AppError("NOT_FOUND", "Candidate file not found in your office.", 404);
+  }
+
+  const superAdmin = isSuperAdmin(session);
+  if (!superAdmin && file.assignedToId !== session.userId) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Only the currently assigned officer or a Super Administrator can transfer this file.",
+      403
+    );
+  }
+
+  const isToPool = !targetOfficerId || targetOfficerId === "pool" || targetOfficerId === "unassigned";
+
+  if (!isToPool && file.assignedToId === targetOfficerId) {
+    throw new AppError("INVALID_TRANSFER", "The file is already assigned to this officer.", 400);
+  }
+
+  // Validate target officer exists, is active, and is in the office
+  let targetOfficer: { id: string; name: string } | null = null;
+  if (!isToPool) {
+    targetOfficer = await prisma.user.findFirst({
+      where: {
+        id: targetOfficerId,
+        status: "ACTIVE",
+        ...(session.user.officeId && !superAdmin ? { officeId: session.user.officeId } : {}),
+      },
+      include: { office: true },
+    });
+
+    if (!targetOfficer) {
+      throw new AppError("OFFICER_NOT_FOUND", "The target officer was not found or is inactive.", 404);
+    }
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // End previous assignment
+    await tx.fileAssignment.updateMany({
+      where: { fileId: file.id, endedAt: null },
+      data: { endedAt: new Date() },
+    });
+
+    const newAssigneeId = isToPool ? null : targetOfficer!.id;
+
+    // Update file
+    const updated = await tx.processingFile.update({
+      where: { id: file.id },
+      data: {
+        assignedToId: newAssigneeId,
+        claimedAt: isToPool ? null : new Date(),
+      },
+    });
+
+    // Update candidate
+    await tx.candidate.update({
+      where: { id: file.candidateId },
+      data: { assignedToId: newAssigneeId },
+    });
+
+    // Create new assignment log
+    await tx.fileAssignment.create({
+      data: {
+        fileId: file.id,
+        officerId: newAssigneeId || session.userId,
+        assignedBy: session.userId,
+        endedAt: isToPool ? new Date() : null,
+        reason: isToPool
+          ? (reason.trim() || `Transferred to Unassigned Pool by ${session.user.name}`)
+          : (reason.trim() || `Transferred to ${targetOfficer!.name} by ${session.user.name}`),
+      },
+    });
+
+    await tx.activityLog.create({
+      data: {
+        userId: session.userId,
+        module: "Files",
+        recordId: file.id,
+        action: isToPool ? "FILE_TRANSFERRED_TO_POOL" : "FILE_TRANSFERRED",
+        summary: isToPool
+          ? `Transferred ${file.fileNo} to unassigned pool (${reason || "Desk transfer"})`
+          : `Transferred ${file.fileNo} to ${targetOfficer!.name} (${reason || "Desk transfer"})`,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        userId: session.userId,
+        role: session.user.role.name,
+        module: "Files",
+        recordId: file.id,
+        action: isToPool ? "FILE_TRANSFERRED_TO_POOL" : "FILE_TRANSFERRED",
+        newValue: {
+          fileNo: file.fileNo,
+          previousOfficerId: file.assignedToId,
+          newOfficerId: newAssigneeId,
+          reason,
+        },
+        correlationId: crypto.randomUUID(),
+      },
+    });
+
+    return updated;
+  });
+}
+
+/**
+ * Super Admin & Manager Workload Telemetry:
+ * Returns live active file counts per officer and count of unassigned pool files.
+ */
+export async function getStaffWorkload(session: Session) {
+  const scope = officeScope(session);
+
+  const [officers, unassignedCount] = await Promise.all([
+    prisma.user.findMany({
+      where: {
+        status: "ACTIVE",
+        ...(session.user.officeId && !isSuperAdmin(session)
+          ? { officeId: session.user.officeId }
+          : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        username: true,
+        role: { select: { name: true } },
+        office: { select: { name: true } },
+        assignedFiles: {
+          where: { status: "ACTIVE" },
+          select: {
+            id: true,
+            currentStage: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { name: "asc" },
+    }),
+    prisma.processingFile.count({
+      where: {
+        assignedToId: null,
+        status: "ACTIVE",
+        ...scope,
+      },
+    }),
+  ]);
+
+  const officerWorkloads = officers.map((officer) => {
+    const totalActive = officer.assignedFiles.length;
+    const inMedical = officer.assignedFiles.filter((f) =>
+      f.currentStage.toLowerCase().includes("medical")
+    ).length;
+    const inVisa = officer.assignedFiles.filter((f) =>
+      f.currentStage.toLowerCase().includes("visa")
+    ).length;
+    const inFlight = officer.assignedFiles.filter((f) =>
+      f.currentStage.toLowerCase().includes("flight")
+    ).length;
+
+    return {
+      id: officer.id,
+      name: officer.name,
+      email: officer.email,
+      username: officer.username,
+      role: officer.role.name,
+      office: officer.office?.name ?? "General Office",
+      totalActive,
+      inMedical,
+      inVisa,
+      inFlight,
+    };
+  });
+
+  return {
+    officers: officerWorkloads,
+    unassignedCount,
+  };
 }

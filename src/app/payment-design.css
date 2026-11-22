@@ -4,11 +4,37 @@
 .payment-design-filter-fields { gap: 8px; flex-wrap: wrap; }
 .payment-design-search { width: 300px; }
 .payment-design-filter-action { height: 32px; padding: 0 14px; border: 0; border-radius: 10px; background: #ebebed; color: #1d1d1f; font-size: 12px; font-weight: 500; cursor: pointer; }
-.payment-design-table table { min-width: 1255px; }
+.desktop-payment-table,
+.payment-design-table {
+  width: 100% !important;
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch !important;
+}
+
+.desktop-payment-table::-webkit-scrollbar {
+  height: 6px;
+}
+.desktop-payment-table::-webkit-scrollbar-track {
+  background: #f1f1f4;
+  border-radius: 3px;
+}
+.desktop-payment-table::-webkit-scrollbar-thumb {
+  background: #c7c7cc;
+  border-radius: 3px;
+}
+.desktop-payment-table::-webkit-scrollbar-thumb:hover {
+  background: #8e8e93;
+}
+
+.payment-design-table table {
+  min-width: 1400px;
+  width: 100%;
+  table-layout: fixed;
+}
 .payment-design-table :is(th, td):last-child {
   padding-right: 16px;
-  width: 215px !important;
-  min-width: 215px !important;
+  width: 280px !important;
+  min-width: 280px !important;
 }
 .payment-design-table .country-design-cell { overflow-wrap: anywhere; }
 .payment-design-client > a.country-design-candidate-id { max-width: 100%; color: #007aff; font-size: 10px; line-height: 12px; font-weight: 600; text-decoration: none; }
@@ -26,7 +52,7 @@
 .payment-design-row-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   white-space: nowrap;
   flex-wrap: nowrap;
 }

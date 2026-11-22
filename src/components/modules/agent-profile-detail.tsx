@@ -48,9 +48,10 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState, useMemo } from "react";
 import { toast } from "sonner";
-import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
+import { MoneyReceiptModal, type ReceiptData, cleanPaymentType, type ReceiptItem } from "@/components/modals/money-receipt-modal";
 import { DocumentViewerModal, type DocumentViewerData } from "@/components/modals/document-viewer-modal";
 import { AgentProfileImageField } from "@/components/modules/agent-profile-image-field";
+import { getCollectorDetails } from "@/lib/collector-info";
 
 export type MissingDocItem = {
   id: string;
@@ -76,6 +77,8 @@ type PaymentItem = {
   type: string;
   method: string;
   reference: string;
+  collector?: string | null;
+  collectedAt?: string | null;
   createdAt: string;
 };
 
@@ -219,6 +222,8 @@ type AgentProfileData = {
     totalAdvance: number;
     inProcess: number;
     completed: number;
+    onHold?: number;
+    returned?: number;
   }>;
   candidates: CandidateItem[];
   availableCandidates: AvailableCandidate[];
@@ -233,6 +238,8 @@ type AgentProfileData = {
     totalCandidates: number;
     completedCount: number;
     incompleteCount: number;
+    onHoldCount?: number;
+    returnedCount?: number;
     completionPercentage: number;
     activeDossiers: number;
     completedFlights: number;
@@ -301,10 +308,11 @@ export function AgentProfileDetail({
   const queryClient = useQueryClient();
   const agentId = propId || (params?.id as string);
   const paymentFileInputRef = useRef<HTMLInputElement>(null);
+  const paymentRequest = usePaymentRequest();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [countryFilter, setCountryFilter] = useState("All");
-  const [completionTab, setCompletionTab] = useState<"All" | "Completed" | "Incomplete" | "Hold">("All");
+  const [completionTab, setCompletionTab] = useState<"All" | "Completed" | "Incomplete" | "Hold" | "Returned">("All");
   const [holdCandidate, setHoldCandidate] = useState<CandidateItem | null>(null);
   const [releaseCandidate, setReleaseCandidate] = useState<CandidateItem | null>(null);
   const [savingHold, setSavingHold] = useState(false);
@@ -349,6 +357,8 @@ export function AgentProfileDetail({
   const [paymentReceiptFile, setPaymentReceiptFile] = useState<{ name: string; size: string; dataUrl: string } | null>(null);
   const [selectedPaymentCandidateId, setSelectedPaymentCandidateId] = useState<string>("");
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+  const [activeReceipts, setActiveReceipts] = useState<ReceiptData[]>([]);
+  const [receiptInitialIndex, setReceiptInitialIndex] = useState<number>(0);
   const [viewingPaymentsCandidate, setViewingPaymentsCandidate] = useState<CandidateItem | null>(null);
 
   const { data: agentData, isLoading, refetch, isRefetching } = useQuery({
@@ -586,9 +596,134 @@ export function AgentProfileDetail({
   const formatTk = (amount: number) => `৳ ${(amount || 0).toLocaleString()}`;
   const phoneHref = (phone: string) => `tel:${phone.replace(/[^+\d]/g, "")}`;
 
+  const openMasterReceipt = (cand: CandidateItem) => {
+    const paymentsList = cand.payments || [];
+    const rawCollector = (paymentsList.length > 0 && paymentsList[paymentsList.length - 1].collector) || (cand as any).officer;
+    const defaultCollector = getCollectorDetails(rawCollector);
+    const branch = defaultCollector.office || "Dhaka Head Office";
+    const totalPkg = cand.packageCost || 350000;
+    const totalCollected = cand.totalPaid || paymentsList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+
+    const masterItems: ReceiptItem[] = paymentsList.map((p, idx) => {
+      const pCol = getCollectorDetails(p.collector || (cand as any).officer);
+      const pBranch = pCol.office || "Dhaka Head Office";
+      const recAcc = p.method === "Bank Transfer / Deposit"
+        ? "Orbit Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Orbit Merchant Wallet (bKash/Nagad)"
+        : p.method === "Bank Cheque"
+        ? "Company Clearing Account (Cheque)"
+        : `${pBranch} · Cash Drawer`;
+
+      return {
+        sl: idx + 1,
+        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
+        type: cleanPaymentType(p.type),
+        method: p.method || "Cash at Office",
+        reference: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        amount: Number(p.amount),
+        notes: `${pCol.name} (${pCol.role})`,
+        collector: `${pCol.name} (${pCol.role})`,
+        receivingAccount: recAcc,
+      };
+    });
+
+    const masterReceipt: ReceiptData = {
+      isMasterReceipt: true,
+      receiptNo: `MR-${cand.fileNo ? cand.fileNo.replace("FILE-", "") : cand.candidateNo ? cand.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
+      date: new Date().toLocaleDateString("en-GB"),
+      candidateName: cand.fullName,
+      candidateNo: cand.candidateNo,
+      fileNo: cand.fileNo,
+      passportNo: cand.passportNumber,
+      phone: cand.phone,
+      country: cand.country,
+      profession: cand.profession,
+      agent: agentData?.name,
+      paymentType: "Master Statement (All Payments)",
+      paymentMethod: "Office Central Accounts",
+      referenceNo: `STMT-${cand.fileNo || cand.candidateNo}`,
+      amount: totalCollected,
+      totalPaid: totalCollected,
+      totalPackage: totalPkg,
+      grossPackage: totalPkg,
+      discount: 0,
+      officerName: defaultCollector.name,
+      collectorName: defaultCollector.name,
+      collectorRole: defaultCollector.role,
+      collectorBranch: branch,
+      receivingAccount: "Orbit Financial Central Account",
+      items: masterItems.length > 0 ? masterItems : [
+        {
+          sl: 1,
+          date: new Date().toLocaleDateString("en-GB"),
+          type: "Consolidated Total Deposits",
+          method: "Office Accounts",
+          reference: `REC-${cand.fileNo}`,
+          amount: totalCollected,
+          collector: `${defaultCollector.name} (${defaultCollector.role})`,
+          receivingAccount: "Orbit Financial Central Account",
+        }
+      ],
+    };
+
+    const individualReceipts: ReceiptData[] = paymentsList.map((p, idx) => {
+      const pCol = getCollectorDetails(p.collector || (cand as any).officer);
+      const pBranch = pCol.office || "Dhaka Head Office";
+      const recAcc = p.method === "Bank Transfer / Deposit"
+        ? "Orbit Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Orbit Merchant Wallet (bKash/Nagad)"
+        : p.method === "Bank Cheque"
+        ? "Company Clearing Account (Cheque)"
+        : `${pBranch} · Cash Drawer`;
+
+      return {
+        receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
+        candidateName: cand.fullName,
+        candidateNo: cand.candidateNo,
+        fileNo: cand.fileNo,
+        passportNo: cand.passportNumber,
+        phone: cand.phone,
+        country: cand.country,
+        profession: cand.profession,
+        agent: agentData?.name,
+        paymentType: p.type || "Candidate Payment Deposit",
+        paymentMethod: p.method || "Cash at Office",
+        referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        amount: Number(p.amount),
+        totalPaid: cand.totalPaid,
+        totalPackage: totalPkg,
+        officerName: pCol.name,
+        collectorName: pCol.name,
+        collectorRole: pCol.role,
+        collectorBranch: pBranch,
+        receivingAccount: recAcc,
+      };
+    });
+
+    const fullList = individualReceipts.length > 0 ? [masterReceipt, ...individualReceipts] : [masterReceipt];
+    setActiveReceipt(masterReceipt);
+    setActiveReceipts(fullList);
+    setReceiptInitialIndex(0);
+  };
+
   // Print receipt for a specific payment
   const openPrintReceipt = (p: PaymentItem, cand: CandidateItem) => {
-    setActiveReceipt({
+    const rawCollector = p.collector || (cand as any).officer;
+    const collectorInfo = getCollectorDetails(rawCollector);
+    const branch = collectorInfo.office || "Dhaka Head Office";
+    const receivingAccount = p.method === "Bank Transfer / Deposit"
+      ? "Orbit Corporate Bank Account"
+      : p.method === "bKash / Nagad / MFS"
+      ? "Orbit Merchant Wallet (bKash/Nagad)"
+      : p.method === "Bank Cheque"
+      ? "Company Clearing Account (Cheque)"
+      : `${branch} · Cash Drawer`;
+
+    const totalPkg = cand.packageCost || 350000;
+    const singleReceipt: ReceiptData = {
       receiptNo: p.reference || `REC-${p.paymentNo ? p.paymentNo.slice(-6) : Date.now().toString().slice(-6)}`,
       date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
       candidateName: cand.fullName,
@@ -598,14 +733,120 @@ export function AgentProfileDetail({
       phone: cand.phone,
       country: cand.country,
       profession: cand.profession,
+      agent: agentData?.name,
       paymentType: p.type || "Candidate Payment Deposit",
       paymentMethod: p.method || "Cash at Office",
       referenceNo: p.reference || p.paymentNo,
       amount: Number(p.amount),
       totalPaid: cand.totalPaid,
-      totalPackage: cand.packageCost || 350000,
-      officerName: agentData?.contactPerson || agentData?.name || "Accounts Department",
-    });
+      totalPackage: totalPkg,
+      officerName: collectorInfo.name,
+      collectorName: collectorInfo.name,
+      collectorRole: collectorInfo.role,
+      collectorBranch: branch,
+      receivingAccount,
+    };
+
+    const paymentsList = cand.payments || [];
+    if (paymentsList.length > 0) {
+      const masterItems: ReceiptItem[] = paymentsList.map((item, idx) => {
+        const itemCol = getCollectorDetails(item.collector || (cand as any).officer);
+        const itemBranch = itemCol.office || "Dhaka Head Office";
+        const itemAcc = item.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : item.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          : item.method === "Bank Cheque"
+          ? "Company Clearing Account (Cheque)"
+          : `${itemBranch} · Cash Drawer`;
+
+        return {
+          sl: idx + 1,
+          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
+          type: cleanPaymentType(item.type),
+          method: item.method || "Cash at Office",
+          reference: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          amount: Number(item.amount),
+          notes: `${itemCol.name} (${itemCol.role})`,
+          collector: `${itemCol.name} (${itemCol.role})`,
+          receivingAccount: itemAcc,
+        };
+      });
+
+      const masterReceipt: ReceiptData = {
+        isMasterReceipt: true,
+        receiptNo: `MR-${cand.fileNo ? cand.fileNo.replace("FILE-", "") : cand.candidateNo ? cand.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
+        date: new Date().toLocaleDateString("en-GB"),
+        candidateName: cand.fullName,
+        candidateNo: cand.candidateNo,
+        fileNo: cand.fileNo,
+        passportNo: cand.passportNumber,
+        phone: cand.phone,
+        country: cand.country,
+        profession: cand.profession,
+        agent: agentData?.name,
+        paymentType: "Master Statement (All Payments)",
+        paymentMethod: "Office Central Accounts",
+        referenceNo: `STMT-${cand.fileNo || cand.candidateNo}`,
+        amount: cand.totalPaid,
+        totalPaid: cand.totalPaid,
+        totalPackage: totalPkg,
+        grossPackage: totalPkg,
+        discount: 0,
+        officerName: collectorInfo.name,
+        collectorName: collectorInfo.name,
+        collectorRole: collectorInfo.role,
+        collectorBranch: branch,
+        receivingAccount: "Orbit Financial Central Account",
+        items: masterItems,
+      };
+
+      const individualReceipts: ReceiptData[] = paymentsList.map((item, idx) => {
+        const itemCol = getCollectorDetails(item.collector || (cand as any).officer);
+        const itemBranch = itemCol.office || "Dhaka Head Office";
+        const itemAcc = item.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : item.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          : item.method === "Bank Cheque"
+          ? "Company Clearing Account (Cheque)"
+          : `${itemBranch} · Cash Drawer`;
+
+        return {
+          receiptNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
+          candidateName: cand.fullName,
+          candidateNo: cand.candidateNo,
+          fileNo: cand.fileNo,
+          passportNo: cand.passportNumber,
+          phone: cand.phone,
+          country: cand.country,
+          profession: cand.profession,
+          agent: agentData?.name,
+          paymentType: item.type || "Candidate Payment Deposit",
+          paymentMethod: item.method || "Cash at Office",
+          referenceNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          amount: Number(item.amount),
+          totalPaid: cand.totalPaid,
+          totalPackage: totalPkg,
+          officerName: itemCol.name,
+          collectorName: itemCol.name,
+          collectorRole: itemCol.role,
+          collectorBranch: itemBranch,
+          receivingAccount: itemAcc,
+        };
+      });
+
+      const targetIdx = paymentsList.findIndex(item => (item.id && item.id === p.id) || (item.reference && item.reference === p.reference));
+      const fullList = [masterReceipt, ...individualReceipts];
+      setActiveReceipt(singleReceipt);
+      setActiveReceipts(fullList);
+      setReceiptInitialIndex(targetIdx >= 0 ? targetIdx + 1 : 1);
+    } else {
+      setActiveReceipt(singleReceipt);
+      setActiveReceipts([singleReceipt]);
+      setReceiptInitialIndex(0);
+    }
   };
 
   // Open candidate payment deposits modal for a specific candidate
@@ -684,7 +925,7 @@ export function AgentProfileDetail({
         fileName: paymentReceiptFile?.name || undefined,
       };
 
-      const res = await fetch(`/api/agents/${agentId}`, {
+      const res = await paymentRequest(`/api/agents/${agentId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1084,9 +1325,11 @@ export function AgentProfileDetail({
   }
 
   const filteredCandidates = agentData.candidates.filter((cand) => {
-    if (completionTab === "Completed" && (!cand.isCompleted || cand.status === "HOLD")) return false;
-    if (completionTab === "Incomplete" && (cand.isCompleted || cand.status === "HOLD")) return false;
+    const isReturned = cand.status === "RETURNED" || cand.status === "CANCELLED" || cand.status === "REJECTED";
+    if (completionTab === "Completed" && (!cand.isCompleted || cand.status === "HOLD" || isReturned)) return false;
+    if (completionTab === "Incomplete" && (cand.isCompleted || cand.status === "HOLD" || isReturned)) return false;
     if (completionTab === "Hold" && cand.status !== "HOLD") return false;
+    if (completionTab === "Returned" && !isReturned) return false;
     if (docStatusFilter === "Missing" && !cand.hasMissingDocs && (!cand.missingDocs || cand.missingDocs.length === 0)) return false;
     if (docStatusFilter === "Complete" && (cand.hasMissingDocs || (cand.missingDocs && cand.missingDocs.length > 0))) return false;
     if (countryFilter !== "All") {
@@ -1146,12 +1389,12 @@ export function AgentProfileDetail({
     0;
 
   const completedCandidatesCount =
-    agentData.candidates?.filter((c) => c.isCompleted && c.status !== "HOLD").length ??
+    agentData.candidates?.filter((c) => c.isCompleted).length ??
     agentData.completedCandidateCount ??
     0;
 
   const incompleteCandidatesCount =
-    agentData.candidates?.filter((c) => !c.isCompleted && c.status !== "HOLD").length ??
+    agentData.candidates?.filter((c) => !c.isCompleted && c.status !== "HOLD" && c.status !== "RETURNED" && c.status !== "CANCELLED" && c.status !== "REJECTED").length ??
     agentData.incompleteCandidateCount ??
     0;
 
@@ -1217,6 +1460,8 @@ export function AgentProfileDetail({
         totalAdvance: number;
         inProcess: number;
         completed: number;
+        onHold: number;
+        returned: number;
       }
     > = {};
 
@@ -1233,16 +1478,22 @@ export function AgentProfileDetail({
           totalAdvance: 0,
           inProcess: 0,
           completed: 0,
+          onHold: 0,
+          returned: 0,
         };
       }
       map[cleanName].candidateCount += 1;
-      map[cleanName].totalPackage += cand.packageCost || 350000;
+      map[cleanName].totalPackage += cand.packageCost || 0;
       map[cleanName].totalCollected += cand.totalPaid || 0;
       map[cleanName].totalDue += cand.dueAmount || 0;
       map[cleanName].totalAdvance += cand.advanceAmount || 0;
 
       if (cand.isCompleted) {
         map[cleanName].completed += 1;
+      } else if (cand.status === "HOLD") {
+        map[cleanName].onHold += 1;
+      } else if (cand.status === "RETURNED" || cand.status === "CANCELLED" || cand.status === "REJECTED") {
+        map[cleanName].returned += 1;
       } else {
         map[cleanName].inProcess += 1;
       }
@@ -1395,11 +1646,15 @@ export function AgentProfileDetail({
                     <span className="agent-country-finance-label">Total collected for {countryName}:</span>
                     <div className="agent-country-total-row">
                       <b className="agent-country-total">{formatTk(cb.totalCollected)} <small>BDT</small></b>
-                      {cb.totalDue > 0 ? (
+                      {cb.totalDue > 0 && (
                         <span className="agent-country-balance due">Due: {formatTk(cb.totalDue)}</span>
-                      ) : cb.totalAdvance > 0 ? (
+                      )}
+                      {cb.totalAdvance > 0 && (
                         <span className="agent-country-balance advance">+ {formatTk(cb.totalAdvance)} Advance</span>
-                      ) : null}
+                      )}
+                      {cb.totalDue === 0 && cb.totalAdvance === 0 && (
+                        <span className="agent-country-balance advance" style={{ background: "#ecfdf5", color: "#059669" }}>✓ Fully Settled</span>
+                      )}
                     </div>
                     <div className="agent-country-package">Contract Package: <b>{formatTk(cb.totalPackage)} BDT</b></div>
                   </div>
@@ -1407,6 +1662,16 @@ export function AgentProfileDetail({
                   <div className="agent-country-statuses">
                     <span className="processing"><span aria-hidden="true">⚡</span> {cb.inProcess} in Processing</span>
                     <span className="completed"><span aria-hidden="true">✈️</span> {cb.completed} Completed Flights</span>
+                    {(cb.onHold ?? 0) > 0 && (
+                      <span className="processing" style={{ background: "#fff7ed", color: "#d97706" }}>
+                        <span aria-hidden="true">⏸️</span> {cb.onHold} on Hold
+                      </span>
+                    )}
+                    {(cb.returned ?? 0) > 0 && (
+                      <span className="processing" style={{ background: "#fef2f2", color: "#dc2626" }}>
+                        <span aria-hidden="true">↩️</span> {cb.returned} Returned
+                      </span>
+                    )}
                   </div>
                 </article>
               );
@@ -1841,6 +2106,24 @@ export function AgentProfileDetail({
                   <Pause size={14} /> On Hold ({candidatesOnHold.length})
                 </button>
 
+                <button aria-pressed={completionTab === "Returned"} className="agent-detail-control agent-detail-filter"
+                  type="button"
+                  onClick={() => setCompletionTab("Returned")}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid",
+                    borderColor: completionTab === "Returned" ? "#dc2626" : "#fecaca",
+                    background: completionTab === "Returned" ? "#dc2626" : "#fef2f2",
+                    color: completionTab === "Returned" ? "#ffffff" : "#dc2626",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  <RefreshCw size={14} /> Returned ({agentData.candidates.filter((c) => c.status === "RETURNED" || c.status === "CANCELLED" || c.status === "REJECTED").length})
+                </button>
+
                 <button aria-pressed={docStatusFilter === "Missing"} className="agent-detail-control agent-detail-filter"
                   type="button"
                   onClick={() => setDocStatusFilter(docStatusFilter === "Missing" ? "All" : "Missing")}
@@ -1999,43 +2282,60 @@ export function AgentProfileDetail({
 
                       <td data-label="Processing Status" style={{ padding: "12px 14px" }}>
                         <div>
-                          <span
-                            style={{
-                              fontSize: "11px",
-                              fontWeight: 800,
-                              padding: "3px 8px",
-                              borderRadius: "6px",
-                              background: cand.status === "HOLD"
-                                ? "#fffbeb"
-                                : cand.isCompleted
-                                ? "#ecfdf5"
-                                : "#eff6ff",
-                              color: cand.status === "HOLD"
-                                ? "#b45309"
-                                : cand.isCompleted
-                                ? "#059669"
-                                : "#2563eb",
-                              border: `1px solid ${
-                                cand.status === "HOLD"
-                                  ? "#fde68a"
+                          {(() => {
+                            const isCandReturned = cand.status === "RETURNED" || cand.status === "CANCELLED" || cand.status === "REJECTED";
+                            return (
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  fontWeight: 800,
+                                  padding: "3px 8px",
+                                  borderRadius: "6px",
+                                  background: cand.status === "HOLD"
+                                    ? "#fffbeb"
+                                    : isCandReturned
+                                    ? "#fef2f2"
+                                    : cand.isCompleted
+                                    ? "#ecfdf5"
+                                    : "#eff6ff",
+                                  color: cand.status === "HOLD"
+                                    ? "#b45309"
+                                    : isCandReturned
+                                    ? "#dc2626"
+                                    : cand.isCompleted
+                                    ? "#059669"
+                                    : "#2563eb",
+                                  border: `1px solid ${
+                                    cand.status === "HOLD"
+                                      ? "#fde68a"
+                                      : isCandReturned
+                                      ? "#fecaca"
+                                      : cand.isCompleted
+                                      ? "#a7f3d0"
+                                      : "#bfdbfe"
+                                  }`,
+                                  display: "inline-block",
+                                }}
+                              >
+                                {cand.status === "HOLD"
+                                  ? "⏸️ ON HOLD"
+                                  : isCandReturned
+                                  ? "↩️ RETURNED"
                                   : cand.isCompleted
-                                  ? "#a7f3d0"
-                                  : "#bfdbfe"
-                              }`,
-                              display: "inline-block",
-                            }}
-                          >
-                            {cand.status === "HOLD"
-                              ? "⏸️ ON HOLD"
-                              : cand.isCompleted
-                              ? "🟢 COMPLETED"
-                              : `⚡ ${cand.currentStage || "Passport Entry"}`}
-                          </span>
+                                  ? "🟢 COMPLETED"
+                                  : `⚡ ${cand.currentStage || "Passport Entry"}`}
+                              </span>
+                            );
+                          })()}
 
                           <div style={{ marginTop: "4px" }}>
                             {cand.status === "HOLD" ? (
                               <span style={{ fontSize: "11px", fontWeight: 700, color: "#d97706", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                                 ⏸️ {cand.holdReason ? `Hold: ${cand.holdReason}` : "Candidate on Hold"}
+                              </span>
+                            ) : cand.status === "RETURNED" || cand.status === "CANCELLED" || cand.status === "REJECTED" ? (
+                              <span style={{ fontSize: "11px", fontWeight: 700, color: "#dc2626", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                ↩️ {cand.holdReason ? `Returned: ${cand.holdReason}` : "File Returned / Cancelled"}
                               </span>
                             ) : cand.isCompleted ? (
                               <span style={{ fontSize: "11px", fontWeight: 700, color: "#0d9488", display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -2108,48 +2408,77 @@ export function AgentProfileDetail({
                       {/* Itemized Payments Column with inline receipts and direct modal trigger */}
                       <td data-label="Itemized Receipts" style={{ padding: "12px 14px" }}>
                         <div className="agent-ledger-receipts" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                          {cand.payments.slice(0, 2).map((p, pIdx) => (
-                            <div
-                              className="agent-ledger-receipt agent-detail-panel"
-                              key={p.id || pIdx}
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: "6px",
-                                background: "#f8fafc",
-                                border: "1px solid #e2e8f0",
-                                padding: "2px 6px",
-                                borderRadius: "6px",
-                                fontSize: "10.5px",
-                              }}
-                            >
-                              <span style={{ color: "#334155", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100px" }}>
-                                {p.type}
-                              </span>
-                              <div className="agent-ledger-receipt-meta" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                                <b style={{ color: "#059669" }}>{formatTk(p.amount)}</b>
-                                <button data-action-ui="secondary" data-action-size="icon"
-                                  className="agent-ledger-print agent-detail-control"
-                                  type="button"
-                                  onClick={() => openPrintReceipt(p, cand)}
-                                  style={{
-                                    border: "none",
-                                    background: "#eff6ff",
-                                    color: "#2563eb",
-                                    padding: "1px 4px",
-                                    borderRadius: "3px",
-                                    cursor: "pointer",
-                                    fontSize: "9px",
-                                    fontWeight: 700,
-                                  }}
-                                  title="Print receipt"
-                                >
-                                  <Printer size={16} strokeWidth={2.2} />
-                                </button>
+                          {cand.payments.slice(0, 2).map((p, pIdx) => {
+                            const collectorInfo = getCollectorDetails(p.collector || (cand as any).officer);
+                            const roleBadgeColor = collectorInfo.role === "Super Administrator"
+                              ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
+                              : collectorInfo.role === "Processing Officer"
+                              ? { bg: "#ede9fe", text: "#5b21b6", border: "#ddd6fe" }
+                              : { bg: "#ecfdf5", text: "#065f46", border: "#a7f3d0" };
+
+                            return (
+                              <div
+                                className="agent-ledger-receipt agent-detail-panel"
+                                key={p.id || pIdx}
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: "3px",
+                                  background: "#f8fafc",
+                                  border: "1px solid #e2e8f0",
+                                  padding: "4px 8px",
+                                  borderRadius: "6px",
+                                  fontSize: "11px",
+                                }}
+                              >
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                                  <span style={{ color: "#1e293b", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "120px" }}>
+                                    {p.type}
+                                  </span>
+                                  <div className="agent-ledger-receipt-meta" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                    <b style={{ color: "#059669" }}>{formatTk(p.amount)}</b>
+                                    <button data-action-ui="secondary" data-action-size="icon"
+                                      className="agent-ledger-print agent-detail-control"
+                                      type="button"
+                                      onClick={() => openPrintReceipt(p, cand)}
+                                      style={{
+                                        border: "none",
+                                        background: "#eff6ff",
+                                        color: "#2563eb",
+                                        padding: "1px 4px",
+                                        borderRadius: "3px",
+                                        cursor: "pointer",
+                                        fontSize: "9px",
+                                        fontWeight: 700,
+                                      }}
+                                      title="Print receipt"
+                                    >
+                                      <Printer size={13} strokeWidth={2.2} />
+                                    </button>
+                                  </div>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "9.5px", flexWrap: "wrap" }}>
+                                  <span style={{ color: "#64748b", display: "flex", alignItems: "center", gap: "2px" }}>
+                                    👤 {collectorInfo.name}
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: "9px",
+                                      fontWeight: 700,
+                                      padding: "0px 4px",
+                                      borderRadius: "3px",
+                                      background: roleBadgeColor.bg,
+                                      color: roleBadgeColor.text,
+                                      border: `1px solid ${roleBadgeColor.border}`,
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {collectorInfo.role}
+                                  </span>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
 
                           {cand.payments.length > 2 && (
                             <button data-action-ui="secondary" data-action-size="compact"
@@ -3294,8 +3623,8 @@ export function AgentProfileDetail({
                   <button data-action-ui="secondary" data-action-size="normal" className="master-modal-secondary"
                     type="button"
                     onClick={() => {
-                      if (activeModalCandidate.payments.length > 0) {
-                        openPrintReceipt(activeModalCandidate.payments[0], activeModalCandidate);
+                      if (activeModalCandidate.payments.length > 0 || activeModalCandidate.totalPaid > 0) {
+                        openMasterReceipt(activeModalCandidate);
                       } else {
                         setActiveReceipt({
                           receiptNo: `MR-${activeModalCandidate.fileNo ? activeModalCandidate.fileNo.replace("FILE-", "") : Date.now().toString().slice(-6)}`,
@@ -3696,53 +4025,73 @@ export function AgentProfileDetail({
                 {/* List of Previous Receipts */}
                 <div className="payment-receipt-list" style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "320px", overflowY: "auto" }}>
                   {activeModalCandidate && activeModalCandidate.payments.length > 0 ? (
-                    activeModalCandidate.payments.map((p, pIdx) => (
-                      <div
-                        className="payment-receipt-row master-modal-panel"
-                        key={p.id || pIdx}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          padding: "10px 12px",
-                          background: "#f8fafc",
-                          border: "1px solid #e2e8f0",
-                          borderRadius: "10px",
-                        }}
-                      >
-                        <div>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <b style={{ fontSize: "12.5px", color: "var(--ink)" }}>{p.type}</b>
-                            <button data-action-ui="neutral" data-action-size="compact" className="master-modal-secondary"
-                              type="button"
-                              onClick={() => openPrintReceipt(p, activeModalCandidate)}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "3px",
-                                padding: "2px 7px",
-                                borderRadius: "4px",
-                                background: "#eff6ff",
-                                color: "#2563eb",
-                                border: "1px solid #bfdbfe",
-                                fontSize: "10.5px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
-                            >
-                              <Printer size={10} /> Print Receipt
-                            </button>
-                          </div>
-                          <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "2px" }}>
-                            {new Date(p.createdAt).toLocaleDateString("en-GB")} · {p.method}
-                          </small>
-                        </div>
+                    activeModalCandidate.payments.map((p, pIdx) => {
+                      const collectorInfo = getCollectorDetails(p.collector || (activeModalCandidate as any).officer);
+                      const roleBadgeColor = collectorInfo.role === "Super Administrator"
+                        ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
+                        : collectorInfo.role === "Processing Officer"
+                        ? { bg: "#ede9fe", text: "#5b21b6", border: "#ddd6fe" }
+                        : { bg: "#ecfdf5", text: "#065f46", border: "#a7f3d0" };
 
-                        <b style={{ fontSize: "13.5px", color: "#059669", fontWeight: 800 }}>
-                          {formatTk(p.amount)}
-                        </b>
-                      </div>
-                    ))
+                      return (
+                        <div
+                          className="payment-receipt-row master-modal-panel"
+                          key={p.id || pIdx}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "10px 12px",
+                            background: "#f8fafc",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: "10px",
+                          }}
+                        >
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                              <b style={{ fontSize: "12.5px", color: "var(--ink)" }}>{p.type}</b>
+                              <button data-action-ui="neutral" data-action-size="compact" className="master-modal-secondary"
+                                type="button"
+                                onClick={() => openPrintReceipt(p, activeModalCandidate)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "3px",
+                                  padding: "2px 7px",
+                                  borderRadius: "4px",
+                                  background: "#eff6ff",
+                                  color: "#2563eb",
+                                  border: "1px solid #bfdbfe",
+                                  fontSize: "10.5px",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Printer size={10} /> Print Receipt
+                              </button>
+                            </div>
+                            <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "2px" }}>
+                              {new Date(p.createdAt).toLocaleDateString("en-GB")} · {p.method}
+                            </small>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", fontSize: "10.5px", flexWrap: "wrap" }}>
+                              <span style={{ color: "#334155", fontWeight: 600 }}>
+                                👤 Received By: <b style={{ color: "#0f172a" }}>{collectorInfo.name}</b>
+                              </span>
+                              <span style={{ fontSize: "9px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: roleBadgeColor.bg, color: roleBadgeColor.text, border: `1px solid ${roleBadgeColor.border}` }}>
+                                {collectorInfo.role}
+                              </span>
+                              <span style={{ fontSize: "10px", color: "#64748b" }}>
+                                ({collectorInfo.email})
+                              </span>
+                            </div>
+                          </div>
+
+                          <b style={{ fontSize: "13.5px", color: "#059669", fontWeight: 800 }}>
+                            {formatTk(p.amount)}
+                          </b>
+                        </div>
+                      );
+                    })
                   ) : (
                     <div style={{ textAlign: "center", padding: "30px 10px", color: "var(--muted)", fontSize: "12px" }}>
                       No payments deposited yet for this candidate.
@@ -4408,10 +4757,16 @@ export function AgentProfileDetail({
       )}
 
       {/* 10. MONEY RECEIPT PRINT MODAL */}
-      {activeReceipt && (
+      {(activeReceipt || activeReceipts.length > 0) && (
         <MoneyReceiptModal
-          receipt={activeReceipt}
-          onClose={() => setActiveReceipt(null)}
+          receipt={activeReceipt || activeReceipts[0]}
+          receipts={activeReceipts.length > 0 ? activeReceipts : undefined}
+          initialIndex={receiptInitialIndex}
+          onClose={() => {
+            setActiveReceipt(null);
+            setActiveReceipts([]);
+            setReceiptInitialIndex(0);
+          }}
         />
       )}
 

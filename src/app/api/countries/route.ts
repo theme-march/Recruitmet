@@ -5,11 +5,20 @@ export const PATCH = withApiAccess("countries", PATCHHandler);
 export const DELETE = withApiAccess("countries", DELETEHandler);
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { getDefaultStagesForCountry, getCountryFlagEmoji } from "@/lib/country-pipeline";
+import { countryModule } from "@/lib/permission-policy";
 
 
 async function GETHandler() {
   try {
+    const session = await getSession();
+    const roleName = session?.user?.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
     // 1. Fetch all countries with their workflow stages and custom packages
     const countries = await prisma.country.findMany({
       include: {
@@ -28,6 +37,7 @@ async function GETHandler() {
     // 3. Aggregate candidate and file counts for each country
     const fileGroups = await prisma.processingFile.groupBy({
       by: ["country"],
+      where: isProcessingOfficer ? { assignedToId: session?.userId } : undefined,
       _count: { _all: true },
     });
 
@@ -79,7 +89,7 @@ function matchesCountryName(countryName: string, countryCode: string, targetName
         }
       });
 
-      if (matchedCount === 0) {
+      if (!isProcessingOfficer && matchedCount === 0) {
         Object.entries(candidateCounts).forEach(([cName, cnt]) => {
           if (matchesCountryName(country.name, country.code, cName)) {
             matchedCount += cnt;
@@ -230,6 +240,29 @@ async function POSTHandler(req: Request) {
         },
       }).catch(() => {});
     }
+
+    // Auto-grant processing permissions for the new destination to Processing Officer role
+    try {
+      const processingRole = await prisma.role.findFirst({
+        where: { name: "Processing Officer" },
+      });
+      if (processingRole) {
+        const mod = countryModule(newCountry.name);
+        const actions = ["read", "create", "edit", "verify"];
+        for (const act of actions) {
+          const perm = await prisma.permission.upsert({
+            where: { module_page_action: { module: mod, action: act, page: "*" } },
+            update: {},
+            create: { module: mod, action: act, page: "*" },
+          });
+          await prisma.rolePermission.upsert({
+            where: { roleId_permissionId: { roleId: processingRole.id, permissionId: perm.id } },
+            update: {},
+            create: { roleId: processingRole.id, permissionId: perm.id },
+          }).catch(() => {});
+        }
+      }
+    } catch {}
 
     return NextResponse.json({ success: true, data: newCountry, message: `Country "${newCountry.name}" created successfully` }, { status: 201 });
   } catch (error: any) {

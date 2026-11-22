@@ -1,4 +1,5 @@
 import { can } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
@@ -16,9 +17,17 @@ export const metadata: Metadata = {
 async function AgentsDataLoader({ sessionPromise }: { sessionPromise: ReturnType<typeof getSession> }) {
   const session = await sessionPromise;
   if (!session) redirect("/login");
-  if (!await can(session, "agents", "read")) redirect("/dashboard");
 
-  const initialData = await getAgentsData({ page: 1, pageSize: 50 });
+  const roleName = session.user.role?.name || "";
+  const appRole = toAppRole(roleName);
+  const isSuperAdmin = appRole === "SUPER_ADMIN";
+  const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
+
+  const hasAccess = isSuperAdmin || isProcessingOfficer || (await can(session, "agents", "read"));
+  if (!hasAccess) redirect("/dashboard");
+
+  const officerId = isSuperAdmin ? undefined : session.userId;
+  const initialData = await getAgentsData({ page: 1, pageSize: 50, officerId });
   return <AgentsPage initialData={initialData} />;
 }
 

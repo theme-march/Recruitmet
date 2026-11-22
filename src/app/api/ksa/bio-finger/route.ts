@@ -1,7 +1,7 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/bio-finger", GETHandler);
 export const POST = withApiAccess("ksa/bio-finger", POSTHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -16,7 +16,7 @@ async function GETHandler(request: Request) {
     const url = new URL(request.url); const p = (key: string) => (url.searchParams.get(key) ?? "").trim(); const page = Math.max(1, Number(p("page")) || 1); const pageSize = Math.min(100, Math.max(10, Number(p("pageSize")) || 10));
 
     const files = await prisma.processingFile.findMany({
-      where: { ...officeScope(session), country: { contains: "Saudi" } },
+      where: { ...processingFileDeskScope(session), country: { contains: "Saudi" } },
       orderBy: { updatedAt: "desc" },
       take: 5000,
       include: {

@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/events-report", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -24,7 +24,7 @@ async function GETHandler(request: Request) {
     const to = url.searchParams.get("to") ? new Date(`${url.searchParams.get("to")}T23:59:59.999`) : new Date(defaultStart.getTime() + DAY - 1);
     const inRange = (value?: Date | null) => Boolean(value && value >= from && value <= to);
     const files = await prisma.processingFile.findMany({
-      where: { ...officeScope(session), country: workflowCountryWhere(request) },
+      where: { ...processingFileDeskScope(session), country: workflowCountryWhere(request) },
       take: 10000,
       include: {
         passport: true,

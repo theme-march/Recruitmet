@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
+import { isSuperAdmin } from "@/lib/authorization";
 import { collectPassportItems } from "@/features/passport-handover/service";
 
 async function POSTHandler(
@@ -24,7 +25,13 @@ async function POSTHandler(
       );
     }
 
-    const updated = await collectPassportItems(id, body.collections, session.user.id);
+    const officerId = isSuperAdmin(session) ? undefined : session.userId;
+    const updated = await collectPassportItems(
+      id,
+      body.collections,
+      session.user.id,
+      officerId
+    );
 
     return NextResponse.json({ success: true, data: updated });
   } catch (error: any) {

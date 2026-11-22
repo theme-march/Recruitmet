@@ -1,13 +1,15 @@
 "use client";
 import { CountryDesignIcon } from "@/components/layout/country-design-icon";
 import { usePaymentRequest } from "@/hooks/use-payment-request";
+import { useAccess } from "@/hooks/use-access";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   CreditCard,
   DollarSign,
   Download,
@@ -25,9 +27,11 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { Fragment, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
+import { MoneyReceiptModal, type ReceiptData, cleanPaymentType, type ReceiptItem } from "@/components/modals/money-receipt-modal";
+import { getCollectorDetails } from "@/lib/collector-info";
 
 type PaymentEntry = {
   id: string;
@@ -36,6 +40,7 @@ type PaymentEntry = {
   type: string;
   method: string;
   reference: string;
+  collector?: string | null;
   status?: string;
   dueDate?: string | null;
   collectedAt?: string | null;
@@ -70,10 +75,21 @@ type Row = {
   packageTitle?: string | null;
   dueAmount?: number;
   advanceAmount?: number;
+  pendingDiscountRequest?: {
+    id: string;
+    requestedDiscount: number;
+    reason: string;
+    requestedByName: string;
+    createdAt: string;
+  } | null;
   dueDate: string | null;
   lastPaymentAt: string | null;
   paymentCount: number;
   payments?: PaymentEntry[];
+  assignedAccountantId?: string | null;
+  assignedAccountantName?: string | null;
+  isAssignedToMe?: boolean;
+  canCollect?: boolean;
 };
 
 type Data = {
@@ -93,6 +109,7 @@ type Data = {
   filters: {
     statuses: string[];
     countries: string[];
+    accountants?: Array<{ id: string; name: string }>;
     agents?: string[];
     stages?: string[];
   };
@@ -101,15 +118,25 @@ type Data = {
 
 export function PaymentCollectionPage() {
   const paymentRequest = usePaymentRequest();
-  const [query, setQuery] = useState("");
-  const [appliedQuery, setAppliedQuery] = useState("");
+  const searchParams = useSearchParams();
+  const urlQ = searchParams?.get("q") ?? "";
+  const { isSuperAdmin, isAccountant, userId } = useAccess();
+  const [query, setQuery] = useState(urlQ);
+  const [appliedQuery, setAppliedQuery] = useState(urlQ);
   const [status, setStatus] = useState("");
   const [country, setCountry] = useState("");
   const [agent, setAgent] = useState("");
   const [stage, setStage] = useState("");
+  const [deskFilter, setDeskFilter] = useState<string>("all");
+  const [accountantFilter, setAccountantFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [expanded, setExpanded] = useState<string | null>(null);
+
+  // Assign Accountant Modal State (Super Admin)
+  const [assigningRow, setAssigningRow] = useState<Row | null>(null);
+  const [selectedAccountantId, setSelectedAccountantId] = useState("");
+  const [savingAssignment, setSavingAssignment] = useState(false);
 
   // Unified Collect Payment Modal State
   const [selectedFile, setSelectedFile] = useState<Row | null>(null);
@@ -121,7 +148,44 @@ export function PaymentCollectionPage() {
   const [paymentReceiptFile, setPaymentReceiptFile] = useState<{ name: string; size: string; dataUrl: string } | null>(null);
   const [savingPayment, setSavingPayment] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+  const [activeReceipts, setActiveReceipts] = useState<ReceiptData[]>([]);
+  const [receiptInitialIndex, setReceiptInitialIndex] = useState<number>(0);
   const paymentFileInputRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const [reviewingDiscountId, setReviewingDiscountId] = useState<string | null>(null);
+
+  const handleReviewDiscountFromPayment = async (fileId: string, requestId: string, decision: "APPROVE" | "REJECT", amount?: number) => {
+    if (decision === "APPROVE" && !window.confirm(`Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`)) {
+      return;
+    }
+    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
+      return;
+    }
+
+    setReviewingDiscountId(requestId);
+    try {
+      const res = await fetch(`/api/files/${fileId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review-discount-request",
+          requestId,
+          decision,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.message || "Failed to process discount request");
+      toast.success(decision === "APPROVE" ? "Discount approved and applied successfully!" : "Discount request declined.");
+      void queryClient.invalidateQueries({ queryKey: ["payment-collection"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-data"] });
+      await result.refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to review discount");
+    } finally {
+      setReviewingDiscountId(null);
+    }
+  };
 
   const handleVoucherFileSelect = (file: File) => {
     if (file.size > 10 * 1024 * 1024) {
@@ -141,7 +205,7 @@ export function PaymentCollectionPage() {
   };
 
   const result = useQuery({
-    queryKey: ["payment-collection", appliedQuery, status, country, agent, stage, page, pageSize],
+    queryKey: ["payment-collection", appliedQuery, status, country, agent, stage, deskFilter, accountantFilter, page, pageSize],
     queryFn: async () => {
       const params = new URLSearchParams({
         q: appliedQuery,
@@ -149,6 +213,8 @@ export function PaymentCollectionPage() {
         country,
         agent,
         stage,
+        desk: deskFilter,
+        ...(accountantFilter ? { accountant: accountantFilter } : {}),
         page: String(page),
         pageSize: String(pageSize),
       });
@@ -158,6 +224,57 @@ export function PaymentCollectionPage() {
     },
     placeholderData: (previousData) => previousData,
   });
+
+  useEffect(() => {
+    if (urlQ) {
+      setQuery(urlQ);
+      setAppliedQuery(urlQ);
+    }
+  }, [urlQ]);
+
+  useEffect(() => {
+    if (urlQ && result.data?.data && !selectedFile) {
+      const qLower = urlQ.toLowerCase();
+      const match = result.data.data.find(
+        (r) =>
+          r.candidateNo.toLowerCase() === qLower ||
+          r.fileNo.toLowerCase() === qLower ||
+          r.name.toLowerCase().includes(qLower) ||
+          r.passport.toLowerCase().includes(qLower)
+      );
+      if (match) {
+        setSelectedFile(match);
+        setPaymentType(match.paid > 0 ? "Second Payment (Visa Fee)" : "First Payment Deposit");
+        setCollectAmount(match.dueAmount && match.dueAmount > 0 ? Math.min(match.dueAmount, 100000) : 50000);
+        setPaymentMethod("Cash at Office");
+        setReferenceNo(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+        setNotes("");
+      }
+    }
+  }, [urlQ, result.data?.data]);
+
+  const handleSaveAccountantAssignment = async () => {
+    if (!assigningRow?.candidateId) return;
+    setSavingAssignment(true);
+    try {
+      const res = await fetch(`/api/candidates/${assigningRow.candidateId}/assign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assignedAccountantId: selectedAccountantId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to assign accountant");
+      toast.success("Accountant assigned successfully!");
+      setAssigningRow(null);
+      result.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Assignment failed");
+    } finally {
+      setSavingAssignment(false);
+    }
+  };
 
   const rows = result.data?.data ?? [];
   const meta = result.data?.meta ?? { page, pageSize, total: 0, totalPages: 1 };
@@ -262,9 +379,142 @@ export function PaymentCollectionPage() {
     URL.revokeObjectURL(url);
   };
 
+  const openMasterReceipt = (row: Row) => {
+    const paymentsList = row.payments || [];
+    const rawCollector = (paymentsList.length > 0 && paymentsList[paymentsList.length - 1].collector) || row.assignedAccountantName || row.officer;
+    const defaultCollector = getCollectorDetails(rawCollector);
+    const branch = defaultCollector.office || row.office || "Dhaka Head Office";
+    const totalPkg = row.totalPackage || (/dubai/i.test(row.country) ? 300000 : 350000);
+    const totalCollected = row.paid || paymentsList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+
+    const masterItems: ReceiptItem[] = paymentsList.map((p, idx) => {
+      const pCol = getCollectorDetails(p.collector || row.officer);
+      const pBranch = pCol.office || row.office || "Dhaka Head Office";
+      const recAcc = p.method === "Bank Transfer / Deposit"
+        ? "Orbit Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Orbit Merchant Wallet (bKash/Nagad)"
+        : p.method === "Bank Cheque"
+        ? "Company Clearing Account (Cheque)"
+        : `${pBranch} · Cash Drawer`;
+
+      return {
+        sl: idx + 1,
+        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
+        type: cleanPaymentType(p.type),
+        method: p.method || "Cash at Office",
+        reference: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        amount: Number(p.amount),
+        notes: `${pCol.name} (${pCol.role})`,
+        collector: `${pCol.name} (${pCol.role})`,
+        receivingAccount: recAcc,
+      };
+    });
+
+    const masterReceipt: ReceiptData = {
+      isMasterReceipt: true,
+      receiptNo: `MR-${row.fileNo ? row.fileNo.replace("FILE-", "") : row.candidateNo ? row.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
+      date: new Date().toLocaleDateString("en-GB"),
+      candidateName: row.name,
+      candidateNo: row.candidateNo,
+      fileNo: row.fileNo,
+      passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
+      phone: row.phone,
+      country: row.country,
+      profession: row.profession,
+      agent: row.agent || "Direct Office Walk-in",
+      company: row.company || "Awaiting Sponsor",
+      currentStage: row.currentStage || "Active",
+      paymentType: "Master Statement (All Payments)",
+      paymentMethod: "Office Central Accounts",
+      referenceNo: `STMT-${row.fileNo || row.candidateNo}`,
+      amount: totalCollected,
+      totalPaid: totalCollected,
+      totalPackage: totalPkg,
+      grossPackage: row.grossPackage || totalPkg,
+      discount: row.discount || 0,
+      officerName: defaultCollector.name,
+      collectorName: defaultCollector.name,
+      collectorRole: defaultCollector.role,
+      collectorBranch: branch,
+      receivingAccount: "Orbit Financial Central Account",
+      items: masterItems.length > 0 ? masterItems : [
+        {
+          sl: 1,
+          date: new Date().toLocaleDateString("en-GB"),
+          type: "Consolidated Total Deposits",
+          method: "Office Accounts",
+          reference: `REC-${row.fileNo}`,
+          amount: totalCollected,
+          collector: `${defaultCollector.name} (${defaultCollector.role})`,
+          receivingAccount: "Orbit Financial Central Account",
+        }
+      ],
+    };
+
+    const individualReceipts: ReceiptData[] = paymentsList.map((p, idx) => {
+      const pCol = getCollectorDetails(p.collector || row.officer);
+      const pBranch = pCol.office || row.office || "Dhaka Head Office";
+      const recAcc = p.method === "Bank Transfer / Deposit"
+        ? "Orbit Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Orbit Merchant Wallet (bKash/Nagad)"
+        : p.method === "Bank Cheque"
+        ? "Company Clearing Account (Cheque)"
+        : `${pBranch} · Cash Drawer`;
+
+      return {
+        receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
+        candidateName: row.name,
+        candidateNo: row.candidateNo,
+        fileNo: row.fileNo,
+        passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
+        phone: row.phone,
+        country: row.country,
+        profession: row.profession,
+        agent: row.agent || "Direct Office Walk-in",
+        company: row.company || "Awaiting Sponsor",
+        currentStage: row.currentStage || "Active",
+        grossPackage: row.grossPackage || totalPkg,
+        discount: row.discount || 0,
+        paymentType: p.type || "Candidate Payment Deposit",
+        paymentMethod: p.method || "Cash at Office",
+        referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+        amount: Number(p.amount),
+        totalPaid: row.paid,
+        totalPackage: totalPkg,
+        officerName: pCol.name,
+        collectorName: pCol.name,
+        collectorRole: pCol.role,
+        collectorBranch: pBranch,
+        receivingAccount: recAcc,
+      };
+    });
+
+    const fullList = individualReceipts.length > 0 ? [masterReceipt, ...individualReceipts] : [masterReceipt];
+    setActiveReceipt(masterReceipt);
+    setActiveReceipts(fullList);
+    setReceiptInitialIndex(0);
+  };
+
   const openPrintReceipt = (p: PaymentEntry, row: Row) => {
-    setActiveReceipt({
-      receiptNo: p.reference || `REC-${Date.now().toString().slice(-6)}`,
+    const rawCollector = p.collector || row.officer;
+    const collectorInfo = getCollectorDetails(rawCollector);
+    const branch = collectorInfo.office || row.office || "Dhaka Head Office";
+    const receivingAccount = p.method === "Bank Transfer / Deposit"
+      ? "Orbit Corporate Bank Account"
+      : p.method === "bKash / Nagad / MFS"
+      ? "Orbit Merchant Wallet (bKash/Nagad)"
+      : p.method === "Bank Cheque"
+      ? "Company Clearing Account (Cheque)"
+      : `${branch} · Cash Drawer`;
+
+    const totalPkg = row.totalPackage || (/dubai/i.test(row.country) ? 300000 : 350000);
+    const totalCollected = row.paid + (p.id ? 0 : Number(p.amount));
+
+    const singleReceipt: ReceiptData = {
+      receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${Date.now().toString().slice(-6)}`),
       date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
       candidateName: row.name,
       candidateNo: row.candidateNo,
@@ -276,16 +526,127 @@ export function PaymentCollectionPage() {
       agent: row.agent || "Direct Office Walk-in",
       company: row.company || "Awaiting Sponsor",
       currentStage: row.currentStage || "Active",
-      grossPackage: row.grossPackage || row.totalPackage,
+      grossPackage: row.grossPackage || totalPkg,
       discount: row.discount || 0,
       paymentType: p.type || "Registration & Medical Processing Fee",
       paymentMethod: p.method || "Cash at Office",
-      referenceNo: p.reference || `REC-${Date.now().toString().slice(-6)}`,
+      referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${Date.now().toString().slice(-6)}`),
       amount: Number(p.amount),
-      totalPaid: row.paid + (p.id ? 0 : Number(p.amount)),
-      totalPackage: row.totalPackage || (/dubai/i.test(row.country) ? 300000 : 350000),
-      officerName: row.officer || "Accounts Department",
-    });
+      totalPaid: totalCollected,
+      totalPackage: totalPkg,
+      officerName: collectorInfo.name,
+      collectorName: collectorInfo.name,
+      collectorRole: collectorInfo.role,
+      collectorBranch: branch,
+      receivingAccount,
+    };
+
+    const paymentsList = row.payments || [];
+    if (paymentsList.length > 0) {
+      const masterItems: ReceiptItem[] = paymentsList.map((item, idx) => {
+        const itemCol = getCollectorDetails(item.collector || row.officer);
+        const itemBranch = itemCol.office || row.office || "Dhaka Head Office";
+        const itemAcc = item.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : item.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          : item.method === "Bank Cheque"
+          ? "Company Clearing Account (Cheque)"
+          : `${itemBranch} · Cash Drawer`;
+
+        return {
+          sl: idx + 1,
+          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
+          type: cleanPaymentType(item.type),
+          method: item.method || "Cash at Office",
+          reference: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          amount: Number(item.amount),
+          notes: `${itemCol.name} (${itemCol.role})`,
+          collector: `${itemCol.name} (${itemCol.role})`,
+          receivingAccount: itemAcc,
+        };
+      });
+
+      const masterReceipt: ReceiptData = {
+        isMasterReceipt: true,
+        receiptNo: `MR-${row.fileNo ? row.fileNo.replace("FILE-", "") : row.candidateNo ? row.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
+        date: new Date().toLocaleDateString("en-GB"),
+        candidateName: row.name,
+        candidateNo: row.candidateNo,
+        fileNo: row.fileNo,
+        passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
+        phone: row.phone,
+        country: row.country,
+        profession: row.profession,
+        agent: row.agent || "Direct Office Walk-in",
+        company: row.company || "Awaiting Sponsor",
+        currentStage: row.currentStage || "Active",
+        paymentType: "Master Statement (All Payments)",
+        paymentMethod: "Office Central Accounts",
+        referenceNo: `STMT-${row.fileNo || row.candidateNo}`,
+        amount: row.paid,
+        totalPaid: row.paid,
+        totalPackage: totalPkg,
+        grossPackage: row.grossPackage || totalPkg,
+        discount: row.discount || 0,
+        officerName: collectorInfo.name,
+        collectorName: collectorInfo.name,
+        collectorRole: collectorInfo.role,
+        collectorBranch: branch,
+        receivingAccount: "Orbit Financial Central Account",
+        items: masterItems,
+      };
+
+      const individualReceipts: ReceiptData[] = paymentsList.map((item, idx) => {
+        const itemCol = getCollectorDetails(item.collector || row.officer);
+        const itemBranch = itemCol.office || row.office || "Dhaka Head Office";
+        const itemAcc = item.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+          : item.method === "bKash / Nagad / MFS"
+          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          : item.method === "Bank Cheque"
+          ? "Company Clearing Account (Cheque)"
+          : `${itemBranch} · Cash Drawer`;
+
+        return {
+          receiptNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
+          candidateName: row.name,
+          candidateNo: row.candidateNo,
+          fileNo: row.fileNo,
+          passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
+          phone: row.phone,
+          country: row.country,
+          profession: row.profession,
+          agent: row.agent || "Direct Office Walk-in",
+          company: row.company || "Awaiting Sponsor",
+          currentStage: row.currentStage || "Active",
+          grossPackage: row.grossPackage || totalPkg,
+          discount: row.discount || 0,
+          paymentType: item.type || "Candidate Payment Deposit",
+          paymentMethod: item.method || "Cash at Office",
+          referenceNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
+          amount: Number(item.amount),
+          totalPaid: row.paid,
+          totalPackage: totalPkg,
+          officerName: itemCol.name,
+          collectorName: itemCol.name,
+          collectorRole: itemCol.role,
+          collectorBranch: itemBranch,
+          receivingAccount: itemAcc,
+        };
+      });
+
+      const targetIdx = paymentsList.findIndex(item => (item.id && item.id === p.id) || (item.reference && item.reference === p.reference));
+      const fullList = [masterReceipt, ...individualReceipts];
+      setActiveReceipt(singleReceipt);
+      setActiveReceipts(fullList);
+      setReceiptInitialIndex(targetIdx >= 0 ? targetIdx + 1 : 1);
+    } else {
+      setActiveReceipt(singleReceipt);
+      setActiveReceipts([singleReceipt]);
+      setReceiptInitialIndex(0);
+    }
   };
 
   async function handleSavePayment(e: React.FormEvent) {
@@ -394,6 +755,43 @@ export function PaymentCollectionPage() {
               </select>
               <CountryDesignIcon name="ChevronDown" />
             </span>
+            {/* Desk Portfolio Filter */}
+            <span className="country-design-select">
+              <select
+                aria-label="Collection Desk"
+                value={deskFilter}
+                onChange={(e) => {
+                  setDeskFilter(e.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="all">🌐 All Portfolios</option>
+                <option value="my">👤 My Desk (Assigned)</option>
+                <option value="unassigned">⚡ Unassigned Pool</option>
+              </select>
+              <CountryDesignIcon name="ChevronDown" />
+            </span>
+            {/* Super Admin Accountant Filter */}
+            {isSuperAdmin && (
+              <span className="country-design-select">
+                <select
+                  aria-label="Filter by Accountant"
+                  value={accountantFilter}
+                  onChange={(e) => {
+                    setAccountantFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">All Accountants</option>
+                  {result.data?.filters.accountants?.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      💳 {a.name}
+                    </option>
+                  ))}
+                </select>
+                <CountryDesignIcon name="ChevronDown" />
+              </span>
+            )}
             <button data-action-ui="primary" data-action-size="normal" className="payment-design-filter-action" type="submit">Apply</button>
             <button data-action-ui="neutral" data-action-size="normal" className="payment-design-filter-action" type="button" onClick={clearFilters}>Clear</button>
           </form>
@@ -413,9 +811,9 @@ export function PaymentCollectionPage() {
         </div>
         {result.isError && <div className="payment-design-error" role="alert">Payment collection could not be loaded.</div>}
 
-        <div className="desktop-payment-table country-design-table payment-design-table">
-          <table>
-            <colgroup>{[55, 230, 140, 110, 100, 140, 130, 135, 215].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
+        <div className="desktop-payment-table country-design-table payment-design-table" style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
+          <table style={{ minWidth: "1400px", width: "100%", tableLayout: "fixed" }}>
+            <colgroup>{[50, 240, 140, 110, 100, 140, 180, 140, 280].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
             <thead>
               <tr>{["SL", "Client Information", "Agent / Source", "Stage", "Status", "Paid & Due (BDT)", "Package & Disc", "Company & Trade", "Actions"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr>
             </thead>
@@ -462,6 +860,16 @@ export function PaymentCollectionPage() {
                           </div>
                           <small>{row.phone} · {row.country}</small>
                           <small>PP: {row.passport}</small>
+                          <div style={{ marginTop: "4px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                            <span style={{ fontSize: "10.5px", padding: "1px 6px", borderRadius: "4px", background: row.assignedAccountantId ? "#f0fdf4" : "#fef2f2", color: row.assignedAccountantId ? "#166534" : "#991b1b", border: `1px solid ${row.assignedAccountantId ? "#bbf7d0" : "#fecaca"}`, fontWeight: 600 }}>
+                              💳 {row.assignedAccountantName ? `Acc: ${row.assignedAccountantName}` : "Unassigned Accountant"}
+                            </span>
+                            {row.isAssignedToMe && (
+                              <span style={{ fontSize: "10.5px", color: "#16a34a", fontWeight: 700 }}>
+                                ● My Portfolio
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td>
@@ -510,6 +918,72 @@ export function PaymentCollectionPage() {
                               {row.packageTitle}
                             </small>
                           )}
+
+                          {row.pendingDiscountRequest && (
+                            <div style={{
+                              marginTop: "5px",
+                              padding: "5px 7px",
+                              borderRadius: "6px",
+                              background: "#fffbeb",
+                              border: "1px solid #fde68a",
+                              fontSize: "10.5px",
+                              color: "#92400e",
+                              textAlign: "left",
+                            }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "3px", fontWeight: 800 }}>
+                                <Clock size={10} color="#d97706" />
+                                <span>Disc Req: ৳{Number(row.pendingDiscountRequest.requestedDiscount).toLocaleString()}</span>
+                              </div>
+                              {row.pendingDiscountRequest.reason && (
+                                <div style={{ fontSize: "9.5px", color: "#b45309", fontStyle: "italic", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "165px" }} title={row.pendingDiscountRequest.reason}>
+                                  "{row.pendingDiscountRequest.reason}"
+                                </div>
+                              )}
+                              <div style={{ fontSize: "9px", color: "#92400e", opacity: 0.85, marginTop: "1px" }}>
+                                by {row.pendingDiscountRequest.requestedByName}
+                              </div>
+                              {isSuperAdmin && (
+                                <div style={{ display: "flex", gap: "4px", marginTop: "4px" }}>
+                                  <button
+                                    type="button"
+                                    disabled={reviewingDiscountId === row.pendingDiscountRequest.id}
+                                    onClick={() => handleReviewDiscountFromPayment(row.id, row.pendingDiscountRequest!.id, "APPROVE", row.pendingDiscountRequest!.requestedDiscount)}
+                                    style={{
+                                      padding: "2px 6px",
+                                      background: "#059669",
+                                      color: "#fff",
+                                      border: "none",
+                                      borderRadius: "3px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      cursor: "pointer",
+                                    }}
+                                    title={`Approve ৳${Number(row.pendingDiscountRequest.requestedDiscount).toLocaleString()} discount`}
+                                  >
+                                    ✓ Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reviewingDiscountId === row.pendingDiscountRequest.id}
+                                    onClick={() => handleReviewDiscountFromPayment(row.id, row.pendingDiscountRequest!.id, "REJECT")}
+                                    style={{
+                                      padding: "2px 5px",
+                                      background: "#fff",
+                                      color: "#dc2626",
+                                      border: "1px solid #fca5a5",
+                                      borderRadius: "3px",
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                    }}
+                                    title="Reject discount request"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
                       <td>
@@ -520,41 +994,84 @@ export function PaymentCollectionPage() {
                       </td>
                       <td>
                         <div className="payment-design-row-actions">
-                          <button
-                            data-action-ui="success"
-                            data-action-size="compact"
-                            type="button"
-                            className="country-design-dossier"
-                            style={{
-                              background: "#ecfdf5",
-                              color: "#059669",
-                              border: "1px solid #a7f3d0",
-                              fontWeight: 700,
-                              fontSize: "10.5px",
-                              padding: "4px 8px",
-                              whiteSpace: "nowrap",
-                              flexShrink: 0,
-                            }}
-                            onClick={() => {
-                              setSelectedFile(row);
-                              setPaymentType(row.paid > 0 ? "Second Payment (Visa Fee)" : "First Payment Deposit");
-                              setCollectAmount(row.paid > 0 ? 150000 : 50000);
-                              setPaymentMethod("Cash at Office");
-                              setReferenceNo(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
-                              setNotes("");
-                              setPaymentReceiptFile(null);
-                            }}
-                          >
-                            + Collect
-                          </button>
-                          {row.payments && row.payments.length > 0 && (
+                          {isSuperAdmin && (
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              type="button"
+                              onClick={() => {
+                                setAssigningRow(row);
+                                setSelectedAccountantId(row.assignedAccountantId || "");
+                              }}
+                              style={{
+                                fontSize: "10.5px",
+                                padding: "4px 8px",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                border: "1px solid #bfdbfe",
+                                borderRadius: "4px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                              title="Assign or reassign accountant"
+                            >
+                              👤 Assign
+                            </button>
+                          )}
+                          {row.canCollect || isSuperAdmin ? (
+                            <button
+                              data-action-ui="success"
+                              data-action-size="compact"
+                              type="button"
+                              className="country-design-dossier"
+                              style={{
+                                background: "#ecfdf5",
+                                color: "#059669",
+                                border: "1px solid #a7f3d0",
+                                fontWeight: 700,
+                                fontSize: "10.5px",
+                                padding: "4px 8px",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                              }}
+                              onClick={() => {
+                                setSelectedFile(row);
+                                setPaymentType(row.paid > 0 ? "Second Payment (Visa Fee)" : "First Payment Deposit");
+                                setCollectAmount(row.paid > 0 ? 150000 : 50000);
+                                setPaymentMethod("Cash at Office");
+                                setReferenceNo(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                                setNotes("");
+                                setPaymentReceiptFile(null);
+                              }}
+                            >
+                              + Collect
+                            </button>
+                          ) : (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                padding: "4px 8px",
+                                background: "#f8fafc",
+                                color: "#94a3b8",
+                                border: "1px solid #e2e8f0",
+                                borderRadius: "4px",
+                                fontWeight: 600,
+                                whiteSpace: "nowrap",
+                              }}
+                              title={`Assigned to ${row.assignedAccountantName}. Only they or Super Admin can record deposits.`}
+                            >
+                              🔒 Other Desk
+                            </span>
+                          )}
+                          {((row.payments && row.payments.length > 0) || row.paid > 0) && (
                             <button
                               data-action-ui="neutral"
                               data-action-size="compact"
                               type="button"
-                              title="Print latest money receipt"
-                              aria-label="Print receipt"
-                              onClick={() => openPrintReceipt(row.payments![0], row)}
+                              title="Print Master Money Receipt / Statement"
+                              aria-label="Print Master Statement"
+                              onClick={() => openMasterReceipt(row)}
                               style={{
                                 padding: "4px 7px",
                                 borderRadius: "6px",
@@ -643,60 +1160,81 @@ export function PaymentCollectionPage() {
                               </div>
 
                               {row.payments && row.payments.length > 0 ? (
-                                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "10px" }}>
-                                  {row.payments.map((p, pIdx) => (
-                                    <div
-                                      key={p.id || pIdx}
-                                      style={{
-                                        background: "#ffffff",
-                                        border: "1px solid #e2e8f0",
-                                        borderRadius: "8px",
-                                        padding: "10px 12px",
-                                        display: "flex",
-                                        justifyContent: "space-between",
-                                        alignItems: "center",
-                                        boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
-                                      }}
-                                    >
-                                      <div>
-                                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                          <b style={{ fontSize: "12px", color: "var(--ink)" }}>{p.type || `Installment #${pIdx + 1}`}</b>
-                                          <span style={{ fontSize: "10px", padding: "1px 5px", borderRadius: "4px", background: "#ecfdf5", color: "#059669", fontWeight: 700 }}>
-                                            {p.status || "PAID"}
-                                          </span>
-                                        </div>
-                                        <div style={{ fontSize: "10.5px", color: "var(--muted)", marginTop: "2px" }}>
-                                          <span>{new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB")}</span> · <span>{p.method}</span>
-                                          {p.reference && p.reference !== "N/A" && <span> · Ref: <b>{p.reference}</b></span>}
-                                        </div>
-                                      </div>
+                                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "10px" }}>
+                                  {row.payments.map((p, pIdx) => {
+                                    const collectorInfo = getCollectorDetails(p.collector || row.officer);
+                                    const roleBadgeColor = collectorInfo.role === "Super Administrator"
+                                      ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
+                                      : collectorInfo.role === "Processing Officer"
+                                      ? { bg: "#ede9fe", text: "#5b21b6", border: "#ddd6fe" }
+                                      : { bg: "#ecfdf5", text: "#065f46", border: "#a7f3d0" };
 
-                                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px" }}>
-                                        <b style={{ fontSize: "13px", color: "#15803d", fontWeight: 800 }}>
-                                          ৳ {Number(p.amount).toLocaleString()}
-                                        </b>
-                                        <button
-                                          type="button"
-                                          onClick={() => openPrintReceipt(p, row)}
-                                          style={{
-                                            display: "inline-flex",
-                                            alignItems: "center",
-                                            gap: "3px",
-                                            padding: "2px 6px",
-                                            borderRadius: "4px",
-                                            background: "#eff6ff",
-                                            color: "#2563eb",
-                                            border: "1px solid #bfdbfe",
-                                            fontSize: "10px",
-                                            fontWeight: 700,
-                                            cursor: "pointer",
-                                          }}
-                                        >
-                                          <Printer size={10} /> Print Receipt
-                                        </button>
+                                    return (
+                                      <div
+                                        key={p.id || pIdx}
+                                        style={{
+                                          background: "#ffffff",
+                                          border: "1px solid #e2e8f0",
+                                          borderRadius: "8px",
+                                          padding: "10px 12px",
+                                          display: "flex",
+                                          justifyContent: "space-between",
+                                          alignItems: "flex-start",
+                                          boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+                                          gap: "10px",
+                                        }}
+                                      >
+                                        <div>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                            <b style={{ fontSize: "12px", color: "var(--ink)" }}>{p.type || `Installment #${pIdx + 1}`}</b>
+                                            <span style={{ fontSize: "10px", padding: "1px 5px", borderRadius: "4px", background: "#ecfdf5", color: "#059669", fontWeight: 700 }}>
+                                              {p.status || "PAID"}
+                                            </span>
+                                          </div>
+                                          <div style={{ fontSize: "10.5px", color: "var(--muted)", marginTop: "2px" }}>
+                                            <span>{new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB")}</span> · <span>{p.method}</span>
+                                            {p.reference && p.reference !== "N/A" && <span> · Ref: <b>{p.reference}</b></span>}
+                                          </div>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", fontSize: "10.5px", flexWrap: "wrap" }}>
+                                            <span style={{ color: "#334155", fontWeight: 600 }}>
+                                              👤 Received By: <b style={{ color: "#0f172a" }}>{collectorInfo.name}</b>
+                                            </span>
+                                            <span style={{ fontSize: "9px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: roleBadgeColor.bg, color: roleBadgeColor.text, border: `1px solid ${roleBadgeColor.border}` }}>
+                                              {collectorInfo.role}
+                                            </span>
+                                            <span style={{ fontSize: "10px", color: "#64748b" }}>
+                                              ({collectorInfo.email})
+                                            </span>
+                                          </div>
+                                        </div>
+
+                                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px" }}>
+                                          <b style={{ fontSize: "13px", color: "#15803d", fontWeight: 800 }}>
+                                            ৳ {Number(p.amount).toLocaleString()}
+                                          </b>
+                                          <button
+                                            type="button"
+                                            onClick={() => openPrintReceipt(p, row)}
+                                            style={{
+                                              display: "inline-flex",
+                                              alignItems: "center",
+                                              gap: "3px",
+                                              padding: "2px 6px",
+                                              borderRadius: "4px",
+                                              background: "#eff6ff",
+                                              color: "#2563eb",
+                                              border: "1px solid #bfdbfe",
+                                              fontSize: "10px",
+                                              fontWeight: 700,
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            <Printer size={10} /> Print Receipt
+                                          </button>
+                                        </div>
                                       </div>
-                                    </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               ) : (
                                 <div style={{ padding: "10px 14px", background: "#fef3c7", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "11.5px", color: "#92400e" }}>
@@ -890,12 +1428,14 @@ export function PaymentCollectionPage() {
                   <Plus size={14} /> Collect
                 </button>
 
-                {row.payments && row.payments.length > 0 && (
+                {((row.payments && row.payments.length > 0) || row.paid > 0) && (
                   <button
                     data-action-ui="neutral"
                     data-action-size="normal"
                     type="button"
-                    onClick={() => openPrintReceipt(row.payments![0], row)}
+                    title="Print Master Money Receipt / Statement"
+                    aria-label="Print Master Statement"
+                    onClick={() => openMasterReceipt(row)}
                     style={{
                       padding: "0 10px",
                       background: "#eff6ff",
@@ -1013,9 +1553,10 @@ export function PaymentCollectionPage() {
               <div className="payment-modal-header-actions" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <button data-action-ui="neutral" data-action-size="normal" className="master-modal-secondary"
                   type="button"
+                  title="Print Master Money Receipt / Statement"
                   onClick={() => {
-                    if (selectedFile.payments && selectedFile.payments.length > 0) {
-                      openPrintReceipt(selectedFile.payments[0], selectedFile);
+                    if ((selectedFile.payments && selectedFile.payments.length > 0) || selectedFile.paid > 0) {
+                      openMasterReceipt(selectedFile);
                     } else {
                       openPrintReceipt(
                         {
@@ -1046,7 +1587,7 @@ export function PaymentCollectionPage() {
                     boxShadow: "0 1px 3px rgba(37,99,235,0.1)",
                   }}
                 >
-                  <Printer size={13} /> Print Money Receipt
+                  <Printer size={13} /> Print Money Receipt / Master Statement
                 </button>
 
                 <button data-action-ui="neutral" data-action-size="icon" aria-label="Close dialog" className="master-modal-close"
@@ -1412,53 +1953,73 @@ export function PaymentCollectionPage() {
                 {/* List of Previous Receipts */}
                 <div className="payment-receipt-list" style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "320px", overflowY: "auto" }}>
                   {selectedFile.payments && selectedFile.payments.length > 0 ? (
-                    selectedFile.payments.map((p, pIdx) => (
-                      <div
-                        className="payment-receipt-row master-modal-panel"
-                        key={p.id || pIdx}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          padding: "10px 12px",
-                          background: "#f8fafc",
-                          border: "1px solid #e2e8f0",
-                          borderRadius: "10px",
-                        }}
-                      >
-                        <div>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <b style={{ fontSize: "12.5px", color: "var(--ink)" }}>{p.type || `Payment #${pIdx + 1}`}</b>
-                            <button data-action-ui="neutral" data-action-size="compact" className="master-modal-secondary"
-                              type="button"
-                              onClick={() => openPrintReceipt(p, selectedFile)}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "3px",
-                                padding: "2px 7px",
-                                borderRadius: "4px",
-                                background: "#eff6ff",
-                                color: "#2563eb",
-                                border: "1px solid #bfdbfe",
-                                fontSize: "10.5px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
-                            >
-                              <Printer size={10} /> Print Receipt
-                            </button>
-                          </div>
-                          <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "2px" }}>
-                            {new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB")} · {p.method || "Cash at Office"}
-                          </small>
-                        </div>
+                    selectedFile.payments.map((p, pIdx) => {
+                      const collectorInfo = getCollectorDetails(p.collector || selectedFile.officer);
+                      const roleBadgeColor = collectorInfo.role === "Super Administrator"
+                        ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
+                        : collectorInfo.role === "Processing Officer"
+                        ? { bg: "#ede9fe", text: "#5b21b6", border: "#ddd6fe" }
+                        : { bg: "#ecfdf5", text: "#065f46", border: "#a7f3d0" };
 
-                        <b style={{ fontSize: "13.5px", color: "#059669", fontWeight: 800 }}>
-                          ৳ {p.amount.toLocaleString()} BDT
-                        </b>
-                      </div>
-                    ))
+                      return (
+                        <div
+                          className="payment-receipt-row master-modal-panel"
+                          key={p.id || pIdx}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "10px 12px",
+                            background: "#f8fafc",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: "10px",
+                          }}
+                        >
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                              <b style={{ fontSize: "12.5px", color: "var(--ink)" }}>{p.type || `Payment #${pIdx + 1}`}</b>
+                              <button data-action-ui="neutral" data-action-size="compact" className="master-modal-secondary"
+                                type="button"
+                                onClick={() => openPrintReceipt(p, selectedFile)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "3px",
+                                  padding: "2px 7px",
+                                  borderRadius: "4px",
+                                  background: "#eff6ff",
+                                  color: "#2563eb",
+                                  border: "1px solid #bfdbfe",
+                                  fontSize: "10.5px",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Printer size={10} /> Print Receipt
+                              </button>
+                            </div>
+                            <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block", marginTop: "2px" }}>
+                              {new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB")} · {p.method || "Cash at Office"}
+                            </small>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", fontSize: "10.5px", flexWrap: "wrap" }}>
+                              <span style={{ color: "#334155", fontWeight: 600 }}>
+                                👤 Received By: <b style={{ color: "#0f172a" }}>{collectorInfo.name}</b>
+                              </span>
+                              <span style={{ fontSize: "9px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: roleBadgeColor.bg, color: roleBadgeColor.text, border: `1px solid ${roleBadgeColor.border}` }}>
+                                {collectorInfo.role}
+                              </span>
+                              <span style={{ fontSize: "10px", color: "#64748b" }}>
+                                ({collectorInfo.email})
+                              </span>
+                            </div>
+                          </div>
+
+                          <b style={{ fontSize: "13.5px", color: "#059669", fontWeight: 800 }}>
+                            ৳ {p.amount.toLocaleString()} BDT
+                          </b>
+                        </div>
+                      );
+                    })
                   ) : (
                     <div style={{ textAlign: "center", padding: "30px 10px", color: "var(--muted)", fontSize: "12px" }}>
                       No payments deposited yet for this candidate.
@@ -1471,11 +2032,125 @@ export function PaymentCollectionPage() {
         </div>
       )}
 
+      {/* Super Admin Modal: Assign Accountant to Candidate */}
+      {assigningRow && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            backdropFilter: "blur(4px)",
+            zIndex: 9999,
+            display: "grid",
+            placeItems: "center",
+            padding: "16px",
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAssigningRow(null);
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              padding: "24px",
+              maxWidth: "460px",
+              width: "100%",
+              boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1)",
+              border: "1px solid var(--line)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+                💳 Assign Collection Accountant
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAssigningRow(null)}
+                style={{ background: "transparent", border: "none", cursor: "pointer" }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--muted)" }}>
+              Assign candidate <b>{assigningRow.name}</b> ({assigningRow.candidateNo}) to an accountant who will be exclusively responsible for payment collections.
+            </p>
+
+            <label style={{ display: "block", marginBottom: "16px" }}>
+              <span style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
+                Select Assigned Accountant:
+              </span>
+              <select
+                value={selectedAccountantId}
+                onChange={(e) => setSelectedAccountantId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  outline: "none",
+                }}
+              >
+                <option value="">-- No Accountant (Unassigned Pool) --</option>
+                {result.data?.filters.accountants?.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    💳 {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => setAssigningRow(null)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  background: "white",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingAssignment}
+                onClick={handleSaveAccountantAssignment}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#2563eb",
+                  color: "white",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {savingAssignment ? "Saving..." : "Save Assignment"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Money Receipt Modal */}
-      {activeReceipt && (
+      {(activeReceipt || activeReceipts.length > 0) && (
         <MoneyReceiptModal
-          receipt={activeReceipt}
-          onClose={() => setActiveReceipt(null)}
+          receipt={activeReceipt || activeReceipts[0]}
+          receipts={activeReceipts.length > 0 ? activeReceipts : undefined}
+          initialIndex={receiptInitialIndex}
+          onClose={() => {
+            setActiveReceipt(null);
+            setActiveReceipts([]);
+            setReceiptInitialIndex(0);
+          }}
         />
       )}
     </div>

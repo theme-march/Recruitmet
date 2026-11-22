@@ -9,6 +9,7 @@ import Link from "next/link";
 import { CountryDesignIcon } from "@/components/layout/country-design-icon";
 import { useEffect, useState, useTransition } from "react";
 import { getCountryFlagEmoji } from "@/components/modules/country-management-page";
+import { toast } from "sonner";
 
 export function CountryCandidatesListPage({
   country = "Saudi Arabia",
@@ -16,7 +17,7 @@ export function CountryCandidatesListPage({
   country?: string;
 }) {
   const [activeView, setActiveView] = useState<"candidates" | "agents">("candidates");
-  const { allows } = useAccess();
+  const { allows, isSuperAdmin, isProcessingManager, isFrontDesk } = useAccess();
   const canExport = allows(countryModule(country), "export");
   const [, startTabTransition] = useTransition();
   const [search, setSearch] = useState("");
@@ -25,9 +26,85 @@ export function CountryCandidatesListPage({
   const [stageFilter, setStageFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [officerFilter, setOfficerFilter] = useState("");
+  const [deskFilter, setDeskFilter] = useState("all");
   const [agentFilter, setAgentFilter] = useState("");
+
+  useEffect(() => {
+    if (isProcessingManager && deskFilter === "all") {
+      setDeskFilter("my");
+    }
+  }, [isProcessingManager]);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [assigningRow, setAssigningRow] = useState<any | null>(null);
+  const [targetManagerId, setTargetManagerId] = useState("");
+  const [targetAccountantId, setTargetAccountantId] = useState("");
+  const [savingAssignment, setSavingAssignment] = useState(false);
+
+  // Approval state for Agent Submissions
+  const [approvingRow, setApprovingRow] = useState<any | null>(null);
+  const [targetApproveManagerId, setTargetApproveManagerId] = useState("");
+  const [isApproving, setIsApproving] = useState(false);
+
+  const handleApprove = async (row: any, managerId?: string) => {
+    setIsApproving(true);
+    try {
+      const res = await fetch(`/api/files/${row.id}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignedToId: managerId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to approve candidate");
+      toast.success(json.message || "Candidate approved into active processing!");
+      setApprovingRow(null);
+      refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setIsApproving(false);
+    }
+  };
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+
+  const handleSavePortfolio = async () => {
+    if (!assigningRow?.candidateId) return;
+    setSavingAssignment(true);
+    try {
+      const res = await fetch(`/api/candidates/${assigningRow.candidateId}/assign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assignedToId: targetManagerId || null,
+          assignedAccountantId: targetAccountantId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update portfolio");
+      toast.success("Candidate portfolio assignments saved!");
+      setAssigningRow(null);
+      refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Assignment failed");
+    } finally {
+      setSavingAssignment(false);
+    }
+  };
+
+  const handleClaim = async (fileId: string) => {
+    setClaimingId(fileId);
+    try {
+      const res = await fetch(`/api/files/${fileId}/claim`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to claim file");
+      toast.success(json.message || "Candidate file assigned to your desk!");
+      refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Claim failed");
+    } finally {
+      setClaimingId(null);
+    }
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -45,6 +122,7 @@ export function CountryCandidatesListPage({
       status: statusFilter,
       officer: officerFilter,
       agent: agentFilter,
+      desk: deskFilter !== "all" ? deskFilter : undefined,
       page,
       pageSize,
     }),
@@ -64,6 +142,7 @@ export function CountryCandidatesListPage({
   });
   const meta = data?.meta || { page, pageSize, total: 0, totalPages: 1 };
   const officers = data?.filters?.officers || [];
+  const accountants = data?.filters?.accountants || [];
   const agents = data?.filters?.agents || [];
 
   const handleClear = () => {
@@ -72,6 +151,7 @@ export function CountryCandidatesListPage({
     setAgentSearch("");
     setStageFilter("all");
     setStatusFilter("all");
+    setDeskFilter("all");
     setOfficerFilter("");
     setAgentFilter("");
     setPage(1);
@@ -191,16 +271,46 @@ export function CountryCandidatesListPage({
           <button type="button" aria-pressed={activeView === "candidates"} className={activeView === "candidates" ? "selected" : ""} onClick={() => startTabTransition(() => setActiveView("candidates"))}>{country} Candidates ({stats?.totalCandidates ?? meta.total})</button>
           <button type="button" aria-pressed={activeView === "agents"} className={`agents-tab ${activeView === "agents" ? "selected" : ""}`} onClick={() => startTabTransition(() => setActiveView("agents"))}>Working Agents for {country} ({countryAgents.length})</button>
           {activeView === "candidates" && <div className="country-design-source-tabs">
-            <button type="button" aria-pressed={!agentFilter} onClick={() => {setAgentFilter(""); setPage(1);}}>All Files ({stats?.totalCandidates ?? meta.total})</button>
-            <button type="button" aria-pressed={agentFilter === "HAS_AGENT"} onClick={() => {setAgentFilter("HAS_AGENT"); setPage(1);}}>Agent Partner Files Only</button>
-            <button type="button" aria-pressed={agentFilter === "Direct"} onClick={() => {setAgentFilter("Direct"); setPage(1);}}>Direct Office</button>
+            <button type="button" aria-pressed={!agentFilter && statusFilter !== "PENDING"} onClick={() => {setAgentFilter(""); setStatusFilter("all"); setPage(1);}}>All Files ({stats?.totalCandidates ?? meta.total})</button>
+            <button type="button" aria-pressed={agentFilter === "HAS_AGENT" && statusFilter !== "PENDING"} onClick={() => {setAgentFilter("HAS_AGENT"); setStatusFilter("all"); setPage(1);}}>Agent Partner Files Only</button>
+            <button type="button" aria-pressed={agentFilter === "Direct" && statusFilter !== "PENDING"} onClick={() => {setAgentFilter("Direct"); setStatusFilter("all"); setPage(1);}}>Direct Office</button>
+            <button
+              type="button"
+              style={{
+                background: statusFilter === "PENDING" ? "#fef3c7" : "transparent",
+                color: statusFilter === "PENDING" ? "#92400e" : "inherit",
+                fontWeight: statusFilter === "PENDING" ? 700 : 500,
+                borderColor: statusFilter === "PENDING" ? "#fde68a" : "transparent",
+              }}
+              aria-pressed={statusFilter === "PENDING"}
+              onClick={() => { setStatusFilter("PENDING"); setAgentFilter(""); setPage(1); }}
+            >
+              ⏳ Agent Submissions (Pending)
+            </button>
           </div>}
         </div>
         {activeView === "candidates" && <>
           <div className="country-design-filters">
             <div className="country-design-filter-fields">
               <div className="country-design-search"><CountryDesignIcon name="Search" /><input aria-label="Search country candidates" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Search by candidate name, ID, passport..." />{search && <button data-action-ui="ghost" data-action-size="icon" type="button" aria-label="Clear search" onClick={() => {setSearch("");setPage(1);}}><X size={12} /></button>}</div>
-              <div className="country-design-select"><select aria-label="Candidate status" value={statusFilter} onChange={e => {setStatusFilter(e.target.value);setPage(1);}}><option value="all">All Statuses</option><option value="ACTIVE">Active Files</option><option value="COMPLETED">Completed</option><option value="HOLD">Hold Files</option><option value="RETURNED">Return Files</option></select><CountryDesignIcon name="ChevronDown" /></div>
+              <div className="country-design-select"><select aria-label="Candidate status" value={statusFilter} onChange={e => {setStatusFilter(e.target.value);setPage(1);}}><option value="all">All Statuses</option><option value="PENDING">⏳ Agent Submissions (Pending)</option><option value="ACTIVE">Active Files</option><option value="COMPLETED">Completed</option><option value="HOLD">Hold Files</option><option value="RETURNED">Return Files</option></select><CountryDesignIcon name="ChevronDown" /></div>
+              <div className="country-design-select">
+                <select aria-label="Workspace Desk" value={isProcessingManager && deskFilter === "all" ? "my" : deskFilter} onChange={e => {setDeskFilter(e.target.value);setPage(1);}}>
+                  {isProcessingManager ? (
+                    <>
+                      <option value="my">👤 My Desk (Assigned)</option>
+                      <option value="unassigned">⚡ Unassigned Pool</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="all">🌐 All Workspaces</option>
+                      <option value="my">👤 My Desk (Assigned)</option>
+                      <option value="unassigned">⚡ Unassigned Pool</option>
+                    </>
+                  )}
+                </select>
+                <CountryDesignIcon name="ChevronDown" />
+              </div>
               <div className="country-design-select agent-select"><select aria-label="Agent or source" value={agentFilter} onChange={e => {setAgentFilter(e.target.value);setPage(1);}}><option value="">All Agents / Sources</option><option value="HAS_AGENT">All Agent Partner Files</option><option value="Direct">Direct Office Candidates</option><optgroup label="Registered Agency Partners">{agents.map(ag => <option key={ag.id} value={ag.name}>{ag.name} ({ag.code})</option>)}</optgroup></select><CountryDesignIcon name="ChevronDown" /></div>
               {(search || stageFilter !== "all" || statusFilter !== "all" || officerFilter || agentFilter) && <button data-action-ui="neutral" data-action-size="normal" className="country-design-clear" type="button" onClick={handleClear}>Clear Filters</button>}
             </div>
@@ -217,7 +327,25 @@ export function CountryCandidatesListPage({
                   const stageBadge = getStageBadge(row.currentStage);
                   return <tr key={row.id}>
                     <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + idx + 1}</td>
-                    <td><Link data-action-ui="secondary" data-action-size="compact" prefetch={true} href={`/file/${row.id}`} className="country-design-dossier">Open Dossier →</Link></td>
+                    <td>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <Link data-action-ui="secondary" data-action-size="compact" prefetch={true} href={`/file/${row.id}`} className="country-design-dossier">
+                          {row.isLockedByOther ? "View Only 👁" : "Open Dossier →"}
+                        </Link>
+                        {row.isUnassigned && (
+                          <button
+                            data-action-ui="primary"
+                            data-action-size="compact"
+                            type="button"
+                            disabled={claimingId === row.id}
+                            onClick={() => handleClaim(row.id)}
+                            style={{ fontSize: "11px", padding: "3px 8px", background: "#0284c7", color: "white", borderRadius: "4px", border: "none", cursor: "pointer", fontWeight: 600 }}
+                          >
+                            {claimingId === row.id ? "Claiming..." : "⚡ Claim File"}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td><div className="country-design-cell client"><Link prefetch={true} href={`/file/${row.id}`}>{row.name}</Link><span className="country-design-candidate-id">{row.candidateNo}</span><small>{row.phone}</small></div></td>
                     <td><div className="country-design-cell"><b>{row.passportNumber}</b><small>{row.district}</small></div></td>
                     <td><div className="country-design-cell"><b>{row.profession}</b><small>{row.company}</small></div></td>
@@ -240,8 +368,97 @@ export function CountryCandidatesListPage({
                     </td>
                     <td><span className="country-design-stage" style={{background:stageBadge.bg,color:stageBadge.color}}>{stageBadge.icon} {row.currentStage}</span></td>
                     <td><div className="country-design-cell financial"><b>৳ {row.totalPaid.toLocaleString()} BDT</b>{row.balanceDue > 0 && <span className="country-design-due">Due: ৳ {row.balanceDue.toLocaleString()}</span>}</div></td>
-                    <td><div className="country-design-cell officer"><b>{row.officerName}</b><small>{row.officeName}</small></div></td>
-                    <td><span className={`country-design-status ${row.status.toLowerCase()}`}>{row.status}</span></td>
+                    <td>
+                      <div className="country-design-cell officer">
+                        <b>{row.officerName}</b>
+                        <small>{row.officeName}</small>
+                        <div style={{ marginTop: "2px" }}>
+                          <span style={{ fontSize: "10.5px", padding: "1px 5px", borderRadius: "3px", background: row.assignedAccountantId ? "#f0fdf4" : "#fef2f2", color: row.assignedAccountantId ? "#166534" : "#991b1b", border: `1px solid ${row.assignedAccountantId ? "#bbf7d0" : "#fecaca"}`, fontWeight: 600 }}>
+                            💳 Acc: {row.assignedAccountantName || "Unassigned"}
+                          </span>
+                        </div>
+                        {row.isAssignedToMe && (
+                          <span style={{ fontSize: "11px", color: "#16a34a", fontWeight: 700, display: "inline-block", marginTop: "2px" }}>
+                            👤 My Desk
+                          </span>
+                        )}
+                        {row.isLockedByOther && (
+                          <span style={{ fontSize: "11px", color: "#d97706", fontWeight: 700, display: "inline-block", marginTop: "2px" }}>
+                            🔒 Managed by Colleague
+                          </span>
+                        )}
+                        {row.isUnassigned && (
+                          <span style={{ fontSize: "11px", color: "#0284c7", fontWeight: 700, display: "inline-block", marginTop: "2px" }}>
+                            ⚡ Open in Pool
+                          </span>
+                        )}
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAssigningRow(row);
+                              setTargetManagerId(row.assignedToId || "");
+                              setTargetAccountantId(row.assignedAccountantId || "");
+                            }}
+                            style={{
+                              marginTop: "4px",
+                              fontSize: "10.5px",
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              border: "1px solid #bfdbfe",
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              display: "inline-block",
+                            }}
+                          >
+                            👥 Assign
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      {row.status === "PENDING" ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                            ⏳ Agent Request
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isApproving}
+                            onClick={() => {
+                              if (isProcessingManager) {
+                                if (window.confirm(`Approve candidate "${row.name}" and assign file to your desk?`)) {
+                                  void handleApprove(row);
+                                }
+                              } else {
+                                setApprovingRow(row);
+                                setTargetApproveManagerId("");
+                              }
+                            }}
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              background: "#16a34a",
+                              color: "white",
+                              border: "none",
+                              cursor: "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "3px",
+                              justifyContent: "center",
+                            }}
+                          >
+                            ✅ Approve
+                          </button>
+                        </div>
+                      ) : (
+                        <span className={`country-design-status ${row.status.toLowerCase()}`}>{row.status}</span>
+                      )}
+                    </td>
                   </tr>;
                 })}
               </tbody>
@@ -533,6 +750,272 @@ export function CountryCandidatesListPage({
         </div>
       )}
       </section>
+
+      {/* Super Admin Candidate Portfolio Assignment Modal */}
+      {assigningRow && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            backdropFilter: "blur(4px)",
+            zIndex: 9999,
+            display: "grid",
+            placeItems: "center",
+            padding: "16px",
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAssigningRow(null);
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              padding: "24px",
+              maxWidth: "480px",
+              width: "100%",
+              boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1)",
+              border: "1px solid var(--line)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+                👥 Candidate Portfolio Assignment
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAssigningRow(null)}
+                style={{ background: "transparent", border: "none", cursor: "pointer" }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--muted)" }}>
+              Assign candidate <b>{assigningRow.name}</b> ({assigningRow.candidateNo}) to their Processing Manager and Collection Accountant.
+            </p>
+
+            <label style={{ display: "block", marginBottom: "14px" }}>
+              <span style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
+                📁 Assigned Processing Manager (Visa Pipeline):
+              </span>
+              <select
+                value={targetManagerId}
+                onChange={(e) => setTargetManagerId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  outline: "none",
+                }}
+              >
+                <option value="">-- Unassigned (Open in Pool) --</option>
+                {officers.map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    👤 {o.name} {o.role?.name ? `(${o.role.name})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "block", marginBottom: "20px" }}>
+              <span style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
+                💳 Assigned Accountant (Payment Collections):
+              </span>
+              <select
+                value={targetAccountantId}
+                onChange={(e) => setTargetAccountantId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  outline: "none",
+                }}
+              >
+                <option value="">-- Unassigned (No Accountant) --</option>
+                {accountants.length > 0 ? (
+                  accountants.map((a: any) => (
+                    <option key={a.id} value={a.id}>
+                      💳 {a.name}
+                    </option>
+                  ))
+                ) : (
+                  officers.map((o: any) => (
+                    <option key={o.id} value={o.id}>
+                      💳 {o.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => setAssigningRow(null)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  background: "white",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingAssignment}
+                onClick={handleSavePortfolio}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#2563eb",
+                  color: "white",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {savingAssignment ? "Saving..." : "Save Assignment"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AGENT CANDIDATE APPROVAL MODAL (For Super Admin / Front Desk) */}
+      {approvingRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.6)",
+            backdropFilter: "blur(4px)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              width: "100%",
+              maxWidth: "480px",
+              padding: "24px",
+              boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+              border: "1px solid var(--line)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <div>
+                <h3 style={{ fontSize: "16px", fontWeight: 700, margin: 0, color: "var(--ink)" }}>
+                  Approve Agent Candidate
+                </h3>
+                <p style={{ fontSize: "12px", color: "var(--muted)", margin: "2px 0 0" }}>
+                  Submitted by: <strong>{approvingRow.agent || "Agency Partner"}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApprovingRow(null)}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "8px", border: "1px solid var(--line)", marginBottom: "16px", fontSize: "13px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
+                <span style={{ color: "#64748b" }}>Candidate:</span>
+                <strong style={{ color: "#0f172a" }}>{approvingRow.name}</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
+                <span style={{ color: "#64748b" }}>Phone:</span>
+                <span style={{ color: "#0f172a" }}>{approvingRow.phone}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#64748b" }}>Passport:</span>
+                <span style={{ color: "#0f172a" }}>{approvingRow.passportNumber || "N/A"}</span>
+              </div>
+            </div>
+
+            <label style={{ display: "block", marginBottom: "16px" }}>
+              <span style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
+                📁 Assign Processing Manager:
+              </span>
+              <select
+                value={targetApproveManagerId}
+                onChange={(e) => setTargetApproveManagerId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  outline: "none",
+                }}
+              >
+                <option value="">⚡ Leave in Unassigned Pool</option>
+                {officers.map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    📁 {o.name} ({o.role?.name || "Processing Manager"})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => setApprovingRow(null)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--line)",
+                  background: "white",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isApproving}
+                onClick={() => handleApprove(approvingRow, targetApproveManagerId || undefined)}
+                style={{
+                  padding: "8px 20px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#16a34a",
+                  color: "white",
+                  fontSize: "13px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {isApproving ? "Approving…" : "Approve & Activate"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

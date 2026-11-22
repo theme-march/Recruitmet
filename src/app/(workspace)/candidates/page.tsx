@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { getCandidatesData } from "@/server/data/candidates";
 import { AllCandidatesListPage } from "@/components/modules/all-candidates-list-page";
 import CandidatesLoading from "./loading";
@@ -19,7 +20,8 @@ async function CandidatesDataLoader({ sessionPromise }: { sessionPromise: Return
   if (!await can(session, "call-center", "read")) redirect("/dashboard");
 
   const initialData = await getCandidatesData(session, { page: 1, pageSize: 20 });
-  return <AllCandidatesListPage initialData={initialData} />;
+  const userRole = toAppRole(session.user?.role?.name || "");
+  return <AllCandidatesListPage initialData={initialData} userRole={userRole} />;
 }
 
 export default async function CandidatesRoutePage() {

@@ -343,10 +343,12 @@
   border-bottom: 1px solid #e5e5ea;
 }
 .country-design-table td {
-  height: 72px;
-  padding: 0 10px 0 0;
+  min-height: 72px;
+  height: auto;
+  padding: 12px 10px 12px 0;
   border-bottom: 1px solid #e5e5ea;
   font-size: 12px;
+  vertical-align: middle;
 }
 .country-design-table :is(th, td):first-child {
   padding-left: 16px;
@@ -527,7 +529,7 @@
   display: block !important;
 }
 
-/* 1. DONE (Fresh Green / Emerald) */
+/* 1. DONE / VALID (Fresh Green / Emerald) */
 .country-design-table .doc-status-btn.is-done {
   background: #ecfdf5 !important;
   border-color: #a7f3d0 !important;
@@ -551,6 +553,68 @@
   border-color: #6ee7b7 !important;
   transform: translateY(-1px) !important;
   box-shadow: 0 2px 6px rgba(5, 150, 105, 0.15) !important;
+}
+
+/* 1b. EXPIRED (Critical Red Alert) */
+.country-design-table .doc-status-btn.is-expired {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #991b1b !important;
+  box-shadow: 0 1px 3px rgba(239, 68, 68, 0.12) !important;
+}
+
+.country-design-table .doc-status-btn.is-expired .doc-icon-expired {
+  color: #dc2626 !important;
+  stroke: #dc2626 !important;
+  flex-shrink: 0 !important;
+}
+
+.country-design-table .doc-status-btn.is-expired .doc-status-label {
+  color: #b91c1c !important;
+  font-weight: 800 !important;
+}
+
+.country-design-table .doc-status-btn.is-expired .doc-status-meta {
+  color: #dc2626 !important;
+  font-weight: 700 !important;
+}
+
+.country-design-table .doc-status-btn.is-expired:hover {
+  background: #fee2e2 !important;
+  border-color: #ef4444 !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.2) !important;
+}
+
+/* 1c. EXPIRING SOON (Warning Amber / Yellow Alert) */
+.country-design-table .doc-status-btn.is-expiring {
+  background: #fffbeb !important;
+  border-color: #fcd34d !important;
+  color: #92400e !important;
+  box-shadow: 0 1px 3px rgba(245, 158, 11, 0.1) !important;
+}
+
+.country-design-table .doc-status-btn.is-expiring .doc-icon-expiring {
+  color: #d97706 !important;
+  stroke: #d97706 !important;
+  flex-shrink: 0 !important;
+}
+
+.country-design-table .doc-status-btn.is-expiring .doc-status-label {
+  color: #b45309 !important;
+  font-weight: 800 !important;
+}
+
+.country-design-table .doc-status-btn.is-expiring .doc-status-meta {
+  color: #b45309 !important;
+  font-weight: 700 !important;
+}
+
+.country-design-table .doc-status-btn.is-expiring:hover {
+  background: #fef3c7 !important;
+  border-color: #f59e0b !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.18) !important;
 }
 
 /* 2. PENDING (Soft Warm Amber) */

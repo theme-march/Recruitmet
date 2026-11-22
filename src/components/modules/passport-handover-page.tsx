@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowRightLeft,
   BookMarked,
   Briefcase,
   Calendar,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
+import { useAccess } from "@/hooks/use-access";
 
 type HandoverItem = {
   id: string;
@@ -54,6 +56,7 @@ type HandoverRecord = {
   takenReason?: string | null;
   returnDate?: string | null;
   status: "HANDED_OVER" | "PARTIALLY_COLLECTED" | "COLLECTED" | "PERMANENT" | "CANCELLED";
+  remarks?: string | null;
   passportsSummary: string;
   counts: {
     total: number;
@@ -83,14 +86,18 @@ type CandidateSearchResult = {
   country: string;
   isHandedOut: boolean;
   activeHandover?: {
+    handoverId?: string;
+    itemId?: string;
     handoverNo: string;
     takerName: string;
     takerPhone: string;
     takenAt: string;
+    takenReason?: string;
   } | null;
 };
 
 export function PassportHandoverPage() {
+  const { isSuperAdmin } = useAccess();
   const [handovers, setHandovers] = useState<HandoverRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState(0);
@@ -188,6 +195,7 @@ export function PassportHandoverPage() {
       "Handover No",
       "Type",
       "Mode",
+      "Candidate Names",
       "Taker Name",
       "Taker Phone",
       "Taken At",
@@ -202,6 +210,7 @@ export function PassportHandoverPage() {
       h.handoverNo,
       h.handoverType,
       h.handoverMode,
+      h.items.map((it) => `${it.candidateName} (${it.passportNumber})`).join("; ") || "—",
       h.takerName,
       h.takerPhone,
       formatDate(h.takenAt),
@@ -270,7 +279,14 @@ export function PassportHandoverPage() {
       <header className="country-design-heading">
         <div>
           <h1>Passport Handover</h1>
-          <p>Central tracking for physical passport dispatches, agency riders, and return collections.</p>
+          <p>
+            Central tracking for physical passport dispatches, agency riders, and return collections.
+            {!isSuperAdmin && (
+              <span style={{ marginLeft: "8px", color: "#0284c7", fontWeight: 600, fontSize: "12px" }}>
+                • Desk Scoped (Your Assigned Candidates)
+              </span>
+            )}
+          </p>
         </div>
         <div className="country-design-actions directory-design-actions">
           <button
@@ -355,13 +371,13 @@ export function PassportHandoverPage() {
         {/* Filter & Search Bar */}
         <form onSubmit={handleSearch} className="country-design-filters directory-design-filters">
           <div className="country-design-filter-fields">
-            <label className="country-design-search directory-design-search" style={{ width: "340px" }}>
+            <label className="country-design-search directory-design-search" style={{ width: "360px" }}>
               <Search size={14} aria-hidden="true" />
               <input
                 aria-label="Search Handover"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Taker name, phone, passport no, handover no..."
+                placeholder="Candidate name, passport no, taker, phone, handover no..."
               />
             </label>
 
@@ -413,25 +429,27 @@ export function PassportHandoverPage() {
           Showing {handovers.length > 0 ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, totalCount)} of {totalCount} Total Handovers
         </div>
 
-        {/* Standard Data Table */}
-        <div className="desktop-candidates-table country-design-table directory-design-table">
-          <table style={{ minWidth: "1280px" }}>
+        {/* Standard Data Table (Desktop & Tablet) */}
+        <div className="ph-desktop-table ph-table-wrap country-design-table directory-design-table">
+          <table style={{ minWidth: "1420px" }}>
             <colgroup>
-              <col style={{ width: "50px" }} />
+              <col style={{ width: "45px" }} />
+              <col style={{ width: "250px" }} />
+              <col style={{ width: "130px" }} />
               <col style={{ width: "210px" }} />
-              <col style={{ width: "140px" }} />
-              <col style={{ width: "180px" }} />
-              <col style={{ width: "130px" }} />
-              <col style={{ width: "130px" }} />
-              <col style={{ width: "220px" }} />
-              <col style={{ width: "150px" }} />
-              <col style={{ width: "160px" }} />
+              <col style={{ width: "170px" }} />
+              <col style={{ width: "125px" }} />
+              <col style={{ width: "135px" }} />
+              <col style={{ width: "210px" }} />
+              <col style={{ width: "145px" }} />
+              <col style={{ width: "145px" }} />
             </colgroup>
             <thead>
               <tr>
                 <th>SL</th>
                 <th>ACTIONS</th>
                 <th>HANDOVER NO</th>
+                <th>CANDIDATE NAME</th>
                 <th>TAKER DETAILS</th>
                 <th>TAKEN AT</th>
                 <th>EXPECTED RETURN</th>
@@ -443,7 +461,7 @@ export function PassportHandoverPage() {
             <tbody style={{ opacity: loading ? 0.75 : 1 }}>
               {handovers.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: "center", padding: "48px 16px", color: "var(--muted)" }}>
+                  <td colSpan={10} style={{ textAlign: "center", padding: "48px 16px", color: "var(--muted)" }}>
                     <BookMarked size={32} style={{ opacity: 0.3, margin: "0 auto 8px" }} />
                     <p style={{ margin: 0, fontWeight: 700, fontSize: "13px" }}>
                       No passport handover records found matching criteria.
@@ -456,13 +474,13 @@ export function PassportHandoverPage() {
                   return (
                     <tr key={row.id}>
                       <td className="country-design-serial">{sl}</td>
-                      <td>
-                        <div className="directory-design-row-actions">
+                      <td className="ph-actions-cell">
+                        <div className="ph-actions-group directory-design-row-actions" style={{ overflow: "visible", width: "max-content", flexWrap: "nowrap" }}>
                           <button
                             data-action-ui="secondary"
                             data-action-size="compact"
                             type="button"
-                            className="country-design-dossier"
+                            className="ph-action-btn ph-action-btn-details country-design-dossier"
                             onClick={() => setViewHandover(row)}
                             title="View Handover Dossier & Print Slip"
                           >
@@ -474,12 +492,7 @@ export function PassportHandoverPage() {
                               data-action-ui="secondary"
                               data-action-size="compact"
                               type="button"
-                              className="country-design-dossier"
-                              style={{
-                                color: "#059669",
-                                background: "#ecfdf5",
-                                borderColor: "#a7f3d0",
-                              }}
+                              className="ph-action-btn ph-action-btn-collect country-design-dossier"
                               onClick={() => setCollectHandover(row)}
                               title="Collect Passports back to office"
                             >
@@ -491,12 +504,7 @@ export function PassportHandoverPage() {
                             data-action-ui="secondary"
                             data-action-size="compact"
                             type="button"
-                            className="country-design-dossier"
-                            style={{
-                              color: "#dc2626",
-                              background: "#fef2f2",
-                              borderColor: "#fecaca",
-                            }}
+                            className="ph-action-btn ph-action-btn-delete country-design-dossier"
                             disabled={deletingId === row.id}
                             onClick={() => handleDelete(row.id)}
                             title="Delete Record"
@@ -509,6 +517,30 @@ export function PassportHandoverPage() {
                         <div className="country-design-cell client">
                           <b>{row.handoverNo}</b>
                           <span className="country-design-candidate-id">{row.typeLabel}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <div
+                          className="country-design-cell"
+                          title={row.items.map((i) => `${i.candidateName} (${i.passportNumber || "No Passport"})`).join(", ")}
+                        >
+                          {row.items.length === 0 ? (
+                            <span style={{ color: "#94a3b8" }}>—</span>
+                          ) : row.items.length === 1 ? (
+                            <>
+                              <b style={{ color: "#0f172a" }}>{row.items[0].candidateName}</b>
+                              <small style={{ color: "#64748b" }}>
+                                📘 {row.items[0].passportNumber || "No Passport"}
+                              </small>
+                            </>
+                          ) : (
+                            <>
+                              <b style={{ color: "#0f172a" }}>{row.items[0].candidateName}</b>
+                              <small style={{ color: "#0284c7", fontWeight: 600 }}>
+                                +{row.items.length - 1} other candidate{row.items.length > 2 ? "s" : ""}
+                              </small>
+                            </>
+                          )}
                         </div>
                       </td>
                       <td>
@@ -562,6 +594,106 @@ export function PassportHandoverPage() {
           </table>
         </div>
 
+        {/* Mobile Responsive Handover Cards Stream */}
+        <div className="ph-mobile-stream">
+          {handovers.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "32px 16px", background: "#ffffff", borderRadius: "12px", border: "1px solid #e5e5ea" }}>
+              <BookMarked size={28} style={{ opacity: 0.3, margin: "0 auto 8px" }} />
+              <p style={{ margin: 0, fontWeight: 700, fontSize: "13px", color: "var(--muted)" }}>
+                No passport handover records found matching criteria.
+              </p>
+            </div>
+          ) : (
+            handovers.map((row) => (
+              <div key={row.id} className="ph-mobile-card">
+                <div className="ph-mobile-card-header">
+                  <div className="ph-mobile-card-title">
+                    <span>{row.handoverNo}</span>
+                    <span className="country-design-candidate-id" style={{ fontSize: "11px" }}>{row.typeLabel}</span>
+                  </div>
+                  <div>
+                    {row.status === "HANDED_OVER" && (
+                      <span className="ph-badge ph-badge-handed-over">Handed Over</span>
+                    )}
+                    {row.status === "PARTIALLY_COLLECTED" && (
+                      <span className="ph-badge ph-badge-partially-collected">Partially Collected</span>
+                    )}
+                    {row.status === "COLLECTED" && (
+                      <span className="ph-badge ph-badge-collected">Collected</span>
+                    )}
+                    {row.status === "PERMANENT" && (
+                      <span className="ph-badge ph-badge-permanent">Permanent</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="ph-mobile-card-body">
+                  <div className="ph-mobile-card-field">
+                    <span className="ph-mobile-card-label">Candidate Name</span>
+                    <span className="ph-mobile-card-val" style={{ fontWeight: 700 }}>
+                      {row.items.length === 0
+                        ? "—"
+                        : row.items.length === 1
+                          ? row.items[0].candidateName
+                          : `${row.items[0].candidateName} (+${row.items.length - 1} more)`}
+                    </span>
+                    {row.items[0] && (
+                      <small style={{ color: "#64748b" }}>
+                        📘 {row.items[0].passportNumber || "No Passport"}
+                      </small>
+                    )}
+                  </div>
+                  <div className="ph-mobile-card-field">
+                    <span className="ph-mobile-card-label">Taker Details</span>
+                    <span className="ph-mobile-card-val">{row.takerName}</span>
+                    <small style={{ color: "#64748b" }}>{row.takerPhone}</small>
+                  </div>
+                  <div className="ph-mobile-card-field">
+                    <span className="ph-mobile-card-label">Passports</span>
+                    <span className="ph-mobile-card-val">{row.counts.total} Candidate(s)</span>
+                    <small style={{ color: "#64748b" }}>{row.passportsSummary}</small>
+                  </div>
+                  <div className="ph-mobile-card-field">
+                    <span className="ph-mobile-card-label">Taken At</span>
+                    <span className="ph-mobile-card-val">{formatDate(row.takenAt)}</span>
+                  </div>
+                  <div className="ph-mobile-card-field">
+                    <span className="ph-mobile-card-label">Expected Return</span>
+                    <span className="ph-mobile-card-val">{formatDate(row.expectedReturn)}</span>
+                  </div>
+                </div>
+
+                <div className="ph-mobile-actions">
+                  <button
+                    type="button"
+                    className="ph-action-btn ph-action-btn-details"
+                    onClick={() => setViewHandover(row)}
+                  >
+                    <Eye size={13} /> Details
+                  </button>
+                  {row.handoverMode !== "PERMANENT" && row.status !== "COLLECTED" && (
+                    <button
+                      type="button"
+                      className="ph-action-btn ph-action-btn-collect"
+                      onClick={() => setCollectHandover(row)}
+                    >
+                      <CheckCircle2 size={13} /> Collect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ph-action-btn ph-action-btn-delete"
+                    disabled={deletingId === row.id}
+                    onClick={() => handleDelete(row.id)}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
         {/* 5. Standard Pagination Footer */}
         <div className="country-design-pagination">
           <span>{totalCount} Total Handovers</span>
@@ -594,6 +726,7 @@ export function PassportHandoverPage() {
       {/* CREATE HANDOVER MODAL */}
       {isCreateOpen && (
         <CreateHandoverModal
+          isSuperAdmin={isSuperAdmin}
           onClose={() => setIsCreateOpen(false)}
           onSuccess={() => {
             setIsCreateOpen(false);
@@ -641,6 +774,13 @@ type SelectedApp = {
   expectedReturn?: string;
   takenReason?: string;
   returnDate?: string;
+  isTransfer?: boolean;
+  transferFrom?: {
+    handoverNo: string;
+    takerName: string;
+    takerPhone: string;
+    takenReason?: string;
+  };
 };
 
 type SingleEntryForm = {
@@ -648,18 +788,30 @@ type SingleEntryForm = {
   candidateId: string;
   candidateName: string;
   passportNumber: string;
+  phone?: string;
+  candidateNo?: string;
   expectedReturn: string;
   takenReason: string;
   returnDate: string;
   searchQuery: string;
+  searchResults?: CandidateSearchResult[];
+  isTransfer?: boolean;
+  transferFrom?: {
+    handoverNo: string;
+    takerName: string;
+    takerPhone: string;
+    takenReason?: string;
+  };
 };
 
 function CreateHandoverModal({
   onClose,
   onSuccess,
+  isSuperAdmin = true,
 }: {
   onClose: () => void;
   onSuccess: () => void;
+  isSuperAdmin?: boolean;
 }) {
   const [handoverType, setHandoverType] = useState<"SINGLE" | "GROUP">("GROUP");
   const [handoverMode, setHandoverMode] = useState<"TEMPORARY" | "PERMANENT">("TEMPORARY");
@@ -692,14 +844,16 @@ function CreateHandoverModal({
   ]);
 
   const [submitting, setSubmitting] = useState(false);
+  const [searching, setSearching] = useState(false);
 
-  // Search candidate by passport in Group Mode
+  // Search candidate by passport, name, or phone in Group Mode
   const handleSearchCandidates = async (query: string) => {
     if (!query || query.trim().length < 2) {
       setSearchResults([]);
       return;
     }
     try {
+      setSearching(true);
       const res = await fetch(
         `/api/passport-handover/search?q=${encodeURIComponent(query.trim())}`
       );
@@ -708,31 +862,86 @@ function CreateHandoverModal({
       setSearchResults(json.candidates || []);
     } catch (e) {
       console.error(e);
+    } finally {
+      setSearching(false);
     }
   };
 
-  const addGroupCandidate = (cand: CandidateSearchResult) => {
+  const handleAddFromSearch = async () => {
+    const q = searchPassportQuery.trim();
+    if (!q) return;
+
+    if (searchResults.length === 1) {
+      addGroupCandidate(searchResults[0], searchResults[0].isHandedOut);
+      return;
+    }
+
+    try {
+      setSearching(true);
+      const res = await fetch(
+        `/api/passport-handover/search?q=${encodeURIComponent(q)}`
+      );
+      if (!res.ok) throw new Error("Search failed");
+      const json = await res.json();
+      const list: CandidateSearchResult[] = json.candidates || [];
+      setSearchResults(list);
+      if (list.length === 1) {
+        addGroupCandidate(list[0], list[0].isHandedOut);
+      } else if (list.length === 0) {
+        toast.error(`No candidate found matching "${q}"`);
+      }
+    } catch (e: any) {
+      toast.error(e?.message || "Search failed");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const addGroupCandidate = (cand: CandidateSearchResult, forceTransfer: boolean = false) => {
     if (selectedApps.some((a) => a.candidateId === cand.candidateId)) {
       toast.warning("Candidate is already added.");
       return;
     }
-    if (cand.isHandedOut) {
+    if (cand.isHandedOut && !forceTransfer) {
       toast.error(
-        `Passport ${cand.passportNumber} is already handed out to ${cand.activeHandover?.takerName}!`
+        `Passport ${cand.passportNumber} is currently out with ${cand.activeHandover?.takerName || "another person"}! Use "Transfer Custody" to re-assign it.`
       );
       return;
     }
+    const passportVal = cand.passportNumber === "N/A" ? "" : cand.passportNumber;
     setSelectedApps((prev) => [
       ...prev,
       {
         candidateId: cand.candidateId,
         candidateName: cand.fullName,
-        passportNumber: cand.passportNumber,
+        passportNumber: passportVal,
         phone: cand.phone,
+        isTransfer: forceTransfer || Boolean(cand.isHandedOut),
+        transferFrom: cand.isHandedOut && cand.activeHandover
+          ? {
+              handoverNo: cand.activeHandover.handoverNo,
+              takerName: cand.activeHandover.takerName,
+              takerPhone: cand.activeHandover.takerPhone,
+              takenReason: cand.activeHandover.takenReason,
+            }
+          : undefined,
       },
     ]);
     setSearchPassportQuery("");
     setSearchResults([]);
+    if (cand.isHandedOut || forceTransfer) {
+      toast.info(`Selected ${cand.fullName} for Direct Chain Transfer`);
+    } else {
+      toast.success(`Selected ${cand.fullName}`);
+    }
+  };
+
+  const updateGroupAppPassport = (candidateId: string, passportNumber: string) => {
+    setSelectedApps((prev) =>
+      prev.map((app) =>
+        app.candidateId === candidateId ? { ...app, passportNumber } : app
+      )
+    );
   };
 
   const removeGroupApp = (candidateId: string) => {
@@ -748,10 +957,13 @@ function CreateHandoverModal({
         candidateId: "",
         candidateName: "",
         passportNumber: "",
+        phone: "",
+        candidateNo: "",
         expectedReturn: "",
         takenReason: "",
         returnDate: "",
         searchQuery: "",
+        searchResults: [],
       },
     ]);
   };
@@ -769,27 +981,18 @@ function CreateHandoverModal({
 
   const searchSingleCandidate = async (index: number, query: string) => {
     updateSingleEntry(index, { searchQuery: query });
-    if (!query || query.trim().length < 2) return;
+    if (!query || query.trim().length < 2) {
+      updateSingleEntry(index, { searchResults: [] });
+      return;
+    }
 
     try {
       const res = await fetch(
         `/api/passport-handover/search?q=${encodeURIComponent(query.trim())}`
       );
       const json = await res.json();
-      const firstMatch: CandidateSearchResult | undefined = json.candidates?.[0];
-      if (firstMatch) {
-        if (firstMatch.isHandedOut) {
-          toast.error(
-            `Passport ${firstMatch.passportNumber} is already handed out to ${firstMatch.activeHandover?.takerName}!`
-          );
-        } else {
-          updateSingleEntry(index, {
-            candidateId: firstMatch.candidateId,
-            candidateName: firstMatch.fullName,
-            passportNumber: firstMatch.passportNumber,
-          });
-        }
-      }
+      const list: CandidateSearchResult[] = json.candidates || [];
+      updateSingleEntry(index, { searchResults: list });
     } catch (e) {
       console.error(e);
     }
@@ -818,6 +1021,7 @@ function CreateHandoverModal({
         expectedReturn: handoverMode === "TEMPORARY" ? groupExpectedReturn || null : null,
         takenReason: groupTakenReason || null,
         returnDate: handoverMode === "TEMPORARY" ? groupReturnDate || null : null,
+        isTransfer: Boolean(app.isTransfer),
       }));
     } else {
       const validEntries = singleEntries.filter(
@@ -834,8 +1038,14 @@ function CreateHandoverModal({
         expectedReturn: handoverMode === "TEMPORARY" ? entry.expectedReturn || null : null,
         takenReason: entry.takenReason || null,
         returnDate: handoverMode === "TEMPORARY" ? entry.returnDate || null : null,
+        isTransfer: Boolean(entry.isTransfer),
       }));
     }
+
+    const hasAnyTransfer =
+      handoverType === "GROUP"
+        ? selectedApps.some((app) => app.isTransfer)
+        : singleEntries.some((entry) => entry.isTransfer);
 
     try {
       setSubmitting(true);
@@ -848,6 +1058,7 @@ function CreateHandoverModal({
         expectedReturn: handoverMode === "TEMPORARY" ? groupExpectedReturn || null : null,
         takenReason: handoverType === "GROUP" ? groupTakenReason || null : null,
         returnDate: handoverMode === "TEMPORARY" ? groupReturnDate || null : null,
+        allowTransfer: hasAnyTransfer,
         items: itemsPayload,
       };
 
@@ -1065,26 +1276,66 @@ function CreateHandoverModal({
             {handoverType === "GROUP" && (
               <>
                 <div className="ph-field-wrap" style={{ position: "relative" }}>
-                  <label>Search by Passport No</label>
+                  <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>Search Candidate</span>
+                    <span style={{ fontSize: "11px", fontWeight: "normal", color: "#64748b" }}>
+                      (Passport No, Name, or Phone)
+                    </span>
+                  </label>
                   <div className="ph-search-add-bar">
                     <input
                       type="text"
                       className="ph-input"
-                      placeholder="Enter passport no to search"
+                      placeholder={
+                        isSuperAdmin
+                          ? "Search by passport no, candidate name, or phone number..."
+                          : "Search by passport no, candidate name, or phone (your desk only)..."
+                      }
                       value={searchPassportQuery}
                       onChange={(e) => {
                         setSearchPassportQuery(e.target.value);
                         handleSearchCandidates(e.target.value);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddFromSearch();
+                        }
+                      }}
                     />
                     <button
                       type="button"
                       className="ph-btn-add"
-                      onClick={() => handleSearchCandidates(searchPassportQuery)}
+                      disabled={searching}
+                      onClick={handleAddFromSearch}
                     >
-                      Add
+                      {searching ? "Searching..." : "Add"}
                     </button>
                   </div>
+
+                  {!searching && searchPassportQuery.trim().length >= 2 && searchResults.length === 0 && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "100%",
+                        left: 0,
+                        right: 0,
+                        background: "#fff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "8px",
+                        boxShadow: "0 8px 16px rgba(0,0,0,0.1)",
+                        zIndex: 25,
+                        padding: "12px 14px",
+                        marginTop: "4px",
+                        fontSize: "12px",
+                        color: "#64748b",
+                      }}
+                    >
+                      {isSuperAdmin
+                        ? `No candidate found matching "${searchPassportQuery}".`
+                        : `No candidate found on your desk matching "${searchPassportQuery}". (Note: Processing Officers can only handover candidates assigned to their desk).`}
+                    </div>
+                  )}
 
                   {searchResults.length > 0 && (
                     <div
@@ -1097,8 +1348,8 @@ function CreateHandoverModal({
                         border: "1px solid #cbd5e1",
                         borderRadius: "8px",
                         boxShadow: "0 8px 16px rgba(0,0,0,0.1)",
-                        zIndex: 20,
-                        maxHeight: "200px",
+                        zIndex: 25,
+                        maxHeight: "220px",
                         overflowY: "auto",
                         marginTop: "4px",
                       }}
@@ -1106,33 +1357,88 @@ function CreateHandoverModal({
                       {searchResults.map((cand) => (
                         <div
                           key={cand.candidateId}
-                          onClick={() => addGroupCandidate(cand)}
+                          onClick={() => addGroupCandidate(cand, cand.isHandedOut)}
                           style={{
                             padding: "10px 14px",
-                            cursor: cand.isHandedOut ? "not-allowed" : "pointer",
+                            cursor: "pointer",
                             borderBottom: "1px solid #f1f5f9",
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "space-between",
-                            opacity: cand.isHandedOut ? 0.6 : 1,
+                            background: cand.isHandedOut ? "#fffbeb" : "#fff",
+                            transition: "background 0.15s ease",
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.background = cand.isHandedOut ? "#fef3c7" : "#f0f7ff";
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.background = cand.isHandedOut ? "#fffbeb" : "#fff";
                           }}
                         >
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: "13px" }}>
-                              {cand.fullName}
+                            <div style={{ fontWeight: 600, fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+                              <span>{cand.fullName}</span>
+                              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 400 }}>({cand.candidateNo})</span>
+                              {cand.isHandedOut && (
+                                <span style={{ fontSize: "10px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", padding: "1px 6px", borderRadius: "4px", fontWeight: 700 }}>
+                                  Currently Out
+                                </span>
+                              )}
                             </div>
-                            <div style={{ fontSize: "12px", color: "#64748b" }}>
-                              Passport: {cand.passportNumber} · Phone: {cand.phone}
+                            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                              <span>📘 Passport: <b style={{ color: cand.passportNumber === "N/A" ? "#e11d48" : "#0f172a" }}>{cand.passportNumber}</b></span>
+                              <span>·</span>
+                              <span>📞 Phone: {cand.phone || "N/A"}</span>
+                              <span>·</span>
+                              <span>🌐 {cand.country}</span>
                             </div>
+                            {cand.isHandedOut && cand.activeHandover && (
+                              <div style={{ fontSize: "11px", color: "#b45309", marginTop: "3px" }}>
+                                Out with: <b>{cand.activeHandover.takerName}</b> ({cand.activeHandover.handoverNo}) · Reason: <i>{cand.activeHandover.takenReason || "In Transit"}</i>
+                              </div>
+                            )}
                           </div>
                           {cand.isHandedOut ? (
-                            <span style={{ fontSize: "11px", color: "#ef4444", fontWeight: 600 }}>
-                              Already Out
-                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addGroupCandidate(cand, true);
+                              }}
+                              style={{
+                                fontSize: "11px",
+                                color: "#b45309",
+                                fontWeight: 700,
+                                background: "#fef3c7",
+                                border: "1px solid #f59e0b",
+                                padding: "5px 10px",
+                                borderRadius: "6px",
+                                cursor: "pointer",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                whiteSpace: "nowrap",
+                              }}
+                              title="Directly transfer custody to new taker without prior collection"
+                            >
+                              <ArrowRightLeft size={12} /> Transfer Custody
+                            </button>
                           ) : (
-                            <span style={{ fontSize: "12px", color: "#007aff", fontWeight: 600 }}>
+                            <button
+                              type="button"
+                              style={{
+                                fontSize: "12px",
+                                color: "#0284c7",
+                                fontWeight: 600,
+                                background: "#f0f9ff",
+                                border: "1px solid #bae6fd",
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                cursor: "pointer",
+                              }}
+                            >
                               + Select
-                            </span>
+                            </button>
                           )}
                         </div>
                       ))}
@@ -1146,18 +1452,61 @@ function CreateHandoverModal({
                       Selected Applications ({selectedApps.length})
                     </div>
                     {selectedApps.map((app) => (
-                      <div key={app.candidateId} className="ph-selected-app-card">
-                        <div>
-                          <div className="ph-app-name">{app.candidateName}</div>
-                          <div className="ph-app-passport">Passport: {app.passportNumber}</div>
+                      <div key={app.candidateId} className="ph-selected-app-card" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                          <div style={{ flex: 1 }}>
+                            <div className="ph-app-name" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <span>{app.candidateName}</span>
+                              {app.phone && (
+                                <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 400 }}>
+                                  📞 {app.phone}
+                                </span>
+                              )}
+                              {app.isTransfer && (
+                                <span style={{ fontSize: "10px", background: "#fef3c7", color: "#b45309", border: "1px solid #fde68a", padding: "1px 6px", borderRadius: "4px", fontWeight: 700 }}>
+                                  🔄 Chain Transfer
+                                </span>
+                              )}
+                            </div>
+                            <div className="ph-app-passport" style={{ marginTop: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
+                              <span>Passport:</span>
+                              {app.passportNumber && app.passportNumber !== "N/A" ? (
+                                <b style={{ color: "#0f172a" }}>{app.passportNumber}</b>
+                              ) : (
+                                <input
+                                  type="text"
+                                  placeholder="Enter passport number"
+                                  value={app.passportNumber === "N/A" ? "" : app.passportNumber}
+                                  onChange={(e) => updateGroupAppPassport(app.candidateId, e.target.value)}
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: "12px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "4px",
+                                    width: "160px",
+                                  }}
+                                  required
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="ph-btn-remove-app"
+                            onClick={() => removeGroupApp(app.candidateId)}
+                          >
+                            ×
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          className="ph-btn-remove-app"
-                          onClick={() => removeGroupApp(app.candidateId)}
-                        >
-                          ×
-                        </button>
+
+                        {app.isTransfer && app.transferFrom && (
+                          <div style={{ padding: "6px 10px", background: "#fef3c7", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "11px", color: "#92400e", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <ArrowRightLeft size={13} style={{ flexShrink: 0 }} />
+                            <span>
+                              <b>Direct Transfer:</b> Currently outside with <b>{app.transferFrom.takerName}</b> ({app.transferFrom.handoverNo}). Custody will be closed there and directly reassigned to <b>{takerName || "the new taker"}</b>.
+                            </span>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1208,18 +1557,196 @@ function CreateHandoverModal({
                       )}
                     </div>
 
-                    <div className="ph-field-wrap" style={{ marginBottom: "12px" }}>
-                      <label>Search by Passport No</label>
+                    <div className="ph-field-wrap" style={{ marginBottom: "12px", position: "relative" }}>
+                      <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span>Search Candidate</span>
+                        <span style={{ fontSize: "11px", fontWeight: "normal", color: "#64748b" }}>
+                          (Passport No, Name, or Phone)
+                        </span>
+                      </label>
                       <input
                         type="text"
                         className="ph-input"
-                        placeholder="Enter passport no to search"
+                        placeholder={
+                          isSuperAdmin
+                            ? "Search by passport no, candidate name, or phone number..."
+                            : "Search by passport no, candidate name, or phone (your desk only)..."
+                        }
                         value={entry.searchQuery}
                         onChange={(e) => searchSingleCandidate(idx, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                          }
+                        }}
                       />
+
+                      {entry.searchResults && entry.searchResults.length === 0 && entry.searchQuery.trim().length >= 2 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            top: "100%",
+                            left: 0,
+                            right: 0,
+                            background: "#fff",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "8px",
+                            boxShadow: "0 8px 16px rgba(0,0,0,0.1)",
+                            zIndex: 25,
+                            padding: "10px 12px",
+                            marginTop: "4px",
+                            fontSize: "12px",
+                            color: "#64748b",
+                          }}
+                        >
+                          {isSuperAdmin
+                            ? `No candidate found matching "${entry.searchQuery}".`
+                            : `No candidate found on your desk matching "${entry.searchQuery}". (Note: Processing Officers can only handover candidates assigned to their desk).`}
+                        </div>
+                      )}
+
+                      {entry.searchResults && entry.searchResults.length > 0 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            top: "100%",
+                            left: 0,
+                            right: 0,
+                            background: "#fff",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "8px",
+                            boxShadow: "0 8px 16px rgba(0,0,0,0.1)",
+                            zIndex: 25,
+                            maxHeight: "200px",
+                            overflowY: "auto",
+                            marginTop: "4px",
+                          }}
+                        >
+                          {entry.searchResults.map((cand) => (
+                            <div
+                              key={cand.candidateId}
+                              onClick={() => {
+                                updateSingleEntry(idx, {
+                                  candidateId: cand.candidateId,
+                                  candidateName: cand.fullName,
+                                  passportNumber: cand.passportNumber === "N/A" ? "" : cand.passportNumber,
+                                  phone: cand.phone,
+                                  candidateNo: cand.candidateNo,
+                                  searchQuery: `${cand.fullName} (${cand.passportNumber || "No Passport"})`,
+                                  searchResults: [],
+                                  isTransfer: cand.isHandedOut,
+                                  transferFrom: cand.isHandedOut && cand.activeHandover
+                                    ? {
+                                        handoverNo: cand.activeHandover.handoverNo,
+                                        takerName: cand.activeHandover.takerName,
+                                        takerPhone: cand.activeHandover.takerPhone,
+                                        takenReason: cand.activeHandover.takenReason,
+                                      }
+                                    : undefined,
+                                });
+                                if (cand.isHandedOut) {
+                                  toast.info(`Selected ${cand.fullName} for Direct Chain Transfer`);
+                                } else {
+                                  toast.success(`Selected ${cand.fullName}`);
+                                }
+                              }}
+                              style={{
+                                padding: "8px 12px",
+                                cursor: "pointer",
+                                borderBottom: "1px solid #f1f5f9",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                background: cand.isHandedOut ? "#fffbeb" : "#fff",
+                                transition: "background 0.15s ease",
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.background = cand.isHandedOut ? "#fef3c7" : "#f0f7ff";
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.background = cand.isHandedOut ? "#fffbeb" : "#fff";
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontWeight: 600, fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
+                                  <span>{cand.fullName}</span>
+                                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 400 }}>({cand.candidateNo})</span>
+                                  {cand.isHandedOut && (
+                                    <span style={{ fontSize: "10px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", padding: "1px 6px", borderRadius: "4px", fontWeight: 700 }}>
+                                      Currently Out
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                  Passport: <b>{cand.passportNumber}</b> · Phone: {cand.phone || "N/A"} · {cand.country}
+                                </div>
+                                {cand.isHandedOut && cand.activeHandover && (
+                                  <div style={{ fontSize: "11px", color: "#b45309", marginTop: "2px" }}>
+                                    With: <b>{cand.activeHandover.takerName}</b> ({cand.activeHandover.handoverNo}) · Reason: <i>{cand.activeHandover.takenReason || "In Transit"}</i>
+                                  </div>
+                                )}
+                              </div>
+                              {cand.isHandedOut ? (
+                                <span style={{ fontSize: "11px", color: "#b45309", fontWeight: 700, background: "#fef3c7", border: "1px solid #f59e0b", padding: "3px 8px", borderRadius: "6px", display: "flex", alignItems: "center", gap: "4px" }}>
+                                  <ArrowRightLeft size={11} /> Transfer Custody
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: "11px", color: "#007aff", fontWeight: 600 }}>
+                                  + Select
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       {entry.candidateName && (
-                        <div style={{ fontSize: "12px", color: "#059669", marginTop: "4px" }}>
-                          ✓ Selected: <b>{entry.candidateName}</b> (Passport: {entry.passportNumber})
+                        <div style={{ fontSize: "12px", color: "#059669", marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <span>✓ Selected: <b>{entry.candidateName}</b></span>
+                            <span>·</span>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              Passport:{" "}
+                              {entry.passportNumber ? (
+                                <b style={{ color: "#0f172a" }}>{entry.passportNumber}</b>
+                              ) : (
+                                <input
+                                  type="text"
+                                  placeholder="Enter passport no"
+                                  value={entry.passportNumber}
+                                  onChange={(e) => updateSingleEntry(idx, { passportNumber: e.target.value })}
+                                  style={{
+                                    padding: "2px 6px",
+                                    fontSize: "12px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "4px",
+                                    width: "120px",
+                                  }}
+                                  required
+                                />
+                              )}
+                            </span>
+                            {entry.phone && (
+                              <>
+                                <span>·</span>
+                                <span style={{ color: "#64748b" }}>📞 {entry.phone}</span>
+                              </>
+                            )}
+                            {entry.isTransfer && (
+                              <span style={{ fontSize: "10px", background: "#fef3c7", color: "#b45309", border: "1px solid #fde68a", padding: "1px 6px", borderRadius: "4px", fontWeight: 700 }}>
+                                🔄 Chain Transfer
+                              </span>
+                            )}
+                          </div>
+
+                          {entry.isTransfer && entry.transferFrom && (
+                            <div style={{ padding: "6px 10px", background: "#fef3c7", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "11px", color: "#92400e", display: "flex", alignItems: "center", gap: "6px" }}>
+                              <ArrowRightLeft size={13} style={{ flexShrink: 0 }} />
+                              <span>
+                                <b>Chain Transfer:</b> Currently outside with <b>{entry.transferFrom.takerName}</b> ({entry.transferFrom.handoverNo}). Custody will be closed there and directly reassigned to <b>{takerName || "the new taker"}</b>.
+                              </span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1538,6 +2065,21 @@ function ViewHandoverModal({
           </div>
 
           {/* Passports List */}
+          {handover.remarks && (
+            <div
+              style={{
+                marginBottom: "16px",
+                padding: "10px 14px",
+                background: "#f0f9ff",
+                border: "1px solid #bae6fd",
+                borderRadius: "8px",
+                fontSize: "12px",
+                color: "#0369a1",
+              }}
+            >
+              <b>Dispatch Remarks & Custody Trail:</b> {handover.remarks}
+            </div>
+          )}
           <h3 style={{ fontSize: "13px", fontWeight: 700, marginBottom: "10px", textTransform: "uppercase", color: "#475569" }}>
             Included Passports ({handover.items.length})
           </h3>
@@ -1569,7 +2111,14 @@ function ViewHandoverModal({
                     </td>
                     <td>
                       {item.status === "COLLECTED" ? (
-                        <span className="ph-badge ph-badge-collected">Collected</span>
+                        <div>
+                          <span className="ph-badge ph-badge-collected">Collected</span>
+                          {item.returnRemarks && (
+                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", maxWidth: "220px", lineHeight: 1.3 }}>
+                              {item.returnRemarks}
+                            </div>
+                          )}
+                        </div>
                       ) : item.status === "PERMANENT" ? (
                         <span className="ph-badge ph-badge-permanent">Permanent</span>
                       ) : (

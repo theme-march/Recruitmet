@@ -864,7 +864,7 @@ export function GeneralSettingsPage() {
                     type="text"
                     value={form.companyName}
                     onChange={(e) => handleChange("companyName", e.target.value)}
-                    placeholder="e.g. Orbit Overseas Ltd."
+                    placeholder="e.g. Orbit Overseas Recruitment"
                     style={{
                       width: "100%",
                       height: "38px",
@@ -877,18 +877,18 @@ export function GeneralSettingsPage() {
                       outline: "none",
                     }}
                   />
-                  <small style={{ color: "#8e8e93", fontSize: "11px" }}>Used on official money receipts and generated CVs.</small>
+                  <small style={{ color: "#8e8e93", fontSize: "11px" }}>Printed on official Money Receipts, Master Statements, and dossiers.</small>
                 </div>
 
                 <div>
                   <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
-                    Company Phone / Hotline
+                    Govt. Approved RL No (Recruiting License)
                   </label>
                   <input
                     type="text"
-                    value={form.companyPhone}
-                    onChange={(e) => handleChange("companyPhone", e.target.value)}
-                    placeholder="e.g. +880 1711-000000"
+                    value={form.rlNumber || ""}
+                    onChange={(e) => handleChange("rlNumber", e.target.value)}
+                    placeholder="e.g. RL-1284"
                     style={{
                       width: "100%",
                       height: "38px",
@@ -901,6 +901,7 @@ export function GeneralSettingsPage() {
                       outline: "none",
                     }}
                   />
+                  <small style={{ color: "#8e8e93", fontSize: "11px" }}>Official BMET RL number printed on Money Receipts &amp; Statements.</small>
                 </div>
               </div>
 
@@ -930,11 +931,13 @@ export function GeneralSettingsPage() {
 
                 <div>
                   <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
-                    Head Office City / State
+                    Company Phone / Hotline
                   </label>
                   <input
                     type="text"
-                    defaultValue="Dhaka, Bangladesh"
+                    value={form.companyPhone}
+                    onChange={(e) => handleChange("companyPhone", e.target.value)}
+                    placeholder="e.g. +880 1700-000000"
                     style={{
                       width: "100%",
                       height: "38px",
@@ -947,6 +950,7 @@ export function GeneralSettingsPage() {
                       outline: "none",
                     }}
                   />
+                  <small style={{ color: "#8e8e93", fontSize: "11px" }}>Contact number printed on official receipts.</small>
                 </div>
               </div>
 

@@ -28,8 +28,11 @@ async function DELETEHandler(request: Request) {
     await prisma.$transaction(async tx => {
       const role = await tx.role.findUnique({ where: { id: roleId }, include: { _count: { select: { users: true } } } });
       if (!role) throw new AppError("NOT_FOUND", "Role not found.", 404);
-      if (toAppRole(role.name) !== "CUSTOM") throw new AppError("PROTECTED_ROLE", "Default and portal roles cannot be deleted.", 403);
+      if (["SUPER_ADMIN", "AGENT", "PROCESSING_OFFICER", "ACCOUNTS", "CALL_CENTER"].includes(toAppRole(role.name))) {
+        throw new AppError("PROTECTED_ROLE", "Standard predefined roles cannot be deleted.", 403);
+      }
       if (role._count.users) throw new AppError("ROLE_IN_USE", "Reassign every user before deleting this role.", 409);
+      await tx.rolePermission.deleteMany({ where: { roleId } });
       await tx.role.delete({ where: { id: roleId } });
       await tx.auditLog.create({ data: { userId: session.userId, module: "Administration", recordId: roleId, action: "DELETE_ROLE", oldValue: { name: role.name }, correlationId: crypto.randomUUID() } });
     });

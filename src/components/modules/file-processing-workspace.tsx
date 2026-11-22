@@ -31,6 +31,7 @@ import {
   History,
   LayoutGrid,
   Loader2,
+  Lock,
   Mail,
   MapPin,
   MessageCircle,
@@ -51,12 +52,14 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Tag,
   Upload,
   UploadCloud,
   User,
   UserCheck,
   Users,
   X,
+  XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -65,6 +68,7 @@ import { toast } from "sonner";
 import { CandidateProfileImageField } from "@/components/modules/candidate-profile-image-field";
 import { MoneyReceiptModal, type ReceiptData, type ReceiptItem, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { DocumentViewerModal, type DocumentViewerData } from "@/components/modals/document-viewer-modal";
+import { TransferHistoryModal } from "@/components/modules/transfer-history-modal";
 import {
   MASTER_STAGES,
   getStageIcon,
@@ -308,6 +312,19 @@ type ProcessingFileData = {
       fileData?: string;
       authorRole?: string;
       createdAt?: string;
+      requestedDiscount?: number;
+      reason?: string;
+      currentPackage?: number;
+      currentDiscount?: number;
+      requestedById?: string;
+      requestedByName?: string;
+      requestedAt?: string;
+      decision?: string;
+      approvedDiscount?: number;
+      adminNote?: string;
+      reviewedBy?: string;
+      reviewedAt?: string;
+      [key: string]: any;
     };
     completedBy?: string;
     createdAt: string;
@@ -320,6 +337,23 @@ type ProcessingFileData = {
   dueAmount?: number;
   advanceAmount?: number;
   demandQuotaRate?: number;
+  activeTransfer?: {
+    id: string;
+    fileId: string | null;
+    fileNo: string | null;
+    candidateId: string;
+    candidateNo: string | null;
+    candidateName: string | null;
+    senderId: string;
+    senderName: string;
+    recipientId: string | null;
+    recipientName: string | null;
+    isPool: boolean;
+    status: string;
+    reason: string | null;
+    createdAt: string;
+  } | null;
+  transferHistory?: any[];
 };
 
 const saudiStages = [
@@ -451,7 +485,7 @@ export function FileProcessingWorkspace({
   fileId?: string;
   initialData?: ProcessingFileData;
 } = {}) {
-  const { allows } = useAccess();
+  const { allows, isSuperAdmin, isAccountant, userId } = useAccess();
   const paymentRequest = usePaymentRequest();
   const queryClient = useQueryClient();
   const params = useParams();
@@ -460,11 +494,21 @@ export function FileProcessingWorkspace({
   const searchParams = useSearchParams();
   const stageParam = searchParams.get("stage") || searchParams.get("step") || searchParams.get("tab");
 
-  // Navigation & View Modes (Default to interactive "pipeline" so staff can immediately work on processing stages)
+  // Navigation & View Modes (Default to interactive "pipeline" for operations, but default to "dossier" for Accounts & Cashier)
   const viewParam = searchParams.get("view");
   const [mainView, setMainView] = useState<"dossier" | "pipeline" | "ledger" | "timeline">(
-    viewParam === "dossier" || viewParam === "ledger" || viewParam === "timeline" ? viewParam : "pipeline"
+    isAccountant
+      ? (viewParam === "ledger" ? "ledger" : viewParam === "timeline" ? "timeline" : "dossier")
+      : (viewParam === "dossier" || viewParam === "ledger" || viewParam === "timeline" ? viewParam : "pipeline")
   );
+
+  // Accounts & Cashier should never be on "pipeline" view
+  useEffect(() => {
+    if (isAccountant && mainView === "pipeline") {
+      setMainView(viewParam === "ledger" ? "ledger" : "dossier");
+    }
+  }, [isAccountant, mainView, viewParam]);
+
   const [activeTab, setActiveTab] = useState<string>("Passport Entry");
   const [activeDossierSection, setActiveDossierSection] = useState<string>("all");
   
@@ -479,6 +523,15 @@ export function FileProcessingWorkspace({
   const [removeBioPhoto, setRemoveBioPhoto] = useState(false);
   const [deductionAmount, setDeductionAmount] = useState(20000);
   const [actionLoading, setActionLoading] = useState(false);
+
+  // Counter Cashier Direct Collection state
+  const [showCollectModal, setShowCollectModal] = useState(false);
+  const [collectAmount, setCollectAmount] = useState<number>(0);
+  const [collectType, setCollectType] = useState<string>("First Payment (Medical Deposit)");
+  const [collectMethod, setCollectMethod] = useState<string>("Cash at Office");
+  const [collectRef, setCollectRef] = useState<string>("");
+  const [collectNotes, setCollectNotes] = useState<string>("");
+  const [isCollectingPayment, setIsCollectingPayment] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
   const [activeReceiptsList, setActiveReceiptsList] = useState<ReceiptData[]>([]);
   const [activeReceiptIndex, setActiveReceiptIndex] = useState<number>(0);
@@ -489,6 +542,11 @@ export function FileProcessingWorkspace({
   const [pkgDraftTitle, setPkgDraftTitle] = useState<string>("");
   const [savingPackage, setSavingPackage] = useState(false);
   const [countryPackagesList, setCountryPackagesList] = useState<Array<{ id: string; name: string; price: number; description?: string | null; isDefault: boolean }>>([]);
+  const [showDiscountRequestModal, setShowDiscountRequestModal] = useState(false);
+  const [discountRequestAmount, setDiscountRequestAmount] = useState<number | "">("");
+  const [discountRequestReason, setDiscountRequestReason] = useState("");
+  const [submittingDiscountRequest, setSubmittingDiscountRequest] = useState(false);
+  const [reviewingDiscount, setReviewingDiscount] = useState(false);
   const [newNote, setNewNote] = useState("");
   const [noteTitle, setNoteTitle] = useState("");
   const [notePrice, setNotePrice] = useState("");
@@ -633,6 +691,105 @@ export function FileProcessingWorkspace({
       toast.error(err.message || "Failed to save package");
     } finally {
       setSavingPackage(false);
+    }
+  };
+
+  const handleOpenDiscountRequestModal = () => {
+    setDiscountRequestAmount("");
+    setDiscountRequestReason("");
+    setShowDiscountRequestModal(true);
+  };
+
+  const handleSubmitDiscountRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = Number(discountRequestAmount) || 0;
+    if (amount <= 0) {
+      toast.error("Please enter a valid discount amount in BDT.");
+      return;
+    }
+    if (!discountRequestReason.trim()) {
+      toast.error("Please provide a reason or justification for Super Admin.");
+      return;
+    }
+
+    setSubmittingDiscountRequest(true);
+    try {
+      const res = await fetch(`/api/files/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "request-discount",
+          requestedDiscount: amount,
+          reason: discountRequestReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.message || "Failed to submit discount request");
+      toast.success("Discount request submitted to Super Admin successfully!");
+      setShowDiscountRequestModal(false);
+      setDiscountRequestAmount("");
+      setDiscountRequestReason("");
+      void queryClient.invalidateQueries({ queryKey: ["file-processing-workspace", id] });
+      await query.refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to submit discount request");
+    } finally {
+      setSubmittingDiscountRequest(false);
+    }
+  };
+
+  const handleReviewDiscount = async (requestId: string, decision: "APPROVE" | "REJECT") => {
+    if (decision === "APPROVE" && !window.confirm("Are you sure you want to approve this discount request and apply it to the candidate's contract package?")) {
+      return;
+    }
+    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
+      return;
+    }
+
+    setReviewingDiscount(true);
+    try {
+      const res = await fetch(`/api/files/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review-discount-request",
+          requestId,
+          decision,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.message || "Failed to process discount request");
+      toast.success(decision === "APPROVE" ? "Discount approved and applied successfully!" : "Discount request declined.");
+      void queryClient.invalidateQueries({ queryKey: ["file-processing-workspace", id] });
+      void queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["payment-collection"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-data"] });
+      await query.refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to review discount");
+    } finally {
+      setReviewingDiscount(false);
+    }
+  };
+
+  const handleCancelDiscountRequest = async (requestId: string) => {
+    if (!window.confirm("Cancel this pending discount request?")) return;
+    try {
+      const res = await fetch(`/api/files/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "cancel-discount-request",
+          requestId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.message || "Failed to cancel request");
+      toast.success("Discount request cancelled.");
+      void queryClient.invalidateQueries({ queryKey: ["file-processing-workspace", id] });
+      await query.refetch();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to cancel request");
     }
   };
 
@@ -980,7 +1137,89 @@ export function FileProcessingWorkspace({
       setAttachedFiles((prev) => ({ ...mapped, ...prev }));
     }
   }, [file?.attachedFiles, file?.documents]);
-  const canEditFile = allows("files", "edit") || allows(countryModule(file?.country ?? ""), "edit");
+  const [showTransferHistory, setShowTransferHistory] = useState(false);
+  const [acceptingTransfer, setAcceptingTransfer] = useState(false);
+  const [rejectingTransferPrompt, setRejectingTransferPrompt] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectingTransfer, setRejectingTransfer] = useState(false);
+  const [cancellingTransfer, setCancellingTransfer] = useState(false);
+
+  const isAssignedOfficer = Boolean(file?.assignedTo?.id && userId && file.assignedTo.id === userId);
+  const isUnassignedFile = !file?.assignedTo?.id;
+  const isLockedByOtherOfficer = Boolean(file?.assignedTo?.id && userId && file.assignedTo.id !== userId && !isSuperAdmin && !isAccountant);
+  const isPendingIncomingTransfer = Boolean(
+    file?.activeTransfer &&
+    file.activeTransfer.status === "PENDING" &&
+    file.activeTransfer.recipientId === userId
+  );
+  const isPendingOutgoingTransfer = Boolean(
+    file?.activeTransfer &&
+    file.activeTransfer.status === "PENDING" &&
+    file.activeTransfer.senderId === userId
+  );
+  const canEditFile = !isPendingIncomingTransfer && (allows("files", "edit") || allows(countryModule(file?.country ?? ""), "edit")) && (isSuperAdmin || isAssignedOfficer || isUnassignedFile);
+
+  const handleAcceptTransfer = async () => {
+    if (!file?.activeTransfer?.id) return;
+    setAcceptingTransfer(true);
+    try {
+      const res = await fetch(`/api/transfers/${file.activeTransfer.id}/accept`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to accept transfer");
+      toast.success(json.message || "Transfer accepted! Candidate is now on your desk.");
+      await query.refetch();
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to accept transfer");
+    } finally {
+      setAcceptingTransfer(false);
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    if (!file?.activeTransfer?.id) return;
+    setRejectingTransfer(true);
+    try {
+      const res = await fetch(`/api/transfers/${file.activeTransfer.id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: rejectReason.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to decline transfer");
+      toast.success(json.message || "Transfer declined.");
+      setRejectingTransferPrompt(false);
+      setRejectReason("");
+      await query.refetch();
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to decline transfer");
+    } finally {
+      setRejectingTransfer(false);
+    }
+  };
+
+  const handleCancelTransfer = async () => {
+    if (!file?.activeTransfer?.id) return;
+    if (!confirm("Cancel this pending transfer? The candidate will remain on your desk.")) return;
+    setCancellingTransfer(true);
+    try {
+      const res = await fetch(`/api/transfers/${file.activeTransfer.id}/cancel`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.message || "Failed to cancel transfer");
+      toast.success(json.message || "Transfer cancelled successfully.");
+      await query.refetch();
+      await queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to cancel transfer");
+    } finally {
+      setCancellingTransfer(false);
+    }
+  };
   const stages = useMemo(() => {
     if (!file) return otherStages;
 
@@ -1364,6 +1603,9 @@ export function FileProcessingWorkspace({
   const totalPackageCost = Number(file.packageCost) || Math.max(0, grossPackage - candidateDiscount);
   const balanceRemaining = Math.max(0, totalPackageCost - totalPaid);
   const advanceAmount = Math.max(0, totalPaid - totalPackageCost);
+  const pendingDiscountRequest = (file.workflowEvents || []).find(
+    (ev) => ev.stage === "DISCOUNT_REQUEST" && ev.status === "PENDING"
+  );
 
   const openFileReceipt = (targetPayment?: any, isMasterOnly = false) => {
     if (!file) return;
@@ -1384,10 +1626,23 @@ export function FileProcessingWorkspace({
       : undefined;
 
     let runningPaid = 0;
+    const defaultBranch = (file as any).officeBranch || (file.assignedTo as any)?.office?.name || "Dhaka Head Office";
     const allReceipts: ReceiptData[] = sorted.map((p: any, idx: number) => {
       const previouslyPaid = runningPaid;
       runningPaid += Number(p.amount);
       const cleanType = cleanPaymentType(p.type);
+      const rawCollector = p.collector || p.collectedBy || file.assignedTo?.name || "Official Cashier Desk";
+      const isAccountantCollector = rawCollector.toLowerCase().includes("account") || rawCollector.toLowerCase().includes("cashier");
+      const collectorRole = p.collectorRole || (isAccountantCollector ? "Accounts & Cashier" : "Desk Officer / Processing Officer");
+      const receivingAccount = p.receivingAccount || (
+        p.method === "Bank Transfer / Deposit"
+          ? "Orbit Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Orbit Merchant Wallet (bKash/Nagad)"
+        : p.method === "Bank Cheque"
+        ? "Orbit Clearing Account (Cheque)"
+        : `${defaultBranch} · Cash Drawer`
+      );
 
       return {
         receiptNo: p.reference || p.referenceNo || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
@@ -1410,7 +1665,11 @@ export function FileProcessingWorkspace({
         discount: candidateDiscount,
         previouslyPaid,
         totalPaid: runningPaid,
-        officerName: file.assignedTo?.name || "Accounts Department",
+        officerName: rawCollector,
+        collectorName: rawCollector,
+        collectorRole,
+        collectorBranch: defaultBranch,
+        receivingAccount,
         notes: p.note || p.notes,
         dob: formattedDob,
       };
@@ -1424,6 +1683,12 @@ export function FileProcessingWorkspace({
       reference: p.reference || p.referenceNo || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
       amount: Number(p.amount),
       notes: p.note || p.notes,
+      collector: p.collector || p.collectedBy || file.assignedTo?.name || "Official Cashier Desk",
+      receivingAccount: p.method === "Bank Transfer / Deposit"
+        ? "Corporate Bank Account"
+        : p.method === "bKash / Nagad / MFS"
+        ? "Merchant MFS Wallet"
+        : `${defaultBranch} · Cash Drawer`,
     }));
 
     const masterReceipt: ReceiptData = {
@@ -1448,6 +1713,10 @@ export function FileProcessingWorkspace({
       grossPackage,
       discount: candidateDiscount,
       officerName: file.assignedTo?.name || "Accounts Department",
+      collectorName: "Central Financial Vault / Accounts",
+      collectorRole: "Central Accounts Department",
+      collectorBranch: defaultBranch,
+      receivingAccount: "Central Operations Treasury",
       items: masterItems,
       dob: formattedDob,
     };
@@ -1487,6 +1756,64 @@ export function FileProcessingWorkspace({
   const copyCandidateId = () => {
     navigator.clipboard.writeText(file.candidate.candidateNo);
     toast.success(`Copied Candidate ID ${file.candidate.candidateNo} to clipboard!`);
+  };
+
+  const handleCollectPaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!file || collectAmount <= 0) return;
+    setIsCollectingPayment(true);
+    try {
+      const generatedRef = collectRef || `REC-${Math.floor(100000 + Math.random() * 900000)}`;
+      const res = await paymentRequest("/api/payment-collection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileId: file.id,
+          candidateId: file.candidate.id,
+          amount: Number(collectAmount),
+          type: collectType,
+          method: collectMethod,
+          reference: generatedRef,
+          notes: collectNotes,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) throw new Error(resJson.error?.message || resJson.message || "Failed to record payment");
+
+      toast.success(`Payment of ৳ ${Number(collectAmount).toLocaleString()} collected successfully!`);
+      setShowCollectModal(false);
+
+      await queryClient.invalidateQueries({ queryKey: ["processing-file", id] });
+      await query.refetch();
+
+      setActiveReceipt({
+        receiptNo: resJson.data?.receipts?.[0]?.receiptNo || generatedRef,
+        date: new Date().toLocaleDateString("en-GB"),
+        candidateName: file.candidate.fullName,
+        candidateNo: file.candidate.candidateNo,
+        fileNo: file.fileNo,
+        passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+        phone: file.candidate.phone,
+        country: file.country,
+        profession: file.profession,
+        agent: file.agent || "Direct Walk-in",
+        company: file.company || "Direct Sponsor",
+        currentStage: file.currentStage || "Active",
+        paymentType: collectType,
+        paymentMethod: collectMethod,
+        referenceNo: generatedRef,
+        amount: Number(collectAmount),
+        previouslyPaid: totalPaid,
+        totalPaid: totalPaid + Number(collectAmount),
+        totalPackage: totalPackageCost,
+        officerName: "Counter Cashier",
+        notes: collectNotes,
+      });
+    } catch (err: any) {
+      toast.error(err.message || "Failed to collect payment");
+    } finally {
+      setIsCollectingPayment(false);
+    }
   };
 
   const stageNavigation = (
@@ -1535,6 +1862,237 @@ export function FileProcessingWorkspace({
   return (
     <div className={`file-workspace-page workspace-design-page ${mainView === "pipeline" ? "pipeline-design-page" : ""}`}>
       <div className="pipeline-breadcrumb">DASHBOARD / CANDIDATES / {file.candidate.candidateNo}</div>
+
+      {/* Incoming Transfer Banner */}
+      {isPendingIncomingTransfer && file?.activeTransfer && !isAccountant && (
+        <div style={{
+          background: "#fffbeb",
+          border: "2px solid #f59e0b",
+          color: "#92400e",
+          padding: "16px 20px",
+          borderRadius: "12px",
+          marginBottom: "18px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "14px",
+          boxShadow: "0 4px 6px -1px rgba(245, 158, 11, 0.15)"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <span style={{ fontSize: "28px" }}>📥</span>
+            <div>
+              <h4 style={{ margin: "0 0 2px", fontSize: "15px", fontWeight: 800, color: "#92400e" }}>
+                Incoming Candidate Transfer Pending Acceptance
+              </h4>
+              <p style={{ margin: 0, fontSize: "13px", color: "#b45309" }}>
+                <strong>{file.activeTransfer.senderName}</strong> transferred this candidate dossier to your desk.
+                {file.activeTransfer.reason && <> Note: &quot;{file.activeTransfer.reason}&quot;</>}
+                <br />
+                <span style={{ fontWeight: 700, color: "#78350f" }}>You must accept this transfer before you can edit or progress pipeline stages.</span>
+              </p>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              data-action-ui="primary"
+              data-action-size="normal"
+              type="button"
+              disabled={acceptingTransfer}
+              onClick={handleAcceptTransfer}
+              style={{
+                background: "#16a34a",
+                color: "#fff",
+                fontWeight: 800,
+                border: "none",
+                padding: "8px 18px",
+                borderRadius: "8px",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <Check size={14} /> {acceptingTransfer ? "Accepting..." : "✓ Accept to My Desk"}
+            </button>
+            <button
+              data-action-ui="neutral"
+              data-action-size="normal"
+              type="button"
+              disabled={acceptingTransfer}
+              onClick={() => setRejectingTransferPrompt(true)}
+              style={{
+                background: "#fee2e2",
+                color: "#dc2626",
+                border: "1px solid #fca5a5",
+                fontWeight: 700,
+                padding: "8px 14px",
+                borderRadius: "8px",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <XCircle size={14} /> Decline
+            </button>
+            <button
+              data-action-ui="secondary"
+              data-action-size="normal"
+              type="button"
+              onClick={() => setShowTransferHistory(true)}
+              style={{
+                background: "#fff",
+                color: "#7c3aed",
+                border: "1px solid #ddd6fe",
+                fontWeight: 700,
+                padding: "8px 14px",
+                borderRadius: "8px",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <Clock size={14} /> Transfer Log
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Outgoing Transfer Banner (Waiting for acceptance) */}
+      {isPendingOutgoingTransfer && file?.activeTransfer && !isAccountant && (
+        <div style={{
+          background: "#fffbeb",
+          border: "1.5px solid #fde68a",
+          color: "#92400e",
+          padding: "14px 18px",
+          borderRadius: "10px",
+          marginBottom: "16px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "12px",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.05)"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <span style={{ fontSize: "20px" }}>⏳</span>
+            <div>
+              <span style={{ fontSize: "14px", fontWeight: 800, color: "#92400e" }}>
+                Transferred to {file.activeTransfer.recipientName || "Colleague"} (Not Accepted Yet)
+              </span>
+              <p style={{ margin: "2px 0 0", fontSize: "12.5px", color: "#b45309" }}>
+                This file remains on your desk until accepted by {file.activeTransfer.recipientName}. You can cancel this transfer if needed.
+              </p>
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              data-action-ui="neutral"
+              data-action-size="compact"
+              type="button"
+              disabled={cancellingTransfer}
+              onClick={handleCancelTransfer}
+              style={{
+                background: "#fef2f2",
+                color: "#dc2626",
+                border: "1px solid #fecaca",
+                fontWeight: 700,
+                padding: "6px 14px",
+                borderRadius: "8px",
+                cursor: "pointer",
+              }}
+            >
+              {cancellingTransfer ? "Cancelling..." : "Cancel Transfer"}
+            </button>
+            <button
+              data-action-ui="secondary"
+              data-action-size="compact"
+              type="button"
+              onClick={() => setShowTransferHistory(true)}
+              style={{
+                background: "#fff",
+                color: "#7c3aed",
+                border: "1px solid #ddd6fe",
+                fontWeight: 700,
+                padding: "6px 14px",
+                borderRadius: "8px",
+                cursor: "pointer",
+              }}
+            >
+              Transfer Log
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isLockedByOtherOfficer && !isPendingIncomingTransfer && !isAccountant && (
+        <div style={{
+          background: "#fffbeb",
+          border: "1px solid #fde68a",
+          color: "#92400e",
+          padding: "12px 18px",
+          borderRadius: "8px",
+          marginBottom: "16px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          fontSize: "13px",
+          fontWeight: 600,
+          boxShadow: "0 1px 3px rgba(0,0,0,0.05)"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span style={{ fontSize: "16px" }}>🔒</span>
+            <span>Active Assignment Lock: This candidate file is currently handled by <strong>{file.assignedTo?.name || "another officer"}</strong>. You are in <strong>View-Only Mode</strong> to prevent conflicting changes.</span>
+          </div>
+        </div>
+      )}
+
+      {isUnassignedFile && !isAccountant && (
+        <div style={{
+          background: "#eff6ff",
+          border: "1px solid #bfdbfe",
+          color: "#1e40af",
+          padding: "12px 18px",
+          borderRadius: "8px",
+          marginBottom: "16px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          fontSize: "13px",
+          fontWeight: 600,
+          boxShadow: "0 1px 3px rgba(0,0,0,0.05)"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span style={{ fontSize: "16px" }}>⚡</span>
+            <span>Unassigned Pool File: This candidate file is open in the office pool and has not yet been assigned to any officer.</span>
+          </div>
+          <button
+            data-action-ui="primary"
+            data-action-size="normal"
+            type="button"
+            disabled={actionLoading}
+            onClick={async () => {
+              setActionLoading(true);
+              try {
+                const res = await fetch(`/api/files/${file.id}/claim`, { method: "POST" });
+                const json = await res.json();
+                if (!res.ok) throw new Error(json.error || "Failed to claim file");
+                toast.success("File assigned to your desk!");
+                query.refetch();
+              } catch (e: any) {
+                toast.error(e.message || "Failed to claim");
+              } finally {
+                setActionLoading(false);
+              }
+            }}
+            style={{ borderRadius: "6px", fontWeight: 700, padding: "6px 14px", background: "#0284c7", color: "white", border: "none", cursor: "pointer" }}
+          >
+            Claim File to My Desk
+          </button>
+        </div>
+      )}
       {/* 1. HERO CANDIDATE 360 COMMAND BAR */}
       <div className="candidate-hero-card">
         <div className="hero-top-row">
@@ -1654,14 +2212,64 @@ export function FileProcessingWorkspace({
               🖨 Print Receipt
             </button>
 
-            <button data-action-ui="secondary" data-action-size="normal"
-              type="button"
-              onClick={() => setShowEditBioModal(true)}
-              className="profile-btn profile-btn-neutral"
-              title="Edit Candidate Registration Details & Profile Photo"
-            >
-              ✏ Edit Profile
-            </button>
+            {/* Direct Collect Payment Button for Accounts & Cashier */}
+            {isAccountant && (
+              <button
+                type="button"
+                className="profile-btn"
+                style={{
+                  background: "#007aff",
+                  color: "#ffffff",
+                  border: "none",
+                  fontWeight: 600,
+                  fontSize: "12px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  boxShadow: "0 1px 3px rgba(0, 122, 255, 0.3)",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  borderRadius: "15px",
+                  padding: "0 14px",
+                  height: "30px",
+                }}
+                onClick={() => {
+                  setCollectAmount(balanceRemaining > 0 ? Math.min(balanceRemaining, 50000) : 50000);
+                  setCollectType(totalPaid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
+                  setCollectMethod("Cash at Office");
+                  setCollectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                  setCollectNotes("");
+                  setShowCollectModal(true);
+                }}
+                title="Collect Payment from Candidate"
+              >
+                <CreditCard size={13} strokeWidth={2.2} />
+                <span>Collect Payment</span>
+              </button>
+            )}
+
+            {!isAccountant && (
+              <>
+                <button data-action-ui="secondary" data-action-size="normal"
+                  type="button"
+                  onClick={() => setShowEditBioModal(true)}
+                  className="profile-btn profile-btn-neutral"
+                  title="Edit Candidate Registration Details & Profile Photo"
+                >
+                  ✏ Edit Profile
+                </button>
+
+                <button data-action-ui="secondary" data-action-size="normal"
+                  type="button"
+                  onClick={() => setShowTransferHistory(true)}
+                  className="profile-btn profile-btn-purple"
+                  title="View Complete Candidate Transfer & Handover Log"
+                  style={{ color: "#7c3aed", borderColor: "#ddd6fe" }}
+                >
+                  <Clock size={13} /> Transfer Log ({file.transferHistory?.length || 0})
+                </button>
+              </>
+            )}
 
             {file.agent && file.agent !== "Direct" && file.agent !== "Direct Office" && (
               <Link data-action-ui="secondary" data-action-size="normal"
@@ -1673,37 +2281,41 @@ export function FileProcessingWorkspace({
               </Link>
             )}
 
-            {file.status === "HOLD" ? (
-              <button data-action-ui="success" data-action-size="normal"
-                type="button"
-                className="profile-btn profile-btn-emerald"
-                disabled={!canEditFile || (!allows("exceptions", "hold") && !allows("exceptions", "reprocess"))}
-                onClick={handleReleaseHold}
-                title="Release File From Hold"
-              >
-                <Play size={14} /> Release Hold
-              </button>
-            ) : (
-              <button data-action-ui="warning" data-action-size="normal"
-                type="button"
-                className="profile-btn profile-btn-amber"
-                disabled={!canEditFile || !allows("exceptions", "hold")}
-                onClick={() => setShowHoldModal(true)}
-                title="Put File On Hold"
-              >
-                ⏸ Hold File
-              </button>
-            )}
+            {!isAccountant && (
+              <>
+                {file.status === "HOLD" ? (
+                  <button data-action-ui="success" data-action-size="normal"
+                    type="button"
+                    className="profile-btn profile-btn-emerald"
+                    disabled={!canEditFile || (!allows("exceptions", "hold") && !allows("exceptions", "reprocess"))}
+                    onClick={handleReleaseHold}
+                    title="Release File From Hold"
+                  >
+                    <Play size={14} /> Release Hold
+                  </button>
+                ) : (
+                  <button data-action-ui="warning" data-action-size="normal"
+                    type="button"
+                    className="profile-btn profile-btn-amber"
+                    disabled={!canEditFile || !allows("exceptions", "hold")}
+                    onClick={() => setShowHoldModal(true)}
+                    title="Put File On Hold"
+                  >
+                    ⏸ Hold File
+                  </button>
+                )}
 
-            <button data-action-ui="danger" data-action-size="normal"
-              type="button"
-              className="profile-btn profile-btn-rose"
-              disabled={!canEditFile || !allows("exceptions", "return")}
-              onClick={() => setShowReturnModal(true)}
-              title="Process Candidate File Return & Refund"
-            >
-              ↩ Return &amp; Refund
-            </button>
+                <button data-action-ui="danger" data-action-size="normal"
+                  type="button"
+                  className="profile-btn profile-btn-rose"
+                  disabled={!canEditFile || !allows("exceptions", "return")}
+                  onClick={() => setShowReturnModal(true)}
+                  title="Process Candidate File Return & Refund"
+                >
+                  ↩ Return &amp; Refund
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -1823,54 +2435,59 @@ export function FileProcessingWorkspace({
 
       </div>
 
-      <section className="pipeline-progress-card" aria-label="Recruitment Workflow Progress">
-        <div className="pipeline-progress-header">
-          <div>
-            <h2>Stage {currentStageStep} of {stages.length}: {file.currentStage}</h2>
-            <p>Recruitment Workflow Progress</p>
+      {!isAccountant && (
+        <section className="pipeline-progress-card" aria-label="Recruitment Workflow Progress">
+          <div className="pipeline-progress-header">
+            <div>
+              <h2>Stage {currentStageStep} of {stages.length}: {file.currentStage}</h2>
+              <p>Recruitment Workflow Progress</p>
+            </div>
+            <span className="pipeline-progress-summary">
+              ✓ {completedCount} of {stages.length} Milestones Done ({progressPercent}%)
+            </span>
           </div>
-          <span className="pipeline-progress-summary">
-            ✓ {completedCount} of {stages.length} Milestones Done ({progressPercent}%)
-          </span>
-        </div>
-        <div className="pipeline-progress-track" role="progressbar" aria-label="Workflow completion"
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
-          <div style={{ width: `${progressPercent}%` }} />
-        </div>
-        <div className="pipeline-steps">
-          {stages.map((stage) => {
-            const completed = isStageCompleted(stage.id);
-            const selected = stage.id === activeTab;
-            const current = stage.id === file.currentStage;
-            return (
-              <button key={stage.id} type="button" aria-pressed={selected}
-                className={`pipeline-step ${completed ? "completed" : ""} ${selected ? "selected" : ""}`}
-                onClick={() => { setActiveTab(stage.id); setMainView("pipeline"); }}>
-                <span className="pipeline-step-top">
-                  <span>STEP {stage.stepNo}</span>
-                  <span className="pipeline-step-marker">
-                    {selected && stage.id === "Flight" ? "✈" : completed ? "✓" : stage.stepNo}
+          <div className="pipeline-progress-track" role="progressbar" aria-label="Workflow completion"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+            <div style={{ width: `${progressPercent}%` }} />
+          </div>
+          <div className="pipeline-steps">
+            {stages.map((stage) => {
+              const completed = isStageCompleted(stage.id);
+              const selected = stage.id === activeTab;
+              const current = stage.id === file.currentStage;
+              return (
+                <button key={stage.id} type="button" aria-pressed={selected}
+                  className={`pipeline-step ${completed ? "completed" : ""} ${selected ? "selected" : ""}`}
+                  onClick={() => { setActiveTab(stage.id); setMainView("pipeline"); }}>
+                  <span className="pipeline-step-top">
+                    <span>STEP {stage.stepNo}</span>
+                    <span className="pipeline-step-marker">
+                      {selected && stage.id === "Flight" ? "✈" : completed ? "✓" : stage.stepNo}
+                    </span>
                   </span>
-                </span>
-                <strong>{stage.label}</strong>
-                <small>{completed ? "✓ Completed" : current ? "● In Progress" : stage.subtitle}</small>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                  <strong>{stage.label}</strong>
+                  <small>{completed ? "✓ Completed" : current ? "● In Progress" : stage.subtitle}</small>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* 2. 360° WORKSPACE MAIN NAVIGATION SEGMENTED TABS */}
       <div className="workspace-view-tabs">
-        <button
-          type="button"
-          className={`view-tab-btn ${mainView === "pipeline" ? "active" : ""}`}
-          onClick={() => setMainView("pipeline")}
-        >
-          <span className="pipeline-tab-symbol">{activeStageIndex+1}</span> Workflow Pipeline
-          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${mainView === "pipeline" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
-            Step {stages.findIndex((s) => s.id === activeTab) + 1}/{stages.length}
-          </span>
-        </button>
+        {!isAccountant && (
+          <button
+            type="button"
+            className={`view-tab-btn ${mainView === "pipeline" ? "active" : ""}`}
+            onClick={() => setMainView("pipeline")}
+          >
+            <span className="pipeline-tab-symbol">{activeStageIndex+1}</span> Workflow Pipeline
+            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${mainView === "pipeline" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
+              Step {stages.findIndex((s) => s.id === activeTab) + 1}/{stages.length}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className={`view-tab-btn ${mainView === "dossier" ? "active" : ""}`}
@@ -1906,7 +2523,7 @@ export function FileProcessingWorkspace({
       </div>
 
       {/* 3. MAIN CONTENT BODY BASED ON SELECTED VIEW */}
-      {mainView === "pipeline" && (
+      {!isAccountant && mainView === "pipeline" && (
         <>
             {/* Two-Column Layout: Active Stage Form (Left) & Sticky Widgets (Right) */}
             <div className="file-main-grid">
@@ -3790,27 +4407,60 @@ export function FileProcessingWorkspace({
                     </h3>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                       {canEditFile && (
-                        <button
-                          type="button"
-                          onClick={handleOpenPackageModal}
-                          className="profile-btn profile-btn-sm"
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            padding: "3px 8px",
-                            borderRadius: "6px",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            background: "#eef2ff",
-                            color: "#4338ca",
-                            border: "1px solid #c7d2fe",
-                            cursor: "pointer",
-                          }}
-                          title="Set custom contract package price or candidate discount"
-                        >
-                          <Edit2 size={11} /> Edit Package
-                        </button>
+                        isSuperAdmin ? (
+                          <button
+                            type="button"
+                            onClick={handleOpenPackageModal}
+                            className="profile-btn profile-btn-sm"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              padding: "3px 8px",
+                              borderRadius: "6px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              background: "#eef2ff",
+                              color: "#4338ca",
+                              border: "1px solid #c7d2fe",
+                              cursor: "pointer",
+                            }}
+                            title="Super Admin Direct Authority: Set custom contract package rate or discount"
+                          >
+                            <Edit2 size={11} /> Edit Package
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleOpenDiscountRequestModal}
+                            className="profile-btn profile-btn-sm"
+                            disabled={Boolean(pendingDiscountRequest)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              padding: "3px 8px",
+                              borderRadius: "6px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              background: pendingDiscountRequest ? "#fef3c7" : "#ecfdf5",
+                              color: pendingDiscountRequest ? "#b45309" : "#047857",
+                              border: pendingDiscountRequest ? "1px solid #fde68a" : "1px solid #a7f3d0",
+                              cursor: pendingDiscountRequest ? "default" : "pointer",
+                            }}
+                            title={pendingDiscountRequest ? "Discount request is currently pending Super Admin review" : "Request candidate discount from Super Admin"}
+                          >
+                            {pendingDiscountRequest ? (
+                              <>
+                                <Clock size={11} /> Discount Pending (৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()})
+                              </>
+                            ) : (
+                              <>
+                                <Tag size={11} /> Request Discount
+                              </>
+                            )}
+                          </button>
+                        )
                       )}
                       {canEditFile && allows("payment-collection", "create") && (
                         <button data-action-ui="primary" data-action-size="compact"
@@ -3824,6 +4474,122 @@ export function FileProcessingWorkspace({
                       )}
                     </div>
                   </div>
+
+                  {/* Super Admin Approval Action Card for Pending Discount Request */}
+                  {isSuperAdmin && pendingDiscountRequest && (
+                    <div style={{
+                      margin: "0 0 12px 0",
+                      padding: "10px 14px",
+                      borderRadius: "10px",
+                      background: "#fffbeb",
+                      border: "1px solid #fde68a",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                      fontSize: "12px",
+                    }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontWeight: 800, color: "#92400e", display: "flex", alignItems: "center", gap: "6px" }}>
+                          <Clock size={13} color="#d97706" /> Discount Request: ৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#b45309", fontWeight: 600 }}>
+                          by {pendingDiscountRequest.completedBy || "Processing Officer"}
+                        </span>
+                      </div>
+                      {pendingDiscountRequest.data?.reason && (
+                        <div style={{
+                          fontSize: "11.5px",
+                          color: "#78350f",
+                          fontStyle: "italic",
+                          background: "rgba(254, 243, 199, 0.7)",
+                          padding: "5px 9px",
+                          borderRadius: "6px",
+                          borderLeft: "3px solid #f59e0b",
+                        }}>
+                          "{pendingDiscountRequest.data.reason}"
+                        </div>
+                      )}
+                      <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                        <button
+                          type="button"
+                          disabled={reviewingDiscount}
+                          onClick={() => handleReviewDiscount(pendingDiscountRequest.id, "APPROVE")}
+                          style={{
+                            flex: 1,
+                            padding: "6px 12px",
+                            background: "#059669",
+                            color: "#fff",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontWeight: 700,
+                            fontSize: "12px",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "5px",
+                          }}
+                        >
+                          <Check size={13} /> Approve ৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} Discount
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingDiscount}
+                          onClick={() => handleReviewDiscount(pendingDiscountRequest.id, "REJECT")}
+                          style={{
+                            padding: "6px 12px",
+                            background: "#fff",
+                            color: "#dc2626",
+                            border: "1px solid #fca5a5",
+                            borderRadius: "6px",
+                            fontWeight: 600,
+                            fontSize: "12px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Officer Pending Request Banner */}
+                  {!isSuperAdmin && pendingDiscountRequest && (
+                    <div style={{
+                      margin: "0 0 12px 0",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      background: "#f0fdf4",
+                      border: "1px solid #bbf7d0",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: "11.5px",
+                      color: "#166534",
+                    }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <Clock size={13} color="#15803d" />
+                        <span>Discount Request: <b>৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT</b> (Awaiting Super Admin Approval)</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDiscountRequest(pendingDiscountRequest.id)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#dc2626",
+                          cursor: "pointer",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          textDecoration: "underline",
+                          padding: "0",
+                        }}
+                        title="Cancel this pending discount request"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
 
                   <div className="ledger-total-box">
                     <div className="pipeline-ledger-summary">
@@ -4496,6 +5262,34 @@ export function FileProcessingWorkspace({
                         ? `✓ ৳ ${totalPaid.toLocaleString()} BDT Paid (${Math.round((totalPaid / totalPackageCost) * 100)}% - Due: ৳ ${balanceRemaining.toLocaleString()} BDT)`
                         : "● Payment Pending"}
                     </span>
+                    <button
+                      type="button"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "6px 14px",
+                        background: "#007aff",
+                        color: "#ffffff",
+                        border: "none",
+                        borderRadius: "8px",
+                        fontWeight: 700,
+                        fontSize: "12px",
+                        cursor: "pointer",
+                        boxShadow: "0 1px 3px rgba(0, 122, 255, 0.3)",
+                        whiteSpace: "nowrap",
+                      }}
+                      onClick={() => {
+                        setCollectAmount(balanceRemaining > 0 ? Math.min(balanceRemaining, 50000) : 50000);
+                        setCollectType(totalPaid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
+                        setCollectMethod("Cash at Office");
+                        setCollectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                        setCollectNotes("");
+                        setShowCollectModal(true);
+                      }}
+                    >
+                      <CreditCard size={13} strokeWidth={2.2} /> Collect Payment
+                    </button>
                     <button data-action-ui="neutral" data-action-size="normal"
                       type="button"
                       className="payment-receipt-btn"
@@ -5230,13 +6024,43 @@ export function FileProcessingWorkspace({
                   <h3 id="payment-history-title">Complete Payment History</h3>
                   <p>All official transaction records with printable receipts.</p>
                 </div>
-                <button data-action-ui="neutral" data-action-size="normal"
-                  type="button"
-                  className="payment-history-master-btn"
-                  onClick={() => openFileReceipt(undefined, true)}
-                >
-                  <Printer size={15} /> Print Master Receipt
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <button
+                    type="button"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "8px 16px",
+                      background: "#007aff",
+                      color: "#ffffff",
+                      border: "none",
+                      borderRadius: "8px",
+                      fontWeight: 700,
+                      fontSize: "13px",
+                      cursor: "pointer",
+                      boxShadow: "0 1px 3px rgba(0, 122, 255, 0.3)",
+                      whiteSpace: "nowrap",
+                    }}
+                    onClick={() => {
+                      setCollectAmount(balanceRemaining > 0 ? Math.min(balanceRemaining, 50000) : 50000);
+                      setCollectType(totalPaid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
+                      setCollectMethod("Cash at Office");
+                      setCollectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
+                      setCollectNotes("");
+                      setShowCollectModal(true);
+                    }}
+                  >
+                    <CreditCard size={14} strokeWidth={2.2} /> Collect Payment
+                  </button>
+                  <button data-action-ui="neutral" data-action-size="normal"
+                    type="button"
+                    className="payment-history-master-btn"
+                    onClick={() => openFileReceipt(undefined, true)}
+                  >
+                    <Printer size={15} /> Print Master Receipt
+                  </button>
+                </div>
               </div>
 
               <div className="payment-history-scroll" role="region" aria-label="Payment transactions" tabIndex={0}>
@@ -6396,37 +7220,83 @@ export function FileProcessingWorkspace({
 
                 {/* Gross Package Price Input */}
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "4px" }}>
-                    Contract Package Rate (Total Package BDT) <span style={{ color: "#dc2626" }}>*</span>
-                  </label>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                    <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", margin: 0 }}>
+                      Contract Package Rate (Total Package BDT) <span style={{ color: "#dc2626" }}>*</span>
+                    </label>
+                    {!isSuperAdmin && (
+                      <span style={{ fontSize: "10.5px", color: "#b45309", background: "#fef3c7", padding: "2px 6px", borderRadius: "4px", display: "inline-flex", alignItems: "center", gap: "3px", fontWeight: 700 }}>
+                        <Lock size={10} /> Super Admin Only
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="0"
                     step="1000"
                     required
+                    disabled={!isSuperAdmin}
                     value={pkgDraftPackage || ""}
                     onChange={(e) => setPkgDraftPackage(Number(e.target.value) || 0)}
-                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--line)", fontSize: "14px", fontWeight: 700 }}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--line)",
+                      fontSize: "14px",
+                      fontWeight: 700,
+                      background: !isSuperAdmin ? "#f8fafc" : "#fff",
+                      cursor: !isSuperAdmin ? "not-allowed" : "text",
+                    }}
                   />
+                  {!isSuperAdmin && (
+                    <small style={{ color: "#64748b", fontSize: "11px", display: "block", marginTop: "3px" }}>
+                      🔒 Base contract rate is fixed and can only be modified by Super Administrator.
+                    </small>
+                  )}
                 </div>
 
                 {/* Special Discount Input */}
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "4px" }}>
-                    Candidate / Agent Discount (Discount BDT)
-                  </label>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                    <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", margin: 0 }}>
+                      Candidate / Agent Discount (Discount BDT)
+                    </label>
+                    {!isSuperAdmin && (
+                      <span style={{ fontSize: "10.5px", color: "#b45309", background: "#fef3c7", padding: "2px 6px", borderRadius: "4px", display: "inline-flex", alignItems: "center", gap: "3px", fontWeight: 700 }}>
+                        <Lock size={10} /> Super Admin Only
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="0"
                     step="1000"
+                    disabled={!isSuperAdmin}
                     value={pkgDraftDiscount || ""}
                     onChange={(e) => setPkgDraftDiscount(Number(e.target.value) || 0)}
                     placeholder="0"
-                    style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--line)", fontSize: "14px", fontWeight: 700, color: "#059669" }}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--line)",
+                      fontSize: "14px",
+                      fontWeight: 700,
+                      color: "#059669",
+                      background: !isSuperAdmin ? "#f8fafc" : "#fff",
+                      cursor: !isSuperAdmin ? "not-allowed" : "text",
+                    }}
                   />
-                  <small style={{ color: "var(--muted)", fontSize: "11px", display: "block", marginTop: "3px" }}>
-                    Enter discount if applicable for the agent or candidate. This will be deducted from the total package.
-                  </small>
+                  {isSuperAdmin ? (
+                    <small style={{ color: "var(--muted)", fontSize: "11px", display: "block", marginTop: "3px" }}>
+                      Direct discount authority. Deducted immediately from total contract package.
+                    </small>
+                  ) : (
+                    <small style={{ color: "#64748b", fontSize: "11px", display: "block", marginTop: "3px" }}>
+                      🔒 Direct discount entry is restricted. To apply a discount, please submit a discount request.
+                    </small>
+                  )}
                 </div>
 
                 {/* Complete Payment Breakdown Preview */}
@@ -6500,16 +7370,458 @@ export function FileProcessingWorkspace({
                     data-action-size="normal"
                     onClick={() => setShowPackageModal(false)}
                   >
+                    Close
+                  </button>
+                  {isSuperAdmin ? (
+                    <button
+                      type="submit"
+                      disabled={savingPackage}
+                      data-action-ui="primary"
+                      data-action-size="normal"
+                      style={{ background: "#7258e8", color: "#fff" }}
+                    >
+                      {savingPackage ? "Saving..." : "Save Package & Discount"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPackageModal(false);
+                        handleOpenDiscountRequestModal();
+                      }}
+                      style={{
+                        padding: "8px 16px",
+                        borderRadius: "8px",
+                        border: "none",
+                        background: "#059669",
+                        color: "#fff",
+                        fontWeight: 700,
+                        fontSize: "13px",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <Tag size={13} /> Request Discount Instead
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* REQUEST CANDIDATE DISCOUNT MODAL (Processing Officer -> Super Admin) */}
+        {showDiscountRequestModal && (
+          <div
+            className="master-modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.65)",
+              backdropFilter: "blur(6px)",
+              zIndex: 9999,
+              display: "flex",
+              justifyContent: "center",
+              alignItems: "center",
+              padding: "20px",
+            }}
+            onClick={() => setShowDiscountRequestModal(false)}
+          >
+            <div
+              className="master-modal-card master-modal-inline-card master-modal-panel"
+              style={{
+                width: "100%",
+                maxWidth: "500px",
+                background: "#fff",
+                borderRadius: "18px",
+                boxShadow: "0 25px 50px -12px rgba(15, 23, 42, 0.3)",
+                overflow: "hidden",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="master-modal-header"
+                style={{
+                  padding: "18px 22px",
+                  borderBottom: "1px solid var(--line)",
+                  background: "#fafafd",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <Tag size={18} style={{ color: "#059669" }} />
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 800, color: "var(--ink)" }}>
+                      Request Candidate Discount
+                    </h3>
+                    <small style={{ color: "var(--muted)", fontSize: "11px" }}>
+                      Submit special discount request to Super Admin for approval
+                    </small>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDiscountRequestModal(false)}
+                  style={{ background: "transparent", border: "none", fontSize: "18px", color: "var(--muted)", cursor: "pointer" }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitDiscountRequest} style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+                {/* Candidate & Package Summary */}
+                <div style={{ padding: "12px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "12.5px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
+                    <span style={{ color: "var(--muted)" }}>Candidate:</span>
+                    <b>{file.candidate.fullName} ({file.country})</b>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
+                    <span style={{ color: "var(--muted)" }}>Contract Package Rate:</span>
+                    <b style={{ color: "#4338ca", display: "flex", alignItems: "center", gap: "4px" }}>
+                      <Lock size={11} color="#6366f1" /> ৳{grossPackage.toLocaleString()} BDT
+                    </b>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ color: "var(--muted)" }}>Current Discount:</span>
+                    <b style={{ color: candidateDiscount > 0 ? "#059669" : "#64748b" }}>
+                      {candidateDiscount > 0 ? `৳${candidateDiscount.toLocaleString()} BDT` : "None (৳0)"}
+                    </b>
+                  </div>
+                </div>
+
+                {/* Requested Discount Amount Input */}
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "4px" }}>
+                    Requested Discount Amount (BDT) <span style={{ color: "#dc2626" }}>*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="1000"
+                    max={grossPackage || 500000}
+                    step="1000"
+                    required
+                    value={discountRequestAmount}
+                    onChange={(e) => setDiscountRequestAmount(Number(e.target.value) || "")}
+                    placeholder="e.g. 20000"
+                    style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "1px solid var(--line)", fontSize: "14px", fontWeight: 700, color: "#059669" }}
+                  />
+                  <small style={{ color: "var(--muted)", fontSize: "11px", display: "block", marginTop: "3px" }}>
+                    Enter the amount in BDT to be deducted from the candidate's contract package.
+                  </small>
+                </div>
+
+                {/* Reason / Justification */}
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "4px" }}>
+                    Reason / Justification for Super Admin <span style={{ color: "#dc2626" }}>*</span>
+                  </label>
+                  <textarea
+                    required
+                    rows={3}
+                    value={discountRequestReason}
+                    onChange={(e) => setDiscountRequestReason(e.target.value)}
+                    placeholder="Explain why this discount is recommended (e.g. Agent special referral agreement, family poverty concession, full cash upfront agreement)..."
+                    style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "1px solid var(--line)", fontSize: "12.5px", resize: "vertical" }}
+                  />
+                </div>
+
+                {/* Live Calculation Preview */}
+                {Number(discountRequestAmount) > 0 && (
+                  <div style={{ padding: "12px 14px", borderRadius: "10px", background: "#f0fdf4", border: "1px solid #bbf7d0", fontSize: "12.5px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span style={{ color: "#166534" }}>Package Rate:</span>
+                      <b>৳{grossPackage.toLocaleString()} BDT</b>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "#059669" }}>
+                      <span style={{ fontWeight: 600 }}>Proposed Discount:</span>
+                      <b>- ৳{Number(discountRequestAmount).toLocaleString()} BDT</b>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px dashed #86efac", paddingTop: "6px", fontWeight: 800, color: "#166534" }}>
+                      <span>New Net Payable (If Approved):</span>
+                      <span style={{ fontSize: "13.5px" }}>৳{Math.max(0, grossPackage - Number(discountRequestAmount)).toLocaleString()} BDT</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Modal Buttons */}
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "6px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowDiscountRequestModal(false)}
+                    style={{ padding: "9px 16px", borderRadius: "8px", border: "1px solid var(--line)", background: "#fff", color: "var(--ink)", fontWeight: 600, fontSize: "13px", cursor: "pointer" }}
+                  >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={savingPackage}
-                    data-action-ui="primary"
-                    data-action-size="normal"
-                    style={{ background: "#7258e8", color: "#fff" }}
+                    disabled={submittingDiscountRequest || !discountRequestAmount || !discountRequestReason.trim()}
+                    style={{
+                      padding: "9px 20px",
+                      borderRadius: "8px",
+                      border: "none",
+                      background: "#059669",
+                      color: "#fff",
+                      fontWeight: 700,
+                      fontSize: "13px",
+                      cursor: submittingDiscountRequest ? "not-allowed" : "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
                   >
-                    {savingPackage ? "Saving..." : "Save Package & Discount"}
+                    {submittingDiscountRequest ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                    Submit Discount Request
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* COUNTER CASHIER COLLECT PAYMENT MODAL */}
+        {showCollectModal && file && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Counter Cashier Deposit & Money Receipt"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.65)",
+              backdropFilter: "blur(4px)",
+              zIndex: 9999,
+              display: "grid",
+              placeItems: "center",
+              padding: "20px",
+              overflowY: "auto",
+            }}
+            onClick={() => !isCollectingPayment && setShowCollectModal(false)}
+          >
+            <div
+              style={{
+                background: "#ffffff",
+                borderRadius: "16px",
+                maxWidth: "580px",
+                width: "100%",
+                padding: "24px 28px",
+                boxShadow: "0 20px 40px rgba(0,0,0,0.25)",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "18px", borderBottom: "1px solid #e2e8f0", paddingBottom: "14px" }}>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontSize: "20px" }}>💳</span>
+                    <h3 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
+                      Counter Cashier Deposit &amp; Money Receipt
+                    </h3>
+                  </div>
+                  <p style={{ margin: "4px 0 0", fontSize: "12px", color: "var(--muted)" }}>
+                    Candidate: <b>{file.candidate.fullName}</b> ({file.candidate.candidateNo}) · Passport: <b>{file.candidate.passportNo || file.passport?.passportNumber || "—"}</b>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isCollectingPayment}
+                  onClick={() => setShowCollectModal(false)}
+                  style={{
+                    background: "#f1f5f9",
+                    border: "none",
+                    borderRadius: "6px",
+                    width: "28px",
+                    height: "28px",
+                    cursor: "pointer",
+                    fontWeight: 700,
+                    color: "#64748b",
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Financial Snapshot Card */}
+              <div
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "10px",
+                  padding: "12px 16px",
+                  marginBottom: "18px",
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, 1fr)",
+                  gap: "10px",
+                  textAlign: "center",
+                }}
+              >
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block", fontSize: "11px", fontWeight: 600 }}>Total Package</small>
+                  <b style={{ fontSize: "14px", color: "#1e293b" }}>৳ {totalPackageCost.toLocaleString()}</b>
+                </div>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block", fontSize: "11px", fontWeight: 600 }}>Already Paid</small>
+                  <b style={{ fontSize: "14px", color: "#16a34a" }}>৳ {totalPaid.toLocaleString()}</b>
+                </div>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block", fontSize: "11px", fontWeight: 600 }}>Outstanding Due</small>
+                  <b style={{ fontSize: "14px", color: balanceRemaining > 0 ? "#dc2626" : "#64748b" }}>
+                    ৳ {balanceRemaining.toLocaleString()}
+                  </b>
+                </div>
+              </div>
+
+              {/* Deposit Form */}
+              <form onSubmit={handleCollectPaymentSubmit} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                      Collection Amount (BDT) *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={collectAmount || ""}
+                      onChange={(e) => setCollectAmount(Number(e.target.value))}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "14px",
+                        fontWeight: 700,
+                        color: "#0f172a",
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                      Payment Method *
+                    </label>
+                    <select
+                      value={collectMethod}
+                      onChange={(e) => setCollectMethod(e.target.value)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        background: "#fff",
+                      }}
+                    >
+                      <option value="Cash at Office">Cash at Office (Counter Drawer)</option>
+                      <option value="Bank Transfer / Deposit">Bank Transfer / Deposit</option>
+                      <option value="bKash / Nagad / MFS">bKash / Nagad / MFS</option>
+                      <option value="Cheque Deposit">Bank Cheque</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                      Payment Type / Purpose *
+                    </label>
+                    <select
+                      value={collectType}
+                      onChange={(e) => setCollectType(e.target.value)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        background: "#fff",
+                      }}
+                    >
+                      <option value="First Payment (Medical Deposit)">First Payment (Medical Deposit)</option>
+                      <option value="Takamul Skill Processing Fee">Takamul Skill Processing Fee</option>
+                      <option value="Second Payment (Visa Stamping)">Second Payment (Visa Stamping)</option>
+                      <option value="Third Payment (Manpower Clearance)">Third Payment (Manpower Clearance)</option>
+                      <option value="Final Settlement (Flight Ticket)">Final Settlement (Flight Ticket)</option>
+                      <option value="Miscellaneous Advance Deposit">Miscellaneous Advance Deposit</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                      Receipt / Voucher Ref
+                    </label>
+                    <input
+                      type="text"
+                      value={collectRef}
+                      onChange={(e) => setCollectRef(e.target.value)}
+                      placeholder="e.g. REC-582910"
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "13px",
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                    Internal Cashier Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={collectNotes}
+                    onChange={(e) => setCollectNotes(e.target.value)}
+                    placeholder="e.g. Received full cash at Dhaka counter desk"
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
+                  <button
+                    type="button"
+                    disabled={isCollectingPayment}
+                    onClick={() => setShowCollectModal(false)}
+                    style={{
+                      padding: "8px 18px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      background: "#fff",
+                      color: "#475569",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCollectingPayment || collectAmount <= 0}
+                    style={{
+                      padding: "8px 22px",
+                      borderRadius: "8px",
+                      border: "none",
+                      background: "#007aff",
+                      color: "#fff",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      boxShadow: "0 2px 6px rgba(0, 122, 255, 0.35)",
+                    }}
+                  >
+                    {isCollectingPayment ? "Processing..." : "✓ Confirm Deposit & Print Receipt"}
                   </button>
                 </div>
               </form>
@@ -6540,6 +7852,98 @@ export function FileProcessingWorkspace({
               toast.success(`Physical file attached successfully!`);
             }}
           />
+        )}
+
+        {/* TRANSFER HISTORY MODAL */}
+        <TransferHistoryModal
+          isOpen={showTransferHistory}
+          onClose={() => setShowTransferHistory(false)}
+          candidateName={file.candidate?.fullName}
+          candidateNo={file.candidate?.candidateNo}
+          fileNo={file.fileNo}
+          fileId={file.id}
+          candidateId={file.candidate?.id}
+          initialHistory={file.transferHistory}
+        />
+
+        {/* DECLINE TRANSFER PROMPT MODAL */}
+        {rejectingTransferPrompt && file.activeTransfer && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 99999,
+              background: "rgba(15, 23, 42, 0.65)",
+              backdropFilter: "blur(4px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "16px",
+            }}
+            onClick={() => !rejectingTransfer && setRejectingTransferPrompt(false)}
+          >
+            <div
+              style={{
+                background: "#ffffff",
+                borderRadius: "16px",
+                width: "100%",
+                maxWidth: "480px",
+                boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+                border: "1px solid #e2e8f0",
+                overflow: "hidden",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ padding: "18px 24px", borderBottom: "1px solid #e2e8f0", background: "#fef2f2", display: "flex", alignItems: "center", gap: "12px" }}>
+                <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "#fee2e2", color: "#dc2626", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <XCircle size={20} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 800, color: "#991b1b" }}>
+                    Decline Candidate Transfer
+                  </h3>
+                  <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#b91c1c" }}>
+                    From: {file.activeTransfer.senderName} • File: {file.fileNo}
+                  </p>
+                </div>
+              </div>
+              <div style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                <p style={{ margin: 0, fontSize: "13px", color: "#475569" }}>
+                  Declining this transfer will return this candidate dossier to <b>{file.activeTransfer.senderName}</b>&apos;s desk and record your decline in the transfer log.
+                </p>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+                    Reason for declining (optional):
+                  </label>
+                  <textarea
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    placeholder="e.g. Workload capacity reached, trade mismatch..."
+                    rows={3}
+                    style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                  />
+                </div>
+              </div>
+              <div style={{ padding: "14px 24px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                <button
+                  type="button"
+                  onClick={() => setRejectingTransferPrompt(false)}
+                  disabled={rejectingTransfer}
+                  style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 700, fontSize: "12.5px", cursor: "pointer" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmReject}
+                  disabled={rejectingTransfer}
+                  style={{ padding: "8px 18px", borderRadius: "8px", border: "none", background: "#dc2626", color: "#fff", fontWeight: 700, fontSize: "12.5px", cursor: "pointer" }}
+                >
+                  {rejectingTransfer ? "Declining..." : "Confirm Decline"}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
   );

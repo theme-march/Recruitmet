@@ -2,9 +2,12 @@ import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 
 const profileSchema = z.object({
+  id: z.string().optional(),
   name: z.string(),
+  email: z.string().optional(),
   role: z.string(),
-  roleKey: z.enum(["SUPER_ADMIN", "CALL_CENTER", "CUSTOM", "AGENT"]),
+  roleKey: z.string(),
+  isImpersonating: z.boolean().optional(),
   home: z.string(),
   office: z.string().nullable(),
   agentId: z.string().nullable().optional(),

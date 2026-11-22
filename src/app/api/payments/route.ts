@@ -71,9 +71,10 @@ async function POSTHandler(request: Request) {
       throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     }
 
+    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
     const payment = await collectPayment(
       paymentCreateSchema.parse(await request.json()),
-      request.headers.get("idempotency-key") || "",
+      idempotencyKey,
       session
     );
 

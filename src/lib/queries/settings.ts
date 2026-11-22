@@ -2,6 +2,7 @@ export type GeneralSettings = {
   softwareName: string;
   softwareSubtitle: string;
   companyName: string;
+  rlNumber: string;
   companyEmail: string;
   companyPhone: string;
   companyAddress: string;
@@ -19,10 +20,11 @@ export type GeneralSettings = {
 export const DEFAULT_SETTINGS: GeneralSettings = {
   softwareName: "ORBIT",
   softwareSubtitle: "Requirements PANEL",
-  companyName: "Orbit Overseas",
-  companyEmail: "info@orbitoverseas.com",
-  companyPhone: "+880 1711-000000",
-  companyAddress: "Dhaka Head Office (Banani), Dhaka, Bangladesh",
+  companyName: "ORBIT OVERSEAS RECRUITMENT",
+  rlNumber: "RL-1284",
+  companyEmail: "accounts@orbitoverseas.com",
+  companyPhone: "+880 1700-000000",
+  companyAddress: "Orbit Tower, Level 6, Dhaka, Bangladesh",
   logoUrl: "",
   primaryColor: "#007aff",
   softwareVersion: "2.4.0",

@@ -24,20 +24,22 @@ export async function saveRole(raw: unknown, session: AwaitedSession) {
   requireSuperAdmin(session);
   const input = roleInput.parse(raw);
   const catalog = await getRoleCatalog();
-  const requestedName = input.name.toLowerCase().replace(/[^a-z]/g, "");
-  const reserved = ["superadministrator", "superadmin", "officeoperations", "callcenter", "callcenterofficer", "agent", "agentpartner", "agentportal", "custom"];
-  const current = input.roleId ? await prisma.role.findUnique({ where: { id: input.roleId } }) : null;
-  if (input.roleId && !current) throw new AppError("NOT_FOUND", "Role not found.", 404);
-  if (current && ["SUPER_ADMIN", "AGENT"].includes(toAppRole(current.name))) throw new AppError("PROTECTED_ROLE", "This built-in role is protected.", 403);
-  if (reserved.includes(requestedName) && input.name !== current?.name) throw new AppError("RESERVED_ROLE", "Choose a name other than a reserved built-in role.", 422);
-  if (current && toAppRole(current.name) === "CALL_CENTER" && input.name !== current.name) throw new AppError("PROTECTED_ROLE", "The default role cannot be renamed.", 422);
-  if (current && !input.expectedUpdatedAt) throw new AppError("VERSION_REQUIRED", "Reload the role before saving.", 409);
-  const entries: { module: string; action: string }[] = [];
+  if (!input.roleId) throw new AppError("CUSTOM_ROLES_DISABLED", "Creating custom roles is disabled. Please use the standard predefined roles.", 422);
+  const current = await prisma.role.findUnique({ where: { id: input.roleId } });
+  if (!current) throw new AppError("NOT_FOUND", "Role not found.", 404);
+  if (toAppRole(current.name) === "SUPER_ADMIN") throw new AppError("PROTECTED_ROLE", "Super Administrator permissions cannot be modified.", 403);
+  if (toAppRole(current.name) === "AGENT") throw new AppError("PROTECTED_ROLE", "Agent Partner portal permissions cannot be modified.", 403);
+  if (!input.expectedUpdatedAt) throw new AppError("VERSION_REQUIRED", "Reload the role before saving.", 409);
+  let entries: { module: string; action: string }[] = [];
   for (const [module, actions] of Object.entries(input.granularMap)) {
     const definition = catalog.find(m => m.id === module);
     if (!definition || actions.some(a => !definition.actions.includes(a as never))) throw new AppError("INVALID_PERMISSION", "Unknown module or unsupported action.", 422);
     if (actions.length && !actions.includes("read")) throw new AppError("READ_REQUIRED", "Enable View before granting other actions.", 422);
     for (const action of new Set(actions)) entries.push({ module, action });
+  }
+  if (toAppRole(current.name) === "PROCESSING_OFFICER") {
+    // Agent creation and deletion is strictly reserved for Super Administrator in RBAC
+    entries = entries.filter(e => !(e.module === "agents" && ["create", "delete"].includes(e.action)));
   }
   try {
     return await prisma.$transaction(async tx => {

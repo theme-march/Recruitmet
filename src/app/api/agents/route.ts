@@ -5,11 +5,12 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { AppError, errorResponse } from "@/lib/errors";
 import { getAgentsData } from "@/server/data/agents";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
-import { requireSuperAdmin } from "@/lib/authorization";
+import { requireSuperAdmin, requirePermission } from "@/lib/authorization";
 import { assertPortalEmailAvailable } from "@/lib/agent-portal-account";
 import { uploadAgentProfileImage } from "@/features/agents/profile-image";
 
@@ -32,14 +33,22 @@ async function GETHandler(request: Request) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    await requirePermission(session, "agents", "read");
+
+    const roleName = session.user.role?.name || "";
+    const appRole = toAppRole(roleName);
+    const isSuperAdmin = appRole === "SUPER_ADMIN";
+    const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
 
     const { searchParams } = new URL(request.url);
     const q = (searchParams.get("q") || "").trim().toLowerCase();
     const status = searchParams.get("status") || "All";
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
     const pageSize = Math.max(1, parseInt(searchParams.get("pageSize") || "50", 10));
+    const all = searchParams.get("all") === "true" || searchParams.get("scope") === "all";
 
-    const result = await getAgentsData({ q, status, page, pageSize });
+    const officerId = isSuperAdmin ? undefined : session.userId;
+    const result = await getAgentsData({ q, status, page, pageSize, officerId, all });
     return NextResponse.json(result);
   } catch (error) {
     console.error("GET /api/agents error:", error);
@@ -51,6 +60,7 @@ async function POSTHandler(request: Request) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    await requirePermission(session, "agents", "create");
 
     const contentType = request.headers.get("content-type") || "";
     let body: unknown;

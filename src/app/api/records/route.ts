@@ -2,7 +2,7 @@ import { withApiAccess } from "@/lib/api-access";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { can } from "@/lib/authorization";
+import { can, isSuperAdmin } from "@/lib/authorization";
 import { z } from "zod";
 
 const input = z.object({
@@ -130,6 +130,9 @@ async function POSTHandler(request: Request) {
       });
 
       if (existingFile) {
+        if (!isSuperAdmin(session) && existingFile.assignedToId && existingFile.assignedToId !== session.userId) {
+          throw new Error("Access Denied: This candidate file is assigned to another Processing Officer.");
+        }
         record = await prisma.processingFile.update({
           where: { id: existingFile.id },
           data: {

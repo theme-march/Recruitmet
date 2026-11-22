@@ -1,8 +1,11 @@
 "use client";
 
 import { CheckCircle2, FileText, Printer, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
+import { getCollectorDetails } from "@/lib/collector-info";
+import { DEFAULT_SETTINGS, settingsQueryOptions } from "@/lib/queries/settings";
 
 export type ReceiptItem = {
   sl?: number;
@@ -12,6 +15,8 @@ export type ReceiptItem = {
   reference?: string;
   amount: number;
   notes?: string;
+  collector?: string;
+  receivingAccount?: string;
 };
 
 export type ReceiptData = {
@@ -37,6 +42,10 @@ export type ReceiptData = {
   previouslyPaid?: number;
   totalPaid?: number;
   officerName?: string;
+  collectorName?: string;
+  collectorRole?: string;
+  collectorBranch?: string;
+  receivingAccount?: string;
   notes?: string;
   isMasterReceipt?: boolean;
   items?: ReceiptItem[];
@@ -103,17 +112,58 @@ export function MoneyReceiptModal({
     return 0;
   });
 
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const modalOverlayRef = useRef<HTMLDivElement>(null);
+  const modalContainerRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setMounted(true);
     document.body.classList.add("printing-money-receipt");
+
+    const resetScrollForPrint = () => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+      if (modalContainerRef.current) {
+        modalContainerRef.current.scrollTop = 0;
+      }
+      if (modalOverlayRef.current) {
+        modalOverlayRef.current.scrollTop = 0;
+      }
+      window.scrollTo(0, 0);
+    };
+
+    window.addEventListener("beforeprint", resetScrollForPrint);
+
     return () => {
       document.body.classList.remove("printing-money-receipt");
+      window.removeEventListener("beforeprint", resetScrollForPrint);
     };
   }, []);
 
   const handlePrint = () => {
-    window.print();
+    // 1. Force all containers to top=0 before printing
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    if (modalContainerRef.current) {
+      modalContainerRef.current.scrollTop = 0;
+    }
+    if (modalOverlayRef.current) {
+      modalOverlayRef.current.scrollTop = 0;
+    }
+    window.scrollTo(0, 0);
+
+    // 2. Allow DOM repaint at top=0 before browser takes print snapshot
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        window.print();
+      }, 50);
+    });
   };
+
+  const settingsQuery = useQuery(settingsQueryOptions);
+  const settings = settingsQuery.data ?? DEFAULT_SETTINGS;
 
   const active = receiptsList[currentIndex] || receipt;
   if (!active) return null;
@@ -136,15 +186,75 @@ export function MoneyReceiptModal({
   const balanceRemaining = Math.max(0, totalPackage - totalPaidAtThisReceipt);
   const advanceAmount = Math.max(0, totalPaidAtThisReceipt - totalPackage);
 
+  const collectorDetails = getCollectorDetails(active.collectorName || active.officerName);
+  const resolvedCollectorName = collectorDetails.name;
+  const resolvedCollectorRole = active.collectorRole || collectorDetails.role;
+  const resolvedCollectorEmail = collectorDetails.email;
+  const resolvedBranch = active.collectorBranch || collectorDetails.office || "Dhaka Head Office";
+  const resolvedAccount = active.receivingAccount || (
+    active.paymentMethod === "Bank Transfer / Deposit"
+      ? `${settings.companyName || "Orbit"} Corporate Bank Account`
+      : active.paymentMethod === "bKash / Nagad / MFS"
+      ? `${settings.companyName || "Orbit"} Merchant MFS (bKash/Nagad)`
+      : active.paymentMethod === "Bank Cheque"
+      ? "Company Clearing Account (Cheque)"
+      : `${resolvedBranch} · Cash Drawer`
+  );
+
   const modalContent = (
     <div
+      ref={modalOverlayRef}
       role="dialog"
       aria-modal="true"
       aria-label="Official Money Receipt"
       className="receipt-modal-overlay master-modal-overlay"
       onClick={onClose}
     >
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 8mm 10mm;
+          }
+          html, body {
+            overflow: visible !important;
+            height: auto !important;
+            min-height: 0 !important;
+            background: #ffffff !important;
+          }
+          .receipt-modal-overlay,
+          .receipt-modal-container,
+          .portal-scroll {
+            position: static !important;
+            display: block !important;
+            overflow: visible !important;
+            overflow-y: visible !important;
+            overflow-x: visible !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            border: none !important;
+          }
+          .money-receipt-paper {
+            padding: 0 !important;
+            margin: 0 auto !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            background: #ffffff !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .no-print {
+            display: none !important;
+          }
+        }
+      `}</style>
       <div
+        ref={modalContainerRef}
         className="receipt-modal-container master-modal-card"
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -306,6 +416,7 @@ export function MoneyReceiptModal({
 
         {/* Scrollable Receipt Paper Area */}
         <div
+          ref={scrollContainerRef}
           className="portal-scroll"
           style={{
             overflowY: "auto",
@@ -334,7 +445,7 @@ export function MoneyReceiptModal({
                 gap: "24px",
               }}
             >
-              {/* Left Column: Invoice No, Must Read, Date */}
+              {/* Left Column: Invoice No & Date */}
               <div style={{ flex: 1 }}>
                 <div
                   style={{
@@ -342,33 +453,10 @@ export function MoneyReceiptModal({
                     fontWeight: 700,
                     color: "#0f172a",
                     letterSpacing: "-0.4px",
-                    marginBottom: "16px",
+                    marginBottom: "12px",
                   }}
                 >
                   {isMaster ? "Statement No:" : "Invoice / Receipt No:"} #{active.receiptNo}
-                </div>
-
-                <div style={{ marginBottom: "14px", maxWidth: "420px" }}>
-                  <div
-                    style={{
-                      fontSize: "12px",
-                      fontWeight: 700,
-                      color: "#0f172a",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    Must Read:
-                  </div>
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: "11.5px",
-                      color: "#64748b",
-                      lineHeight: "1.5",
-                    }}
-                  >
-                    Official computer-generated payment voucher from Orbit Overseas Recruitment. Preserved for embassy visa stamping, GAMCA medical clearance, and BMET smart card issuance.
-                  </p>
                 </div>
 
                 <div>
@@ -382,7 +470,7 @@ export function MoneyReceiptModal({
                   >
                     Date Of Services / Issue:
                   </div>
-                  <div style={{ fontSize: "12px", color: "#334155" }}>
+                  <div style={{ fontSize: "12.5px", color: "#334155", fontWeight: 500 }}>
                     {active.date}
                   </div>
                 </div>
@@ -398,38 +486,48 @@ export function MoneyReceiptModal({
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                  <img
-                    src="/logo.png"
-                    alt="Orbit Logo"
-                    width={38}
-                    height={38}
-                    style={{ objectFit: "contain" }}
-                  />
+                  {settings.logoUrl ? (
+                    <img
+                      src={settings.logoUrl}
+                      alt={settings.softwareName || "Agency Logo"}
+                      width={38}
+                      height={38}
+                      style={{ objectFit: "contain", maxHeight: "38px" }}
+                    />
+                  ) : (
+                    <img
+                      src="/logo.png"
+                      alt={settings.softwareName || "Orbit Logo"}
+                      width={38}
+                      height={38}
+                      style={{ objectFit: "contain" }}
+                    />
+                  )}
                   <span
                     style={{
                       fontSize: "20px",
                       fontWeight: 700,
-                      color: "#007aff",
+                      color: settings.primaryColor || "#007aff",
                       letterSpacing: "0.5px",
                     }}
                   >
-                    ORBIT
+                    {settings.softwareName || "ORBIT"}
                   </span>
                 </div>
-                <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                  ORBIT OVERSEAS RECRUITMENT
+                <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a", textTransform: "uppercase" }}>
+                  {settings.companyName || "ORBIT OVERSEAS RECRUITMENT"}
                 </div>
                 <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
-                  Govt. Approved RL-1284 · BMET Reg.
+                  Govt. Approved {settings.rlNumber || "RL-1284"} · BMET Reg.
                 </div>
                 <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
-                  Orbit Tower, Level 6, Dhaka, Bangladesh
+                  {settings.companyAddress || "Orbit Tower, Level 6, Dhaka, Bangladesh"}
                 </div>
                 <div style={{ fontSize: "11px", color: "#64748b" }}>
-                  accounts@orbitoverseas.com
+                  {settings.companyEmail || "accounts@orbitoverseas.com"}
                 </div>
                 <div style={{ fontSize: "11px", color: "#64748b" }}>
-                  +880 1700-000000
+                  {settings.companyPhone || "+880 1700-000000"}
                 </div>
               </div>
             </div>
@@ -555,6 +653,8 @@ export function MoneyReceiptModal({
               </div>
             </div>
 
+
+
             {/* Items Table - Clean Minimal Style (matching user reference) */}
             <table
               style={{
@@ -578,13 +678,13 @@ export function MoneyReceiptModal({
                   <th style={{ padding: "10px 12px", fontSize: "11.5px", fontWeight: 700, color: "#334155" }}>
                     Details / Purpose
                   </th>
-                  <th style={{ padding: "10px 12px", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "160px" }}>
-                    Payment Mode
+                  <th style={{ padding: "10px 12px", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "180px" }}>
+                    Payment Mode &amp; Account
                   </th>
-                  <th style={{ padding: "10px 12px", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "150px" }}>
-                    {isMaster ? "Date" : "Reference No"}
+                  <th style={{ padding: "10px 12px", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "170px" }}>
+                    {isMaster ? "Date & Collector" : "Reference & Officer"}
                   </th>
-                  <th style={{ padding: "10px 12px", textAlign: "right", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "150px" }}>
+                  <th style={{ padding: "10px 12px", textAlign: "right", fontSize: "11.5px", fontWeight: 700, color: "#334155", width: "140px" }}>
                     Amount (BDT)
                   </th>
                 </tr>
@@ -607,13 +707,16 @@ export function MoneyReceiptModal({
                         )}
                       </td>
                       <td style={{ padding: "11px 12px", color: "#334155", fontSize: "12px" }}>
-                        <div>{item.method || "Cash at Office"}</div>
-                        <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#64748b" }}>
-                          {item.reference || "OFFICE-REC"}
+                        <div><b>{item.method || "Cash at Office"}</b></div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                          {item.receivingAccount || (item.method?.toLowerCase().includes("bank") ? "Corporate Bank A/C" : "Office Cash Drawer")}
                         </div>
                       </td>
                       <td style={{ padding: "11px 12px", color: "#334155", fontSize: "12px" }}>
-                        {item.date}
+                        <div>{item.date}</div>
+                        <div style={{ fontSize: "11px", color: "#007aff", fontWeight: 600 }}>
+                          👤 {item.collector || resolvedCollectorName}
+                        </div>
                       </td>
                       <td style={{ padding: "11px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", fontSize: "13.5px" }}>
                         ৳ {item.amount.toLocaleString()}.00
@@ -636,10 +739,19 @@ export function MoneyReceiptModal({
                       )}
                     </td>
                     <td style={{ padding: "11px 12px", color: "#334155", fontSize: "12.5px" }}>
-                      {active.paymentMethod}
+                      <div><b>{active.paymentMethod}</b></div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        {resolvedAccount}
+                      </div>
                     </td>
-                    <td style={{ padding: "11px 12px", fontFamily: "monospace", color: "#475569", fontSize: "12px" }}>
-                      {active.referenceNo || "OFFICE-CASH"}
+                    <td style={{ padding: "11px 12px", color: "#475569", fontSize: "12px" }}>
+                      <div style={{ fontFamily: "monospace", fontWeight: 600 }}>{active.referenceNo || "OFFICE-CASH"}</div>
+                      <div style={{ fontSize: "11px", color: "#007aff", fontWeight: 700 }}>
+                        👤 {resolvedCollectorName}
+                      </div>
+                      <div style={{ fontSize: "10px", color: "#059669", fontWeight: 600 }}>
+                        {resolvedCollectorRole}
+                      </div>
                     </td>
                     <td style={{ padding: "11px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", fontSize: "13.5px" }}>
                       ৳ {active.amount.toLocaleString()}.00
@@ -661,34 +773,15 @@ export function MoneyReceiptModal({
                 flexWrap: "wrap",
               }}
             >
-              {/* Left Column: Pay By & Status */}
+              {/* Left Column: Payment & Collection Audit Trail */}
               <div style={{ flex: 1, minWidth: "260px" }}>
-                <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}>
-                  Pay By
+                <div style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}>
+                  Payment &amp; Collection Audit Trail:
                 </div>
-                <div style={{ fontSize: "12px", color: "#475569", lineHeight: "1.6" }}>
-                  <div>
-                    {active.paymentMethod} · Ref:{" "}
-                    <span style={{ fontFamily: "monospace", color: "#0f172a" }}>
-                      {active.referenceNo || "OFFICE-REC"}
-                    </span>
-                  </div>
-                  <div>
-                    Agreed Package: <b>৳ {totalPackage.toLocaleString()} BDT</b>
-                    {hasDiscount && (
-                      <span style={{ color: "#059669", marginLeft: "6px" }}>
-                        (Disc: -৳{active.discount?.toLocaleString()})
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    Payment Status:{" "}
-                    <b style={{ color: balanceRemaining > 0 ? "#dc2626" : "#059669" }}>
-                      {balanceRemaining > 0
-                        ? `৳ ${balanceRemaining.toLocaleString()} Due Remaining`
-                        : "100% Settled (No Due)"}
-                    </b>
-                  </div>
+                <div style={{ fontSize: "11px", color: "#475569", lineHeight: "1.6" }}>
+                  <div>Received By: <b>{resolvedCollectorName}</b> ({resolvedCollectorRole})</div>
+                  <div>Deposit Channel: <b style={{ color: "#007aff" }}>{resolvedAccount}</b></div>
+                  <div>Reference No: <span style={{ fontFamily: "monospace", color: "#0f172a", fontWeight: 700 }}>#{active.referenceNo || active.receiptNo}</span></div>
                 </div>
               </div>
 
@@ -803,23 +896,23 @@ export function MoneyReceiptModal({
               </span>
             </div>
 
-            {/* Note Section (Matching the icon + note in user reference) */}
+            {/* Note Section */}
             <div
               style={{
                 display: "flex",
-                alignItems: "flex-start",
-                gap: "10px",
-                marginTop: "16px",
-                padding: "10px 14px",
+                alignItems: "center",
+                gap: "8px",
+                marginTop: "14px",
+                padding: "8px 12px",
                 background: "#f8fafc",
-                borderRadius: "8px",
+                borderRadius: "6px",
                 border: "1px solid #f1f5f9",
               }}
             >
-              <FileText size={17} style={{ color: "#64748b", marginTop: "2px", flexShrink: 0 }} />
-              <div style={{ fontSize: "11px", color: "#64748b", lineHeight: "1.5" }}>
-                <b style={{ color: "#0f172a", display: "block", marginBottom: "2px" }}>Note:</b>
-                This is an authentic computer-generated money receipt from Orbit Overseas Recruitment (RL-1284). All transactions are recorded in the central database. Please preserve this receipt for all future references, visa stamping, and BMET smart card clearance.
+              <FileText size={15} style={{ color: "#64748b", flexShrink: 0 }} />
+              <div style={{ fontSize: "11px", color: "#64748b" }}>
+                <b style={{ color: "#0f172a", marginRight: "4px" }}>Note:</b>
+                Official computer-generated receipt from {settings.companyName || "Orbit Overseas Recruitment"}. Please preserve for visa processing and BMET clearance.
               </div>
             </div>
 
@@ -828,26 +921,29 @@ export function MoneyReceiptModal({
               style={{
                 display: "flex",
                 justifyContent: "space-between",
-                alignItems: "flex-end",
-                marginTop: "36px",
+                alignItems: "flex-start",
+                marginTop: "40px",
                 padding: "0 10px",
               }}
             >
-              <div style={{ textAlign: "center", width: "230px" }}>
+              <div style={{ textAlign: "center", width: "260px" }}>
                 <div style={{ width: "100%", borderTop: "1px solid #94a3b8", marginBottom: "6px" }} />
                 <span style={{ fontSize: "11px", fontWeight: 700, color: "#334155", display: "block" }}>
                   Candidate / Depositor Signature
                 </span>
-                <small style={{ fontSize: "10px", color: "#64748b" }}>Physical Copy Verified</small>
+                <small style={{ fontSize: "10px", color: "#64748b" }}>{active.candidateName}</small>
               </div>
 
-              <div style={{ textAlign: "center", width: "230px" }}>
+              <div style={{ textAlign: "center", width: "260px" }}>
                 <div style={{ width: "100%", borderTop: "1px solid #94a3b8", marginBottom: "6px" }} />
                 <span style={{ fontSize: "11px", fontWeight: 700, color: "#334155", display: "block" }}>
-                  Prepared &amp; Received By: Central Accounts
+                  Received &amp; Authorized By
                 </span>
+                <div style={{ fontSize: "12px", fontWeight: 800, color: "#0f172a", marginTop: "2px" }}>
+                  {resolvedCollectorName}
+                </div>
                 <small style={{ fontSize: "10px", color: "#64748b" }}>
-                  {active.officerName || "Central Accounts Department"} · RL-1284
+                  {resolvedCollectorRole} ({resolvedCollectorEmail}) · {resolvedBranch} · {settings.rlNumber || "RL-1284"}
                 </small>
               </div>
             </div>
@@ -873,7 +969,7 @@ export function MoneyReceiptModal({
           }}
         >
           <span style={{ fontSize: "11px", color: "#64748b" }}>
-            ✓ Verified Computer-Generated Money Receipt · RL-1284 Central Vault
+            ✓ Verified Computer-Generated Money Receipt · {settings.rlNumber || "RL-1284"} Central Vault
           </span>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
             <button

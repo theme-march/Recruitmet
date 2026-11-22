@@ -1,7 +1,7 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/police-clearance", GETHandler);
 export const POST = withApiAccess("ksa/police-clearance", POSTHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -17,7 +17,7 @@ async function GETHandler(request: Request) {
     const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize")) || 20));
 
     const files = await prisma.processingFile.findMany({
-      where: { ...officeScope(session), country: { contains: "Saudi" } },
+      where: { ...processingFileDeskScope(session), country: { contains: "Saudi" } },
       orderBy: { updatedAt: "desc" },
       take: 5000,
       include: {

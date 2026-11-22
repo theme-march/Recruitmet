@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/hold-files", GETHandler);
-import { can, officeScope } from "@/lib/authorization";
+import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -21,7 +21,7 @@ if (!(await can(session, workflowModule(request), "View"))) throw new AppError("
     const pageSize = Math.min(100, Math.max(10, Number(param("pageSize")) || 20));
     const files = await prisma.processingFile.findMany({
       where: {
-        ...officeScope(session),
+        ...processingFileDeskScope(session),
         country: workflowCountryWhere(request),
         OR: [
           { status: "HOLD" },
