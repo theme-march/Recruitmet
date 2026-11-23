@@ -43,16 +43,39 @@
 .pipeline-progress-summary { padding: 5px 14px; border-radius: 20px; color: #34c759; background: #e5f8eb; font-size: 12px; line-height: 15px; font-weight: 700; }
 .pipeline-progress-track { height: 6px; border-radius: 3px; background: #e5e5ea; overflow: hidden; }
 .pipeline-progress-track > div { height: 100%; border-radius: inherit; background: #34c759; }
-.pipeline-steps { display: flex; gap: 8px; min-width: 0; }
-.pipeline-step { flex: 1 1 0; min-width: 0; height: 72px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px; border: 0; border-radius: 12px; background: #f2f2f7; cursor: pointer; text-align: left; font-family: inherit; }
-.pipeline-step-top { display: flex; align-items: center; justify-content: space-between; width: 100%; color: #8e8e93; font-size: 9px; line-height: 11px; font-weight: 700; }
-.pipeline-step-marker { width: 16px; height: 16px; display: grid; place-items: center; border-radius: 8px; background: #8e8e93; color: white; font-size: 9px; line-height: 11px; font-weight: 700; }
-.pipeline-step > strong { color: #1d1d1f; font-size: 11px; line-height: 13px; font-weight: 700; }
-.pipeline-step > small { font-size: 9px; line-height: 11px; color: #8e8e93; }
+.pipeline-steps { display: flex; gap: 8px; min-width: 0; align-items: stretch; }
+.pipeline-step {
+  flex: 1 1 0;
+  min-width: 0;
+  height: auto;
+  min-height: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 3px;
+  padding: 8px 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: #f2f2f7;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+.pipeline-step:hover { background: #e8e8ed; }
+.pipeline-step.completed:hover, .pipeline-step.selected:hover { background: #dfeaff; }
+.pipeline-step-top { display: flex; align-items: center; justify-content: space-between; width: 100%; color: #8e8e93; font-size: 9px; line-height: 11px; font-weight: 700; margin-bottom: 2px; }
+.pipeline-step-marker { width: 16px; height: 16px; display: grid; place-items: center; border-radius: 8px; background: #8e8e93; color: white; font-size: 9px; line-height: 11px; font-weight: 700; flex-shrink: 0; }
+.pipeline-step > strong { color: #1d1d1f; font-size: 11px; line-height: 14px; font-weight: 700; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.pipeline-step > small { font-size: 9px; line-height: 12px; color: #8e8e93; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.pipeline-step .pipeline-step-meta { font-size: 8.5px; line-height: 11px; opacity: 0.85; }
 .pipeline-step.completed, .pipeline-step.selected { background: #eaf2ff; }
 .pipeline-step.completed :is(.pipeline-step-top,small), .pipeline-step.selected :is(.pipeline-step-top,strong,small) { color: #007aff; }
 .pipeline-step.completed .pipeline-step-marker, .pipeline-step.selected .pipeline-step-marker { background: #007aff; }
-.pipeline-step.selected { box-shadow: 0 2px 3px #007aff1a; }
+.pipeline-step.selected { border-color: #007aff; box-shadow: 0 2px 4px rgba(0, 122, 255, 0.15); }
 .workspace-design-page .workspace-view-tabs { min-height: 49px; padding: 0 4px; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; gap: 4px; overflow-x: auto; }
 .workspace-design-page .view-tab-btn { gap: 6px; padding: 10px 16px; min-height: 0; height: 39px; border: 1px solid #e5e5ea; border-radius: 8px; background: white; color: #8e8e93; font-weight: 500; font-size: 13px; box-shadow: 0 1px 1px #00000008; }
 .workspace-design-page .view-tab-btn.active { border-color: transparent; background: #eaf2ff; color: #007aff; font-weight: 700; box-shadow: 0 2px 3px #007aff1a; }
@@ -63,11 +86,50 @@
 .workspace-design-page .view-tab-btn:nth-child(3):not(.active) > span:last-child { background: #e5f8eb; color: #34c759; }
 .pipeline-design-page .file-main-grid { display: grid; grid-template-columns: minmax(0,1fr) 380px; align-items: start; gap: 16px; }
 .pipeline-design-page .file-content-area, .pipeline-design-page .file-sidebar { min-width: 0; gap: 16px; }
-.pipeline-design-page :is(.stage-card,.sidebar-widget-card) { padding: 0; border: 1px solid #e5e5ea; border-radius: 18px; background: white; overflow: hidden; box-shadow: 0 1px 2px #00000008; }
+.pipeline-design-page :is(.stage-card,.sidebar-widget-card,.workflow-record-history) { padding: 0; border: 1px solid #e5e5ea; border-radius: 18px; background: white; overflow: hidden; box-shadow: 0 1px 2px #00000008; }
 .pipeline-design-page .stage-card-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px 15px; margin: 0; border-bottom: 1px solid #e5e5ea; }
+.pipeline-design-page .stage-card-header > div:first-child { min-width: 0; flex: 1 1 auto; }
+.pipeline-design-page .stage-card-header-actions,
+.pipeline-design-page .stage-card-header > div:last-child {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+  flex-shrink: 0 !important;
+  flex-wrap: nowrap !important;
+  white-space: nowrap !important;
+  margin-left: auto;
+}
 .pipeline-design-page .stage-card h2 { margin: 0 0 4px; font-size: 15px; line-height: 18px; font-weight: 700; color: #1d1d1f; }
 .pipeline-design-page .stage-card p { margin: 0; font-size: 12px; line-height: 15px; color: #6b6b73; }
-.pipeline-design-page .payment-receipt-btn { flex-shrink: 0; height: 32px; padding: 0 14px; border: 0; border-radius: 10px; background: #eaf2ff; color: #007aff; font-size: 12px; font-weight: 600; box-shadow: 0 2px 3px #007aff1a; }
+.pipeline-design-page .payment-receipt-btn { flex-shrink: 0; white-space: nowrap; height: 32px; padding: 0 14px; border: 0; border-radius: 10px; background: #eaf2ff; color: #007aff; font-size: 12px; font-weight: 600; box-shadow: 0 2px 3px #007aff1a; }
+.pipeline-design-page .stage-new-record-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid #007aff;
+  border-radius: 10px;
+  background: #007aff;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0, 122, 255, 0.2);
+  transition: all 0.15s ease;
+}
+.pipeline-design-page .stage-new-record-btn:hover {
+  background: #0062cc;
+  border-color: #0062cc;
+}
+.pipeline-design-page .stage-new-record-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .pipeline-design-page .stage-guidance-banner { display: flex; gap: 8px; align-items: center; border: 0; border-bottom: 1px solid #e5e5ea; border-radius: 0; background: #f2f2f7; color: #8e8e93; padding: 10px 20px 9px; margin: 0; font-size: 12px; line-height: 15px; }
 .pipeline-info-symbol { display: grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px; border-radius: 10px; background: #007aff; color: white; font-size: 11px; font-weight: 700; box-shadow: 0 1px 2px #007aff33; }
 .pipeline-design-page .stage-card > form { padding: 20px; }

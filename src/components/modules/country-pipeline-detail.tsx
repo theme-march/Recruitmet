@@ -35,6 +35,7 @@ import {
   Receipt,
   Paperclip,
   FileSignature,
+  IdCard,
   AlignLeft,
   Binary,
   ListFilter,
@@ -103,6 +104,7 @@ const AVAILABLE_ICONS = [
   { name: "Globe", label: "Embassy / Visa", icon: Globe },
   { name: "FileCheck", label: "Approval", icon: FileCheck },
   { name: "FileSignature", label: "Contract", icon: FileSignature },
+  { name: "IdCard", label: "Fit Card / ID", icon: IdCard },
   { name: "Plane", label: "Flight", icon: Plane },
   { name: "Building2", label: "Company / Lab", icon: Building2 },
   { name: "UserCheck", label: "Interview", icon: UserCheck },
@@ -243,7 +245,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
         // Add any missing master stages as inactive so admin can easily enable them
         MASTER_STAGES.forEach((m) => {
           if (!loadedStages.some((s) => s.code === m.code)) {
-            loadedStages.push({
+            const newStage = {
               code: m.code,
               id: m.id,
               label: m.label,
@@ -254,7 +256,15 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
               active: false,
               required: Boolean(m.required),
               isCustom: false,
-            });
+            };
+            if (m.code === "FIT_CARD") {
+              const medIdx = loadedStages.findIndex((s) => s.code === "MEDICAL");
+              if (medIdx !== -1) {
+                loadedStages.splice(medIdx + 1, 0, newStage);
+                return;
+              }
+            }
+            loadedStages.push(newStage);
           }
         });
 

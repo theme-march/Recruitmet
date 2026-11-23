@@ -21,7 +21,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import Image from "next/image";
+import { ScanImagePreview } from "./scan-image-preview";
 import { useRef, useState } from "react";
 
 export type DocumentViewerData = {
@@ -59,8 +59,6 @@ export function DocumentViewerModal({
   const [frontUrl, setFrontUrl] = useState<string | undefined>(doc.url);
   const [backUrl, setBackUrl] = useState<string | undefined>(doc.backUrl);
   const [currentFileName, setCurrentFileName] = useState<string | undefined>(undefined);
-  const [isHoverZooming, setIsHoverZooming] = useState<boolean>(false);
-  const [zoomOrigin, setZoomOrigin] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isPassport =
@@ -241,56 +239,13 @@ export function DocumentViewerModal({
                 className="doc-iframe"
                 title={doc.title}
               />
-            ) : isPassport ? (
-              <div className="passport-preview-card passport-modal-preview-card">
-                <div
-                  className="passport-preview-box passport-modal-preview-box"
-                  onMouseEnter={() => setIsHoverZooming(true)}
-                  onMouseLeave={() => setIsHoverZooming(false)}
-                  onMouseMove={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-                    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-                    setZoomOrigin({ x, y });
-                  }}
-                  onClick={() => {
-                    if (!currentDisplayUrl) fileInputRef.current?.click();
-                  }}
-                >
-                  <img
-                    src={currentDisplayUrl}
-                    alt={doc.title}
-                    className="passport-preview-img passport-modal-preview-img"
-                    style={{
-                      transform: `rotate(${rotation}deg) scale(${isHoverZooming ? +(zoom * 1.8).toFixed(2) : zoom})`,
-                      transformOrigin: isHoverZooming ? `${zoomOrigin.x}% ${zoomOrigin.y}%` : "center center",
-                      transition: isHoverZooming ? "transform 0.08s ease-out" : "transform 0.2s ease",
-                    }}
-                  />
-                </div>
-              </div>
             ) : (
-              <div className="image-viewer-stage">
-                <Image
-                  src={currentDisplayUrl}
-                  alt={doc.title}
-                  width={800}
-                  height={1000}
-                  unoptimized
-                  style={{
-                    transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                    transition: "transform 0.2s ease",
-                    maxWidth: "100%",
-                    height: "auto",
-                  }}
-                  className="doc-preview-img"
-                />
-              </div>
+              <ScanImagePreview url={currentDisplayUrl} title={doc.title} zoom={zoom} rotation={rotation} />
             )
           ) : isPassport ? (
-            <div className="passport-preview-card passport-modal-preview-card">
+            <div className="passport-modal-preview-card">
               <div
-                className="passport-preview-box passport-modal-preview-box"
+                className="passport-modal-preview-box"
                 onClick={() => fileInputRef.current?.click()}
                 style={{ cursor: "pointer" }}
               >

@@ -1,3 +1,8 @@
+import { readWorkflowHistory } from "@/features/workflow-history/read";
+import { mutateWorkflowHistory, historyActions } from "@/features/workflow-history/mutate";
+import { stageKeyFor } from "@/lib/workflow-history";
+import { projectWorkflowHistory } from "@/features/workflow-history/project";
+import { workflowDocumentCategories } from "@/lib/workflow-document-category";
 import { recordDeposit } from "@/features/payments/service";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("files/[id]", GETHandler);
@@ -71,14 +76,14 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       demandRecord: true,
       assignedTo: { select: { id: true, name: true, phone: true } },
       passport: true,
-      medical: { orderBy: { createdAt: "desc" as const }, take: 5 },
+      medical: { orderBy: { createdAt: "desc" as const }, },
       mofa: { orderBy: { createdAt: "desc" as const }, take: 5 },
       takamul: { orderBy: { createdAt: "desc" as const }, take: 5 },
       biometrics: { orderBy: { createdAt: "desc" as const }, take: 5 },
       police: { orderBy: { createdAt: "desc" as const }, take: 5 },
       visas: { orderBy: { createdAt: "desc" as const }, take: 5 },
       manpower: { orderBy: { createdAt: "desc" as const }, take: 5 },
-      payments: { orderBy: { createdAt: "desc" as const } },
+      payments: { orderBy: { createdAt: "desc" as const }, include: { refunds: true } },
       holds: { orderBy: { createdAt: "desc" as const } },
       flights: { include: { flight: true } },
       statusHistory: { orderBy: { createdAt: "desc" as const } },
@@ -162,8 +167,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       }
     } catch {}
 
-    const paymentsList = (file.payments || []).map((p) => ({ ...p, amount: Number(p.amount) }));
-    const totalPaid = paymentsList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const paymentsList = (file.payments || []).map((p) => ({ ...p, amount: Number(p.amount), refunds: p.refunds.map(r => ({ ...r, amount: Number(r.amount) })) }));
+    const totalPaid = paymentsList.reduce((sum, p) => sum + (["PAID", "PARTIAL"].includes(p.status) ? Math.max(0, p.amount - p.refunds.filter(r => ["Refunded", "Completed"].includes(r.status)).reduce((total, r) => total + r.amount, 0)) : 0), 0);
     const isDubai = /dubai|uae/i.test(file.country || "");
 
     // Default country package lookup if candidate package is not yet specified
@@ -242,41 +247,15 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
     const attachedFilesMap: Record<string, { url: string; fileName: string; size: string; documentId?: string }> = {};
     for (const doc of mappedDocuments) {
-      const t = (doc.type || "").toLowerCase();
-      let cat = "";
-      if (t.includes("passport back")) {
-        cat = "passport_back";
-      } else if (t.includes("passport") || t.includes("pp")) {
-        cat = "passport";
-      } else if (t.includes("medical") || t.includes("gamca")) {
-        cat = "medical";
-      } else if (t.includes("police") || t.includes("pcc")) {
-        cat = "pcc";
-      } else if (t.includes("nid") || t.includes("national id") || t.includes("smart card") || t.includes("smartcard")) {
-        cat = "nid";
-      } else if (t.includes("photo") || t.includes("picture") || t.includes("headshot")) {
-        cat = "photo";
-      } else if (t.includes("offer") || t.includes("labor") || t.includes("mohre") || t.includes("contract")) {
-        cat = "offer_letter";
-      } else if (t.includes("mofa")) {
-        cat = "mofa";
-      } else if (t.includes("takamul") || t.includes("skill")) {
-        cat = "takamul";
-      } else if (t.includes("visa")) {
-        cat = "visa";
-      } else if (t.includes("manpower") || t.includes("bmet")) {
-        cat = "manpower";
-      } else if (t.includes("flight") || t.includes("ticket")) {
-        cat = "flight";
-      }
-
-      if (cat && !attachedFilesMap[cat] && doc.downloadUrl) {
-        attachedFilesMap[cat] = {
-          url: doc.downloadUrl,
-          fileName: doc.fileName,
-          size: doc.sizeFormatted || "Attached",
-          documentId: doc.id,
-        };
+      for (const cat of workflowDocumentCategories(doc.type || "")) {
+        if (!attachedFilesMap[cat] && doc.downloadUrl) {
+          attachedFilesMap[cat] = {
+            url: doc.downloadUrl,
+            fileName: doc.fileName,
+            size: doc.sizeFormatted || "Attached",
+            documentId: doc.id,
+          };
+        }
       }
     }
 
@@ -351,8 +330,9 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       (file.candidateId ? pendingTransfers.byCandidateId.get(file.candidateId) : null) ||
       null;
 
+    const history = await readWorkflowHistory(prisma, file.id);
     return NextResponse.json({
-      data: {
+      data: projectWorkflowHistory({
         ...file,
         agent: resolvedAgentName,
         agentRecord,
@@ -423,7 +403,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
         payments: paymentsList,
         holds: (file.holds || []).map((h) => ({ ...h, financialImpact: h.financialImpact ? Number(h.financialImpact) : null })),
         workflow: workflowList,
-      },
+      }, history),
     });
   } catch (error) {
     console.error("Error in /api/files/[id]:", error);
@@ -431,7 +411,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
   }
 }
 
-async function PATCHHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function PATCHHandler(request: Request, { params }: { params: Promise<{ id: string }> }, db: Prisma.TransactionClient = prisma, historyHandled = false): Promise<Response> {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
@@ -441,20 +421,20 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     const action = body.action || "stage-transition";
 
     // Dynamically resolve target processing file
-    let file = await prisma.processingFile.findUnique({
+    let file = await db.processingFile.findUnique({
       where: { id },
       include: { candidate: true },
     });
 
     if (!file) {
-      file = await prisma.processingFile.findFirst({
+      file = await db.processingFile.findFirst({
         where: { fileNo: id },
         include: { candidate: true },
       });
     }
 
     if (!file) {
-      file = await prisma.processingFile.findFirst({
+      file = await db.processingFile.findFirst({
         where: {
           OR: [
             { candidateId: id },
@@ -466,12 +446,12 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     }
 
     if (!file) {
-      const workCall = await prisma.workCall.findFirst({
+      const workCall = await db.workCall.findFirst({
         where: { OR: [{ id }, { leadNo: id }] },
         include: { candidate: { include: { files: { take: 1 } } } },
       });
       if (workCall?.candidate?.files?.[0]) {
-        file = await prisma.processingFile.findUnique({
+        file = await db.processingFile.findUnique({
           where: { id: workCall.candidate.files[0].id },
           include: { candidate: true },
         });
@@ -511,6 +491,15 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       throw new AppError("FORBIDDEN", "Access Denied: This candidate file is assigned to another Processing Officer.", 403);
     }
 
+    if (!historyHandled && (stageKeyFor(action, body) || historyActions.has(action))) {
+      return await mutateWorkflowHistory({
+        file, body, session,
+        apply: (tx, payload) => PATCHHandler(new Request(request.url, {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        }), { params: Promise.resolve({ id: fileId }) }, tx, true),
+      });
+    }
+
     // 1. Stage transition
     if (action === "stage-transition") {
       const { stage, reason } = z.object({
@@ -543,7 +532,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
       const parsed = packageSchema.parse(body);
 
-      const updated = await prisma.processingFile.update({
+      const updated = await db.processingFile.update({
         where: { id: file.id },
         data: {
           ...(parsed.contractPackage !== undefined ? { contractPackage: parsed.contractPackage } : {}),
@@ -554,7 +543,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       // Synchronize with candidate's lead record if available
       if (file.candidateId && parsed.contractPackage !== undefined) {
-        await prisma.workCall.updateMany({
+        await db.workCall.updateMany({
           where: { candidateId: file.candidateId },
           data: { proposedRate: String(parsed.contractPackage) },
         }).catch(() => {});
@@ -562,7 +551,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       // If Super Admin updated the discount, auto-resolve any pending discount requests
       if (parsed.discount !== undefined) {
-        await prisma.workflowEvent.updateMany({
+        await db.workflowEvent.updateMany({
           where: {
             fileId: file.id,
             stage: "DISCOUNT_REQUEST",
@@ -577,7 +566,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }
 
       // Record WorkflowEvent for complete audit trail
-      await prisma.workflowEvent.create({
+      await db.workflowEvent.create({
         data: {
           fileId: file.id,
           stage: "FINANCIAL_PACKAGE",
@@ -611,7 +600,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const parsed = discountRequestSchema.parse(body);
 
       // Check if there is already an active pending request
-      const existingPending = await prisma.workflowEvent.findFirst({
+      const existingPending = await db.workflowEvent.findFirst({
         where: {
           fileId: file.id,
           stage: "DISCOUNT_REQUEST",
@@ -628,7 +617,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         throw new AppError("BAD_REQUEST", `Requested discount (৳${parsed.requestedDiscount.toLocaleString()} BDT) cannot exceed total contract package rate (৳${grossPackage.toLocaleString()} BDT).`, 400);
       }
 
-      const event = await prisma.workflowEvent.create({
+      const event = await db.workflowEvent.create({
         data: {
           fileId: file.id,
           stage: "DISCOUNT_REQUEST",
@@ -648,7 +637,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       // Notify Super Admins via in-app notification
       try {
-        await prisma.notification.create({
+        await db.notification.create({
           data: {
             recipient: "SUPER_ADMIN",
             title: `Discount Request: ${file.candidate?.fullName || file.fileNo}`,
@@ -685,7 +674,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
       const parsed = reviewSchema.parse(body);
 
-      const requestEvent = await prisma.workflowEvent.findUnique({
+      const requestEvent = await db.workflowEvent.findUnique({
         where: { id: parsed.requestId },
       });
 
@@ -699,14 +688,14 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         : Number(eventData.requestedDiscount || 0);
 
       if (parsed.decision === "APPROVE") {
-        await prisma.processingFile.update({
+        await db.processingFile.update({
           where: { id: file.id },
           data: {
             discount: discountToApply,
           },
         });
 
-        await prisma.workflowEvent.update({
+        await db.workflowEvent.update({
           where: { id: requestEvent.id },
           data: {
             status: "APPROVED",
@@ -726,7 +715,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
         if (eventData.requestedById) {
           try {
-            await prisma.notification.create({
+            await db.notification.create({
               data: {
                 recipient: eventData.requestedById,
                 title: `Discount Approved: ${file.candidate?.fullName || file.fileNo}`,
@@ -742,7 +731,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         }
       } else {
         // REJECT
-        await prisma.workflowEvent.update({
+        await db.workflowEvent.update({
           where: { id: requestEvent.id },
           data: {
             status: "REJECTED",
@@ -761,7 +750,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
         if (eventData.requestedById) {
           try {
-            await prisma.notification.create({
+            await db.notification.create({
               data: {
                 recipient: eventData.requestedById,
                 title: `Discount Declined: ${file.candidate?.fullName || file.fileNo}`,
@@ -793,7 +782,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
       const parsed = cancelSchema.parse(body);
 
-      const requestEvent = await prisma.workflowEvent.findUnique({
+      const requestEvent = await db.workflowEvent.findUnique({
         where: { id: parsed.requestId },
       });
 
@@ -801,7 +790,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         throw new AppError("NOT_FOUND", "Discount request record not found.", 404);
       }
 
-      await prisma.workflowEvent.update({
+      await db.workflowEvent.update({
         where: { id: requestEvent.id },
         data: {
           status: "CANCELLED",
@@ -841,7 +830,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const targetAgent = (bioData.agent || bioData.source || "").trim() || file.agent || "Direct";
 
       // 1. Update Candidate Master
-      await prisma.candidate.update({
+      await db.candidate.update({
         where: { id: file.candidateId },
         data: {
           fullName: bioData.fullName.trim(),
@@ -860,7 +849,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
 
       // 2. Update File Level Details
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: file.id },
         data: {
           profession: targetProfession,
@@ -872,17 +861,17 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       // 3. Update or create Alternate Phone
       if (bioData.alternatePhone?.trim()) {
         const alt = bioData.alternatePhone.trim();
-        const existingAlt = await prisma.candidatePhone.findFirst({
+        const existingAlt = await db.candidatePhone.findFirst({
           where: { candidateId: file.candidateId, isPrimary: false },
         });
 
         if (existingAlt) {
-          await prisma.candidatePhone.update({
+          await db.candidatePhone.update({
             where: { id: existingAlt.id },
             data: { phone: alt },
           }).catch(() => {});
         } else {
-          await prisma.candidatePhone.create({
+          await db.candidatePhone.create({
             data: {
               candidateId: file.candidateId,
               phone: alt,
@@ -894,7 +883,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }
 
       // 4. Also update WorkCall lead fullName / phone if exists
-      await prisma.workCall.updateMany({
+      await db.workCall.updateMany({
         where: { candidateId: file.candidateId },
         data: {
           fullName: bioData.fullName.trim(),
@@ -988,13 +977,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       if (nid && nid.trim()) candidateUpdate.nationalId = nid.trim();
       if (address && address.trim()) candidateUpdate.address = address.trim();
 
-      await prisma.candidate.update({
+      await db.candidate.update({
         where: { id: file.candidateId },
         data: candidateUpdate,
       }).catch(() => {});
 
       if (resolvedName) {
-        await prisma.workCall.updateMany({
+        await db.workCall.updateMany({
           where: { candidateId: file.candidateId },
           data: { fullName: resolvedName },
         }).catch(() => {});
@@ -1002,8 +991,8 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       // 2. Link Document if provided or found
       let docId = documentId || undefined;
-      if (!docId) {
-        const latestDoc = await prisma.document.findFirst({
+      if (!docId && !historyHandled) {
+        const latestDoc = await db.document.findFirst({
           where: { fileId, type: { contains: "Passport" } },
           orderBy: { createdAt: "desc" },
           select: { id: true },
@@ -1012,7 +1001,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }
 
       // 3. Check for conflicting passport on another file
-      const conflictingPassport = await prisma.passportProcess.findFirst({
+      const conflictingPassport = await db.passportProcess.findFirst({
         where: {
           passportNumber: cleanPassport,
           fileId: { not: fileId },
@@ -1028,7 +1017,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }
 
       // Upsert Passport Process with full remarks metadata
-      await prisma.passportProcess.upsert({
+      await db.passportProcess.upsert({
         where: { fileId },
         create: {
           fileId,
@@ -1050,19 +1039,19 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           nationality: nationality || undefined,
           verificationStatus: status,
           remarks: remarksJson,
-          documentId: docId || undefined,
+          documentId: docId || (historyHandled ? null : undefined),
         },
       });
 
       if (docId) {
-        await prisma.document.update({
+        await db.document.update({
           where: { id: docId },
           data: { status: "VERIFIED", number: cleanPassport },
         }).catch(() => {});
       }
 
       // 4. Move File to Medical Stage
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Medical", status: "ACTIVE" },
       });
@@ -1076,11 +1065,12 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
     // 3. Update Medical
     if (action === "update-medical") {
-      const { result, medicalCenter, centerName, testDate, tenFingerDone, pictureCollected, medicalSlip, remarks } = z.object({
+      const { result, medicalCenter, centerName, testDate, expiryDate, tenFingerDone, pictureCollected, medicalSlip, remarks } = z.object({
         result: z.string().nullish(),
         medicalCenter: z.string().nullish(),
         centerName: z.string().nullish(),
         testDate: z.string().nullish(),
+        expiryDate: z.string().nullish(),
         tenFingerDone: z.boolean().nullish(),
         pictureCollected: z.boolean().nullish(),
         medicalSlip: z.boolean().nullish(),
@@ -1088,22 +1078,20 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }).parse(body);
 
       const resolvedResult = result || "FIT";
-      const normResult = resolvedResult.includes("FIT") || resolvedResult.includes("Passed")
-        ? "Fit"
-        : resolvedResult.includes("UNFIT") || resolvedResult.includes("Failed")
-        ? "Unfit"
-        : resolvedResult;
+      const normResult = /unfit|failed/i.test(resolvedResult) ? "Unfit" : /^(fit|passed)$/i.test(resolvedResult) ? "Fit" : resolvedResult;
 
       const parsedTestDate = parseSafeDate(testDate) || new Date();
-      const existingMed = await prisma.medicalProcess.findFirst({ where: { fileId } });
+      const existingMed = await db.medicalProcess.findFirst({ where: { fileId } });
 
       if (existingMed) {
-        await prisma.medicalProcess.update({
+        await db.medicalProcess.update({
           where: { id: existingMed.id },
           data: {
             center: centerName || medicalCenter || "Ibn Sina GCC Medical Center, Dhaka",
             result: normResult,
             testDate: parsedTestDate,
+            expiryDate: parseSafeDate(expiryDate) || new Date(parsedTestDate.getTime() + 90 * 86400000),
+            isReMedical: Number(body._historyAttemptCount || 1) > 1,
             metadata: {
               tenFingerDone: Boolean(tenFingerDone),
               pictureCollected: Boolean(pictureCollected),
@@ -1114,13 +1102,14 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           },
         });
       } else {
-        await prisma.medicalProcess.create({
+        await db.medicalProcess.create({
           data: {
             fileId,
             center: centerName || medicalCenter || "Ibn Sina GCC Medical Center, Dhaka",
             result: normResult,
             testDate: parsedTestDate,
-            expiryDate: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+            expiryDate: parseSafeDate(expiryDate) || new Date(parsedTestDate.getTime() + 90 * 86400000),
+            isReMedical: Number(body._historyAttemptCount || 1) > 1,
             metadata: {
               tenFingerDone: Boolean(tenFingerDone),
               pictureCollected: Boolean(pictureCollected),
@@ -1137,12 +1126,93 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         ? (normResult === "Fit" ? "Police Clearance" : "Hold File")
         : (normResult === "Fit" ? "Payment" : "Hold File");
 
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: nextStage, status: "ACTIVE" },
       });
 
       return NextResponse.json({ ok: true, message: `Medical examination recorded as ${normResult} and moved to ${nextStage}!` });
+    }
+
+    // 3.2 Update Medical Fit Card
+    if (action === "update-fit-card") {
+      const { fitCardNumber, centerName, fitCardStatus, fitCardOffice, fitCardUpdate, expiryDate, remarks, officeStatus, hasPhysicalCard } = z.object({
+        fitCardNumber: z.string().nullish(),
+        centerName: z.string().nullish(),
+        fitCardStatus: z.string().nullish(),
+        fitCardOffice: z.string().nullish(),
+        fitCardUpdate: z.string().nullish(),
+        expiryDate: z.string().nullish(),
+        remarks: z.string().nullish(),
+        officeStatus: z.string().nullish(),
+        hasPhysicalCard: z.boolean().nullish(),
+      }).parse(body);
+
+      const statusVal = fitCardStatus || "Received";
+      const existingMed = await db.medicalProcess.findFirst({ where: { fileId } });
+      const currentMeta = (existingMed?.metadata as any) || {};
+      const updatedMeta = {
+        ...currentMeta,
+        fitCardNumber: fitCardNumber || currentMeta.fitCardNumber || "",
+        centerName: centerName || currentMeta.centerName || existingMed?.center || "",
+        fitCardStatus: statusVal,
+        fitCardOffice: fitCardOffice || currentMeta.fitCardOffice || "",
+        fitCardUpdate: fitCardUpdate || currentMeta.fitCardUpdate || new Date().toISOString(),
+        expiryDate: expiryDate || currentMeta.expiryDate || "",
+        fitCardRemarks: remarks || currentMeta.fitCardRemarks || "",
+        officeStatus: officeStatus || currentMeta.officeStatus || "Done",
+        hasPhysicalCard: Boolean(hasPhysicalCard),
+      };
+
+      if (existingMed) {
+        await db.medicalProcess.update({
+          where: { id: existingMed.id },
+          data: {
+            center: centerName || existingMed.center,
+            ...(expiryDate ? { expiryDate: parseSafeDate(expiryDate) || existingMed.expiryDate } : {}),
+            metadata: updatedMeta,
+          },
+        });
+      } else {
+        await db.medicalProcess.create({
+          data: {
+            fileId,
+            center: centerName || "Ibn Sina GCC Medical Center, Dhaka",
+            result: "Fit",
+            testDate: new Date(),
+            expiryDate: parseSafeDate(expiryDate) || new Date(Date.now() + 90 * 86400000),
+            metadata: updatedMeta,
+          },
+        });
+      }
+
+      await db.workflowEvent.create({
+        data: {
+          fileId,
+          stage: "FIT_CARD",
+          status: statusVal,
+          completedBy: session.user.name,
+          completedAt: new Date(),
+          data: {
+            fitCardNumber: fitCardNumber || "",
+            centerName: centerName || "",
+            fitCardStatus: statusVal,
+            fitCardOffice: fitCardOffice || "",
+            fitCardUpdate: fitCardUpdate || new Date().toISOString(),
+            expiryDate: expiryDate || "",
+            remarks: remarks || "",
+            officeStatus: officeStatus || "Done",
+            hasPhysicalCard: Boolean(hasPhysicalCard),
+            verificationStatus: statusVal === "Pending" ? "Pending" : "Completed / Verified",
+          },
+        },
+      });
+
+      revalidatePath(`/file/${id}`);
+      revalidatePath("/candidates");
+      revalidatePath("/dashboard");
+
+      return NextResponse.json({ ok: true, message: `Medical Fit Card updated to ${statusVal}!` });
     }
 
     // 3.5 Update Police Clearance
@@ -1158,14 +1228,14 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }).parse(body);
 
       const safeAppNo = applicationNumber?.trim() || `PCC-${file.fileNo}`;
-      const existingPcc = await prisma.policeClearance.findFirst({ where: { fileId } });
+      const existingPcc = await db.policeClearance.findFirst({ where: { fileId } });
 
       const parsedAppDate = parseSafeDate(applicationDate) || new Date();
       const parsedIssueDate = parseSafeDate(issueDate) || new Date();
       const parsedExpiryDate = parseSafeDate(expiryDate) || new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
 
       if (existingPcc) {
-        await prisma.policeClearance.update({
+        await db.policeClearance.update({
           where: { id: existingPcc.id },
           data: {
             applicationNumber: safeAppNo,
@@ -1177,7 +1247,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             certificateKey: certificateKey || `CERT-PCC-${file.candidate.candidateNo}`,
           },
         }).catch(async () => {
-          await prisma.policeClearance.update({
+          await db.policeClearance.update({
             where: { id: existingPcc.id },
             data: {
               applicationDate: parsedAppDate,
@@ -1189,7 +1259,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           });
         });
       } else {
-        await prisma.policeClearance.create({
+        await db.policeClearance.create({
           data: {
             fileId,
             applicationNumber: safeAppNo,
@@ -1201,7 +1271,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             certificateKey: certificateKey || `CERT-PCC-${file.candidate.candidateNo}`,
           },
         }).catch(async () => {
-          await prisma.policeClearance.create({
+          await db.policeClearance.create({
             data: {
               fileId,
               applicationNumber: `${safeAppNo}-${Date.now().toString().slice(-4)}`,
@@ -1215,7 +1285,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         });
       }
 
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Payment", status: "ACTIVE" },
       });
@@ -1241,50 +1311,63 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         certificateNumber,
         registrationNumber,
         examDate,
+        passingDate,
         presentDate,
+        expiryDate,
+        expireDate,
         centerDistrict,
         status,
         reportStatus,
         doneBy,
         visaProfession,
         takamulProfession,
+        occupation,
         remarks,
       } = z.object({
         certificateNumber: z.string().nullish(),
         registrationNumber: z.string().nullish(),
         examDate: z.string().nullish(),
+        passingDate: z.string().nullish(),
         presentDate: z.string().nullish(),
+        expiryDate: z.string().nullish(),
+        expireDate: z.string().nullish(),
         centerDistrict: z.string().nullish(),
         status: z.string().nullish(),
         reportStatus: z.string().nullish(),
         doneBy: z.string().nullish(),
         visaProfession: z.string().nullish(),
         takamulProfession: z.string().nullish(),
+        occupation: z.string().nullish(),
         remarks: z.string().nullish(),
       }).parse(body);
 
       const safeCertNo = certificateNumber?.trim() || `TAK-${Date.now().toString().slice(-7)}`;
       const safeRegNo = registrationNumber?.trim() || `REG-TAK-${Date.now().toString().slice(-6)}`;
-      const parsedExamDate = parseSafeDate(examDate) || new Date();
-      const parsedPresentDate = parseSafeDate(presentDate) || new Date();
+      const parsedExamDate = parseSafeDate(examDate || passingDate) || new Date();
+      const parsedExpiryDate = parseSafeDate(expiryDate || expireDate);
+      const parsedPresentDate = parseSafeDate(presentDate) || parsedExamDate;
+      const safeOccupation = occupation?.trim() || takamulProfession?.trim() || visaProfession?.trim() || file.profession || "Electrician";
 
-      const existing = await prisma.takamulProcess.findFirst({ where: { fileId } });
+      const existing = await db.takamulProcess.findFirst({ where: { fileId } });
       if (existing) {
-        await prisma.takamulProcess.update({
+        await db.takamulProcess.update({
           where: { id: existing.id },
           data: {
             certificateNumber: safeCertNo,
+            examDate: parsedExamDate,
+            presentDate: parsedPresentDate,
+            expiryDate: parsedExpiryDate,
             registrationNumber: safeRegNo,
             centerDistrict: centerDistrict || "Dhaka",
             status: status || "Present",
             reportStatus: reportStatus || "Passed",
             doneBy: doneBy || "Office",
-            visaProfession: visaProfession || file.profession || "Electrician",
-            takamulProfession: takamulProfession || file.profession || "Electrician",
+            visaProfession: safeOccupation,
+            takamulProfession: safeOccupation,
             remarks: remarks || "",
           },
         }).catch(async () => {
-          await prisma.takamulProcess.update({
+          await db.takamulProcess.update({
             where: { id: existing.id },
             data: {
               reportStatus: reportStatus || "Passed",
@@ -1293,23 +1376,24 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           });
         });
       } else {
-        await prisma.takamulProcess.create({
+        await db.takamulProcess.create({
           data: {
             fileId,
             registrationNumber: safeRegNo,
             certificateNumber: safeCertNo,
             examDate: parsedExamDate,
             presentDate: parsedPresentDate,
+            expiryDate: parsedExpiryDate,
             centerDistrict: centerDistrict || "Dhaka",
             status: status || "Present",
             reportStatus: reportStatus || "Passed",
             doneBy: doneBy || "Office",
-            visaProfession: visaProfession || file.profession || "Electrician",
-            takamulProfession: takamulProfession || file.profession || "Electrician",
+            visaProfession: safeOccupation,
+            takamulProfession: safeOccupation,
             remarks: remarks || "",
           },
         }).catch(async () => {
-          await prisma.takamulProcess.create({
+          await db.takamulProcess.create({
             data: {
               fileId,
               registrationNumber: `${safeRegNo}-${Date.now().toString().slice(-3)}`,
@@ -1322,7 +1406,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         });
       }
 
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Mofa", status: "ACTIVE" },
       });
@@ -1345,7 +1429,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const safeStatus = approvalStatus?.trim() || "Approved";
 
       // 1. Create or update WorkflowEvent for Labor Approval
-      const existingEvent = await prisma.workflowEvent.findFirst({
+      const existingEvent = await db.workflowEvent.findFirst({
         where: {
           fileId,
           stage: { in: ["LABOR_APPROVAL", "Approval Application", "Labor Approval"] },
@@ -1363,7 +1447,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       };
 
       if (existingEvent) {
-        await prisma.workflowEvent.update({
+        await db.workflowEvent.update({
           where: { id: existingEvent.id },
           data: {
             status: safeStatus,
@@ -1371,9 +1455,9 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             completedAt: new Date(),
             data: eventData,
           },
-        }).catch(() => {});
+        });
       } else {
-        await prisma.workflowEvent.create({
+        await db.workflowEvent.create({
           data: {
             fileId,
             stage: "Approval Application",
@@ -1382,31 +1466,11 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             completedAt: new Date(),
             data: eventData,
           },
-        }).catch(() => {});
-      }
-
-      // 2. Also register in VisaProcess
-      const existingVisa = await prisma.visaProcess.findFirst({ where: { fileId } });
-      if (existingVisa) {
-        await prisma.visaProcess.update({
-          where: { id: existingVisa.id },
-          data: {
-            visaNumber: safeAppNo,
-            status: safeStatus,
-          },
-        }).catch(() => {});
-      } else {
-        await prisma.visaProcess.create({
-          data: {
-            fileId,
-            visaNumber: safeAppNo,
-            status: safeStatus,
-          },
-        }).catch(() => {});
+        });
       }
 
       // 3. Move file stage to next stage: "E-Visa Stamping"
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: {
           currentStage: "E-Visa Stamping",
@@ -1439,62 +1503,67 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const parsedExpiry = parseSafeDate(expiryDate) || new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
       const safeVisaNo = visaNumber?.trim() || `VISA-${Date.now().toString().slice(-6)}`;
       const safeMofaNo = mofaNumber?.trim() || `MOFA-${Date.now().toString().slice(-6)}`;
-      const resolvedStatus = status || visaStatus || "Stamped";
+      const resolvedStatus = status || visaStatus || (action === "update-mofa" ? "Submitted" : "Stamped");
 
-      const existingMofa = await prisma.mofaProcess.findFirst({ where: { fileId } });
-      if (existingMofa) {
-        await prisma.mofaProcess.update({
-          where: { id: existingMofa.id },
-          data: { mofaNumber: safeMofaNo, status: "Approved", doneDate: new Date(), submitDate: new Date() },
-        }).catch(() => {});
-      } else {
-        await prisma.mofaProcess.create({
-          data: { fileId, mofaNumber: safeMofaNo, status: "Approved", doneDate: new Date(), submitDate: new Date() },
-        }).catch(() => {});
+      if (action === "update-mofa") {
+        const existingMofa = await db.mofaProcess.findFirst({ where: { fileId } });
+        if (existingMofa) {
+          await db.mofaProcess.update({
+            where: { id: existingMofa.id },
+            data: { mofaNumber: safeMofaNo, status: resolvedStatus, doneDate: /approved|done/i.test(resolvedStatus) ? parseSafeDate(body.doneDate) || new Date() : null, submitDate: parseSafeDate(body.submitDate) || parsedIssue },
+          });
+        } else {
+          await db.mofaProcess.create({
+            data: { fileId, mofaNumber: safeMofaNo, status: resolvedStatus, doneDate: /approved|done/i.test(resolvedStatus) ? parseSafeDate(body.doneDate) || new Date() : null, submitDate: parseSafeDate(body.submitDate) || parsedIssue },
+          });
+        }
+
       }
 
-      const existingVisa = await prisma.visaProcess.findFirst({ where: { fileId } });
-      if (existingVisa) {
-        await prisma.visaProcess.update({
-          where: { id: existingVisa.id },
-          data: {
-            visaNumber: safeVisaNo,
-            status: resolvedStatus,
-            issueDate: parsedIssue,
-            expiryDate: parsedExpiry,
-          },
-        }).catch(() => {});
-      } else {
-        await prisma.visaProcess.create({
+      if (action !== "update-mofa") {
+        const existingVisa = await db.visaProcess.findFirst({ where: { fileId } });
+        if (existingVisa) {
+          await db.visaProcess.update({
+            where: { id: existingVisa.id },
+            data: {
+              visaNumber: safeVisaNo,
+              status: resolvedStatus,
+              issueDate: parsedIssue,
+              expiryDate: parsedExpiry,
+            },
+          });
+        } else {
+          await db.visaProcess.create({
+            data: {
+              fileId,
+              visaNumber: safeVisaNo,
+              status: resolvedStatus,
+              issueDate: parsedIssue,
+              expiryDate: parsedExpiry,
+            },
+          });
+        }
+
+        // Record WorkflowEvent
+        await db.workflowEvent.create({
           data: {
             fileId,
-            visaNumber: safeVisaNo,
+            stage: "E-Visa Stamping",
             status: resolvedStatus,
-            issueDate: parsedIssue,
-            expiryDate: parsedExpiry,
+            completedBy: session.user.name,
+            completedAt: new Date(),
+            data: {
+              visaNumber: safeVisaNo,
+              uidNumber: uidNumber || uidNo || "",
+              sponsorName: sponsorName || "",
+              issueDate: parsedIssue.toISOString(),
+              expiryDate: parsedExpiry.toISOString(),
+            },
           },
-        }).catch(() => {});
+        });
+
       }
-
-      // Record WorkflowEvent
-      await prisma.workflowEvent.create({
-        data: {
-          fileId,
-          stage: "E-Visa Stamping",
-          status: resolvedStatus,
-          completedBy: session.user.name,
-          completedAt: new Date(),
-          data: {
-            visaNumber: safeVisaNo,
-            uidNumber: uidNumber || uidNo || "",
-            sponsorName: sponsorName || "",
-            issueDate: parsedIssue.toISOString(),
-            expiryDate: parsedExpiry.toISOString(),
-          },
-        },
-      }).catch(() => {});
-
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Manpower", status: "ACTIVE" },
       });
@@ -1514,9 +1583,9 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }).parse(body);
 
       const resolvedStatus = status || "Approved";
-      const existingMp = await prisma.manpowerProcess.findFirst({ where: { fileId } });
+      const existingMp = await db.manpowerProcess.findFirst({ where: { fileId } });
       if (existingMp) {
-        await prisma.manpowerProcess.update({
+        await db.manpowerProcess.update({
           where: { id: existingMp.id },
           data: {
             reference: reference || existingMp.reference || `BMET-KSA-${file.fileNo.slice(-6)}`,
@@ -1525,9 +1594,9 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             profession: profession || file.profession || "Electrician / Plumber",
             approvedAt: new Date(),
           },
-        }).catch(() => {});
+        });
       } else {
-        await prisma.manpowerProcess.create({
+        await db.manpowerProcess.create({
           data: {
             fileId,
             reference: reference || `BMET-KSA-${file.fileNo.slice(-6)}`,
@@ -1537,10 +1606,10 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             submittedAt: new Date(),
             approvedAt: new Date(),
           },
-        }).catch(() => {});
+        });
       }
 
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Flight", status: "ACTIVE" },
       });
@@ -1559,27 +1628,20 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       const parsedDep = parseSafeDate(departureDate) || new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
 
-      const flight = await prisma.flight.create({
-        data: {
-          flightNo: flightNumber || "SV-803",
-          airline: airline || "Saudia Airlines",
-          departureAt: parsedDep,
-          departureAirport: "DAC",
-          destination: file.country || "Destination",
-          status: "Scheduled",
-          pnr: pnr || `PNR-${Date.now().toString().slice(-6)}`,
-        },
-      });
+      const existingPassenger = body._projectionFlightId ? await db.flightPassenger.findUnique({
+        where: { flightId_fileId: { flightId: String(body._projectionFlightId), fileId } },
+      }) : null;
+      const flightData = {
+        flightNo: flightNumber || "SV-803", airline: airline || "Saudia Airlines",
+        departureAt: parsedDep, departureAirport: "DAC", destination: file.country || "Destination",
+        status: body.status || "Scheduled", pnr: pnr || null,
+      };
+      const flight = existingPassenger
+        ? await db.flight.update({ where: { id: existingPassenger.flightId }, data: flightData })
+        : await db.flight.create({ data: flightData });
+      if (!existingPassenger) await db.flightPassenger.create({ data: { fileId, flightId: flight.id, ticketNo: `TKT-${crypto.randomUUID()}` } });
 
-      await prisma.flightPassenger.create({
-        data: {
-          fileId,
-          flightId: flight.id,
-          ticketNo: `TKT-${Date.now().toString().slice(-8)}`,
-        },
-      });
-
-      await prisma.processingFile.update({
+      await db.processingFile.update({
         where: { id: fileId },
         data: { currentStage: "Flight", status: "COMPLETED" },
       });
@@ -1600,7 +1662,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       const parsedPrice = typeof price === "string" ? parseFloat(price.replace(/[^0-9.]/g, "")) : Number(price) || 0;
 
-      const event = await prisma.workflowEvent.create({
+      const event = await db.workflowEvent.create({
         data: {
           fileId,
           stage: "CANDIDATE_NOTE",
@@ -1625,7 +1687,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     // 14. Delete Candidate Note
     if (action === "delete-note") {
       const { noteId } = z.object({ noteId: z.string() }).parse(body);
-      await prisma.workflowEvent.delete({ where: { id: noteId } }).catch(() => {});
+      await db.workflowEvent.delete({ where: { id: noteId } }).catch(() => {});
       return NextResponse.json({ ok: true, message: "Note removed successfully." });
     }
 
@@ -1641,7 +1703,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const statusVal = verificationStatus?.trim() || "Completed / Verified";
       const customData = (formData || {}) as any;
 
-      const existingEvent = await prisma.workflowEvent.findFirst({
+      const existingEvent = await db.workflowEvent.findFirst({
         where: {
           fileId,
           stage: stageCode,
@@ -1650,7 +1712,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
 
       if (existingEvent) {
-        await prisma.workflowEvent.update({
+        await db.workflowEvent.update({
           where: { id: existingEvent.id },
           data: {
             status: statusVal,
@@ -1660,7 +1722,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           },
         });
       } else {
-        await prisma.workflowEvent.create({
+        await db.workflowEvent.create({
           data: {
             fileId,
             stage: stageCode,

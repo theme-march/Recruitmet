@@ -166,6 +166,16 @@ export async function authorizeApi(route: string, request: Request) {
       (await can(session, "call-center", "create"));
     if (allowed) return;
   }
+  if (route === "ocr/workflow") {
+    const form = await request.clone().formData();
+    const file = await prisma.processingFile.findUnique({
+      where: { id: String(form.get("fileId") || "") },
+      select: { country: true },
+    });
+    if (!file) throw new AppError("NOT_FOUND", "Candidate file not found.", 404);
+    await requireFilePermission(session, file, "edit");
+    return;
+  }
   if (!module) throw new AppError("FORBIDDEN", "This operation is not available to your role.", 403);
   if (body.assignedToId !== undefined) await requirePermission(session, module, "assign");
   await requirePermission(session, module, action);

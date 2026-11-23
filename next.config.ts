@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   typedRoutes: false,
   agentRules: false,
   output: "standalone",
-  serverExternalPackages: ["tesseract.js"],
+  serverExternalPackages: ["tesseract.js", "pdfjs-dist", "@napi-rs/canvas"],
   experimental: {
     optimizePackageImports: ["lucide-react", "@tanstack/react-query"],
   },

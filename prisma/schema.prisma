@@ -1019,6 +1019,7 @@ model TakamulProcess {
   certificateNumber  String?        @unique
   examDate           DateTime?
   presentDate        DateTime?
+  expiryDate         DateTime?
   centerDistrict     String?
   visaProfession     String?
   takamulProfession  String?

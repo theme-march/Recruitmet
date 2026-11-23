@@ -1,4 +1,10 @@
 "use client";
+import { PaymentTransactionHistory } from "@/components/modules/payment-transaction-history";
+import { WorkflowRecordHistory } from "@/components/modules/workflow-record-history";
+import { hydrateStageRecordForm } from "@/components/modules/workflow-record-editor";
+import { recordCompleted, recordStatus, stageKeyFor, type StageRecord, type WorkflowHistory } from "@/lib/workflow-history";
+import { workflowDocumentCategories } from "@/lib/workflow-document-category";
+import { useWorkflowDocumentOCR } from "@/components/modules/use-workflow-document-ocr";
 import { usePaymentRequest } from "@/hooks/use-payment-request";
 import { useAccess } from "@/hooks/use-access";
 import { countryModule } from "@/lib/permission-policy";
@@ -26,6 +32,7 @@ import {
   FileCheck,
   FileText,
   Filter,
+  Fingerprint,
   Globe,
   GraduationCap,
   History,
@@ -78,6 +85,7 @@ import {
 import { parseStageDescription } from "@/components/modules/country-pipeline-detail";
 
 type ProcessingFileData = {
+  stageHistory?: WorkflowHistory;
   id: string;
   fileNo: string;
   country: string;
@@ -202,6 +210,7 @@ type ProcessingFileData = {
     collector?: string;
     collectedAt?: string;
     createdAt: string;
+    refunds?: Array<{ id: string; amount: number; status: string; reason: string; requestedAt: string; transactionRef?: string }>;
   }>;
   flights?: Array<{
     ticketNo?: string;
@@ -238,7 +247,11 @@ type ProcessingFileData = {
     certificateNumber?: string;
     examDate?: string;
     presentDate?: string;
+    expiryDate?: string;
     centerDistrict?: string;
+    takamulProfession?: string;
+    occupation?: string;
+    visaProfession?: string;
     status: string;
     reportStatus: string;
     doneBy?: string;
@@ -394,15 +407,40 @@ function FileUploadField({
   onFileSelect,
   onPreview,
   onRemove,
+  fileId,
+  canScan,
+  onScanBusy,
 }: {
   label: string;
   category: string;
   attachedFile?: { url: string; fileName: string; size: string };
-  onFileSelect: (file: File) => void;
+  onFileSelect: (file: File) => void | Promise<void>;
+  fileId: string;
+  canScan: boolean;
+  onScanBusy: (busy: boolean) => void;
   onPreview: () => void;
   onRemove: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const selectedFile = useRef<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const { scan, scanning, notice } = useWorkflowDocumentOCR(fileId, onScanBusy);
+  const selectFile = async (file: File) => {
+    if (!canScan || scanning || uploading) return;
+    if (!["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(file.type) || file.size > 10 * 1024 * 1024 || !file.size) {
+      toast.error("Choose a JPG, PNG, WebP, or PDF document up to 10MB.");
+      return;
+    }
+    const form = inputRef.current?.form || null;
+    setUploading(true); onScanBusy(true);
+    try {
+      await onFileSelect(file);
+      selectedFile.current = file;
+      if (form?.isConnected) await scan(file, form);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Document upload failed. Please retry.");
+    } finally { setUploading(false); onScanBusy(false); }
+  };
 
   return (
     <div className="file-upload-field">
@@ -410,7 +448,7 @@ function FileUploadField({
         <span className="file-upload-label">
           <Paperclip size={14} className="text-indigo-600" /> {label}
         </span>
-        <span className="file-upload-hint">PDF, JPG, PNG (Max 10MB)</span>
+        <span className="file-upload-hint">PDF, JPG, PNG, WebP (Max 10MB)</span>
       </div>
 
       {attachedFile ? (
@@ -427,40 +465,66 @@ function FileUploadField({
             </div>
           </div>
           <div className="file-actions-row">
+            <button data-action-ui="primary" data-action-size="compact" type="button" disabled={scanning || !canScan} onClick={async () => {
+              setUploading(true); onScanBusy(true);
+              try {
+                let file = selectedFile.current;
+                if (!file) {
+                  const response = await fetch(attachedFile.url);
+                  if (!response.ok) throw new Error("Could not load document. Please upload it again.");
+                  const blob = await response.blob();
+                  file = new File([blob], attachedFile.fileName, { type: blob.type });
+                }
+                await scan(file, inputRef.current?.form || null);
+              } catch { toast.error("Could not scan document. Please upload it again."); }
+              finally { setUploading(false); onScanBusy(false); }
+            }}>
+              {scanning ? <Loader2 size={14} className="animate-spin" /> : <ScanText size={14} />} {scanning ? "Scanning..." : "OCR Auto-fill"}
+            </button>
             <button data-action-ui="secondary" data-action-size="compact" type="button" className="btn-file-view" onClick={onPreview}>
               <Eye size={14} /> View File
             </button>
-            <button data-action-ui="secondary" data-action-size="compact" type="button" className="btn-file-change" onClick={() => inputRef.current?.click()}>
+            <button data-action-ui="secondary" data-action-size="compact" type="button" className="btn-file-change" disabled={scanning || !canScan} onClick={() => inputRef.current?.click()}>
               Replace
             </button>
-            <button data-action-ui="danger" data-action-size="icon" type="button" className="btn-file-remove" onClick={onRemove} title="Remove File">
+            <button data-action-ui="danger" data-action-size="icon" type="button" className="btn-file-remove" disabled={scanning || !canScan} onClick={onRemove} title="Remove File">
               <X size={14} />
             </button>
           </div>
         </div>
       ) : (
-        <div className="file-dropzone-empty" onClick={() => inputRef.current?.click()}>
+        <div className="file-dropzone-empty" role="button" tabIndex={canScan ? 0 : -1}
+          aria-disabled={!canScan || scanning}
+          onKeyDown={(e) => { if (canScan && !scanning && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); inputRef.current?.click(); } }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); const dropped = e.dataTransfer.files[0]; if (dropped) void selectFile(dropped); }}
+          onClick={() => { if (canScan && !scanning) inputRef.current?.click(); }}>
           <div className="dropzone-content">
             <div className="dropzone-icon">
               <UploadCloud size={20} className="text-indigo-500" />
             </div>
             <div className="dropzone-text">
               <strong>Click to upload or drag &amp; drop document scan</strong>
-              <span>Optional physical scan attachment for candidate dossier</span>
+              <span>Upload a document to automatically fill this stage’s form</span>
             </div>
             <span data-action-ui="secondary" data-action-size="normal" className="btn-browse-file">Browse File</span>
           </div>
         </div>
       )}
 
+      <p role="status" aria-live="polite" style={{ margin: "10px 0", fontSize: "13px", color: "var(--muted)" }}>
+        {uploading && !scanning ? "Uploading document..." : scanning ? "Scanning document and extracting form details..." : notice || "OCR fills matching fields. Review extracted details before saving."}
+      </p>
       <input
         ref={inputRef}
         type="file"
-        accept="image/*,application/pdf"
+        accept="image/jpeg,image/png,image/webp,application/pdf"
+        disabled={scanning || !canScan}
         style={{ display: "none" }}
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) onFileSelect(f);
+          if (f) void selectFile(f);
+          e.target.value = "";
         }}
       />
     </div>
@@ -476,6 +540,406 @@ function isValidISODate(dateStr?: string | null): boolean {
   if (y < 1920 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
   const dt = new Date(y, m - 1, d);
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+type BiometricStageCardProps = {
+  currentCustomStage: any;
+  stagesCount: number;
+  file: any;
+  savedCustomData: Record<string, any>;
+  latestCustomEvent: any;
+  selectedStageRecord: any;
+  newStageRecord: boolean;
+  onNewRecord: () => void;
+  attachedFile: any;
+  canEditFile: boolean;
+  workflowOCRBusy: boolean;
+  setWorkflowOCRBusy: (b: boolean) => void;
+  onFileSelect: (f: File) => Promise<any>;
+  onPreview: () => void;
+  onRemove: () => Promise<any>;
+  handleStageUpdate: (action: string, payload: any) => Promise<any>;
+  saving: boolean;
+};
+
+function BiometricStageCard({
+  currentCustomStage,
+  stagesCount,
+  file,
+  savedCustomData,
+  latestCustomEvent,
+  selectedStageRecord,
+  newStageRecord,
+  onNewRecord,
+  attachedFile,
+  canEditFile,
+  workflowOCRBusy,
+  setWorkflowOCRBusy,
+  onFileSelect,
+  onPreview,
+  onRemove,
+  handleStageUpdate,
+  saving,
+}: BiometricStageCardProps) {
+  const rawDoneVal = selectedStageRecord?.data?.biometricDone ?? savedCustomData["biometricDone"] ?? savedCustomData["verificationStatus"] ?? latestCustomEvent?.status;
+  const initialDone = typeof rawDoneVal === "string" && /yes|done|completed|verified/i.test(rawDoneVal)
+    ? "yes"
+    : typeof rawDoneVal === "string" && /no|pending|failed|incomplete|hold/i.test(rawDoneVal)
+      ? "no"
+      : "no";
+
+  const [biometricDone, setBiometricDone] = useState<"yes" | "no">(initialDone);
+  const [showRemarks, setShowRemarks] = useState(Boolean(selectedStageRecord?.data?.remarks || savedCustomData["remarks"]));
+  const [remarks, setRemarks] = useState(String(selectedStageRecord?.data?.remarks || savedCustomData["remarks"] || ""));
+
+  useEffect(() => {
+    setBiometricDone(initialDone);
+    setRemarks(String(selectedStageRecord?.data?.remarks || savedCustomData["remarks"] || ""));
+    setShowRemarks(Boolean(selectedStageRecord?.data?.remarks || savedCustomData["remarks"]));
+  }, [selectedStageRecord?.id, newStageRecord, initialDone, savedCustomData]);
+
+  const doSave = async (chosen: "yes" | "no") => {
+    const isCompleted = chosen === "yes";
+    const statusText = isCompleted ? "Completed / Verified" : "Pending";
+
+    const formDataObj: Record<string, any> = {
+      biometricDone: isCompleted ? "Yes" : "No",
+      status: isCompleted ? "Done" : "Pending",
+      verificationStatus: statusText,
+    };
+    if (remarks.trim()) {
+      formDataObj["remarks"] = remarks.trim();
+    }
+
+    await handleStageUpdate("update-custom-stage", {
+      stageCode: currentCustomStage.code,
+      stageName: currentCustomStage.label,
+      verificationStatus: statusText,
+      formData: formDataObj,
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await doSave(biometricDone);
+  };
+
+  const IconC = currentCustomStage.icon || Fingerprint || FileText;
+
+  return (
+    <div className="stage-card">
+      {/* Header */}
+      <div className="stage-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "14px", minWidth: 0, flex: "1 1 auto" }}>
+          <div
+            style={{
+              width: "44px",
+              height: "44px",
+              borderRadius: "12px",
+              background: "linear-gradient(135deg, #f0edff 0%, #e0e7ff 100%)",
+              color: "#7258e8",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              border: "1px solid #dcd5fb",
+              boxShadow: "0 2px 8px rgba(114, 88, 232, 0.12)",
+              flexShrink: 0,
+            }}
+          >
+            <IconC size={22} />
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "3px" }}>
+              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800, color: "#0f172a" }}>
+                {currentCustomStage.stepNo}. {currentCustomStage.label}
+              </h2>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 800,
+                  background: "#f0edff",
+                  color: "#7258e8",
+                  padding: "2px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid #dcd5fb",
+                }}
+              >
+                Custom Stage
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: "12px", color: "#64748b", fontWeight: 500 }}>
+              {currentCustomStage.subtitle || "Tasheer / VFS Global Biometrics"}
+            </p>
+          </div>
+        </div>
+
+        <div className="stage-card-header-actions" style={{ display: "flex", alignItems: "center", gap: "12px", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto", justifyContent: "flex-end" }}>
+          <button
+            data-action-ui="primary"
+            data-action-size="normal"
+            type="button"
+            className="header-new-record-btn"
+            onClick={onNewRecord}
+          >
+            + New Record
+          </button>
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#991b1b",
+              background: "#fee2e2",
+              padding: "6px 12px",
+              borderRadius: "20px",
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+            }}
+          >
+            📌 Step #{currentCustomStage.stepNo} of {stagesCount}
+          </span>
+        </div>
+      </div>
+
+      {/* Guidance Banner */}
+      <div className="stage-guidance-banner">
+        <Sparkles size={16} className="text-indigo-600 shrink-0" />
+        <span><b>Stage Information:</b> {currentCustomStage.description || "Biometric appointment & fingerprint check."}</span>
+      </div>
+
+      <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        {/* Fingerprint Biometric Verification (Yes / No options with instant save) */}
+        <div className="medical-checklist-wrapper full" style={{ margin: 0, width: "100%" }}>
+          <span className="medical-checklist-title">Fingerprint Biometric Verification</span>
+          <div className="medical-checklist-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px", width: "100%" }}>
+            
+            {/* Option 1: Yes */}
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setBiometricDone("yes")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setBiometricDone("yes");
+                }
+              }}
+              className={`checkbox-card medical-checkbox-card ${biometricDone === "yes" ? "selected" : ""}`}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                height: "46px",
+                padding: "0 14px",
+                cursor: "pointer",
+                borderRadius: "8px",
+                border: biometricDone === "yes" ? "2px solid #007aff" : "1px solid #d1d5db",
+                background: biometricDone === "yes" ? "#f0f7ff" : "#ffffff",
+                transition: "all 0.15s ease",
+                userSelect: "none",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div
+                  style={{
+                    width: "18px",
+                    height: "18px",
+                    borderRadius: "4px",
+                    border: biometricDone === "yes" ? "none" : "2px solid #94a3b8",
+                    backgroundColor: biometricDone === "yes" ? "#007aff" : "#ffffff",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 800,
+                    flexShrink: 0,
+                    transition: "all 0.15s ease",
+                  }}
+                >
+                  {biometricDone === "yes" ? "✓" : null}
+                </div>
+                <span className="medical-checkbox-text" style={{ fontWeight: 700, color: biometricDone === "yes" ? "#0f172a" : "#334155" }}>
+                  🖐️ Fingerprint Biometric: Yes
+                </span>
+              </div>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: "6px",
+                  background: biometricDone === "yes" ? "#e5f8eb" : "#f1f5f9",
+                  color: biometricDone === "yes" ? "#16a34a" : "#64748b",
+                }}
+              >
+                {biometricDone === "yes" ? "✓ Done" : "Select"}
+              </span>
+            </div>
+
+            {/* Option 2: No */}
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setBiometricDone("no")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setBiometricDone("no");
+                }
+              }}
+              className={`checkbox-card medical-checkbox-card ${biometricDone === "no" ? "selected" : ""}`}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                height: "46px",
+                padding: "0 14px",
+                cursor: "pointer",
+                borderRadius: "8px",
+                border: biometricDone === "no" ? "2px solid #ef4444" : "1px solid #d1d5db",
+                background: biometricDone === "no" ? "#fef2f2" : "#ffffff",
+                transition: "all 0.15s ease",
+                userSelect: "none",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div
+                  style={{
+                    width: "18px",
+                    height: "18px",
+                    borderRadius: "4px",
+                    border: biometricDone === "no" ? "none" : "2px solid #94a3b8",
+                    backgroundColor: biometricDone === "no" ? "#ef4444" : "#ffffff",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 800,
+                    flexShrink: 0,
+                    transition: "all 0.15s ease",
+                  }}
+                >
+                  {biometricDone === "no" ? "✓" : null}
+                </div>
+                <span className="medical-checkbox-text" style={{ fontWeight: 700, color: biometricDone === "no" ? "#0f172a" : "#334155" }}>
+                  ⏳ Fingerprint Biometric: No
+                </span>
+              </div>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: "6px",
+                  background: biometricDone === "no" ? "#fee2e2" : "#f1f5f9",
+                  color: biometricDone === "no" ? "#dc2626" : "#64748b",
+                }}
+              >
+                {biometricDone === "no" ? "✕ Pending" : "Select"}
+              </span>
+            </div>
+
+          </div>
+        </div>
+
+        {/* OCR Upload Field (Always visible & Optional) */}
+        <div style={{ animation: "fadeIn 0.2s ease" }}>
+          <FileUploadField
+            fileId={file.id}
+            canScan={canEditFile && !workflowOCRBusy}
+            onScanBusy={setWorkflowOCRBusy}
+            label="Upload Biometric document for OCR (Optional)"
+            category={`custom_${currentCustomStage.code}_scan`}
+            attachedFile={attachedFile}
+            onFileSelect={onFileSelect}
+            onPreview={onPreview}
+            onRemove={onRemove}
+          />
+        </div>
+
+        {/* Optional remarks note */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          {!showRemarks && !remarks ? (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowRemarks(true)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#6366f1",
+                  fontSize: "12px",
+                  cursor: "pointer",
+                  padding: 0,
+                  fontWeight: 600,
+                  textDecoration: "underline",
+                }}
+              >
+                + Add optional remarks / notes
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                <label style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                  Status / Milestone Remarks (Optional)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowRemarks(false)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#94a3b8",
+                    fontSize: "11px",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  Hide
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                name="remarks"
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+                placeholder="Enter stage processing notes, reference numbers, or verification status..."
+                style={{ width: "100%", padding: "10px 14px", borderRadius: "8px", border: "1px solid var(--line)", background: "#ffffff", fontSize: "13px" }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Action Buttons */}
+        <div className="form-actions" style={{ margin: 0, paddingTop: "14px", borderTop: "1px solid #f1f5f9", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+          <button
+            data-action-ui="primary"
+            data-action-size="normal"
+            type="submit"
+            disabled={saving || workflowOCRBusy}
+            className="primary-action-btn"
+            style={{
+              background: "linear-gradient(135deg, #7258e8 0%, #5e43e2 100%)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "0 20px",
+              height: "42px",
+              borderRadius: "10px",
+              fontWeight: 700,
+              fontSize: "13px",
+              boxShadow: "0 4px 14px rgba(114, 88, 232, 0.25)",
+            }}
+          >
+            <Save size={15} /> {saving ? "Saving..." : newStageRecord ? "Save New Biometric Record" : "Save Biometric Details"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
 }
 
 export function FileProcessingWorkspace({
@@ -509,7 +973,11 @@ export function FileProcessingWorkspace({
     }
   }, [isAccountant, mainView, viewParam]);
 
+  const [recordEditor, setRecordEditor] = useState<{ stageKey: string; recordId?: string; isNew?: boolean; nonce?: number } | null>(null);
+  const stageFormRef = useRef<HTMLDivElement>(null);
+  const [draftDocumentIds, setDraftDocumentIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>("Passport Entry");
+  const initialStageLoadedRef = useRef(false);
   const [activeDossierSection, setActiveDossierSection] = useState<string>("all");
   
   // Modals state
@@ -796,6 +1264,8 @@ export function FileProcessingWorkspace({
   // Physical file attachments map (Category -> { url, fileName, size, documentId? })
   const [attachedFiles, setAttachedFiles] = useState<Record<string, { url: string; fileName: string; size: string; documentId?: string }>>({});
 
+  const [workflowOCRBusy, setWorkflowOCRBusy] = useState(false);
+
   // Passport stage state & OCR
   const [passportNoVal, setPassportNoVal] = useState<string>("");
   const [issueDateVal, setIssueDateVal] = useState<string>("");
@@ -950,6 +1420,8 @@ export function FileProcessingWorkspace({
         const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
         const docJson = await docRes.json();
         const docData = docJson.data;
+        if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
+        setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
         const sizeFormatted = (f.size / (1024 * 1024)).toFixed(2) + " MB";
         setAttachedFiles((prev) => ({
           ...prev,
@@ -979,6 +1451,8 @@ export function FileProcessingWorkspace({
         const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
         const docJson = await docRes.json();
         const docData = docJson.data;
+        if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
+        setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
         const sizeFormatted = (f.size / (1024 * 1024)).toFixed(2) + " MB";
         setAttachedFiles((prev) => ({
           ...prev,
@@ -1040,7 +1514,7 @@ export function FileProcessingWorkspace({
   }, [file?.candidate.photo, file?.candidate.updatedAt]);
 
   useEffect(() => {
-    if (file) {
+    if (file && !file.stageHistory) {
       setPassportNoVal((prev) => prev || file.passport?.passportNumber || file.candidate.passportNo || "");
       if (file.passport?.issueDate) {
         setIssueDateVal((prev) => prev || file.passport!.issueDate.slice(0, 10));
@@ -1104,6 +1578,7 @@ export function FileProcessingWorkspace({
   }, [file]);
 
   useEffect(() => {
+    if (file?.stageHistory) return;
     if (file?.attachedFiles && Object.keys(file.attachedFiles).length > 0) {
       setAttachedFiles((prev) => ({
         ...file.attachedFiles,
@@ -1112,26 +1587,16 @@ export function FileProcessingWorkspace({
     } else if (file?.documents && file.documents.length > 0) {
       const mapped: Record<string, { url: string; fileName: string; size: string; documentId?: string }> = {};
       for (const d of file.documents) {
-        const t = (d.type || "").toLowerCase();
-        let cat = "";
-        if (t.includes("passport back")) cat = "passport_back";
-        else if (t.includes("passport") || t.includes("pp")) cat = "passport";
-        else if (t.includes("medical")) cat = "medical";
-        else if (t.includes("police") || t.includes("pcc")) cat = "pcc";
-        else if (t.includes("mofa")) cat = "mofa";
-        else if (t.includes("takamul") || t.includes("skill")) cat = "takamul";
-        else if (t.includes("visa")) cat = "visa";
-        else if (t.includes("manpower") || t.includes("smartcard") || t.includes("bmet")) cat = "manpower";
-        else if (t.includes("flight") || t.includes("ticket")) cat = "flight";
-
         const u = d.url || (d as any).fileUrl || (d as any).downloadUrl;
-        if (cat && !mapped[cat] && u) {
-          mapped[cat] = {
-            url: u,
-            fileName: d.fileName || `${d.type} Document`,
-            size: (d as any).sizeFormatted || "Attached",
-            documentId: d.id,
-          };
+        for (const cat of workflowDocumentCategories(d.type || "")) {
+          if (!mapped[cat] && u) {
+            mapped[cat] = {
+              url: u,
+              fileName: d.fileName || `${d.type} Document`,
+              size: (d as any).sizeFormatted || "Attached",
+              documentId: d.id,
+            };
+          }
         }
       }
       setAttachedFiles((prev) => ({ ...mapped, ...prev }));
@@ -1271,6 +1736,134 @@ export function FileProcessingWorkspace({
   const isDubai = /dubai|uae|emirates/i.test(file?.country || "");
   const isOtherCountry = !isSaudi && !isDubai;
 
+  // Memoize latest files for Document Vault so only the newest/current file is displayed
+  const latestVaultDocs = useMemo(() => {
+    if (!file) return {};
+    const stageCategories: Record<string, { cat: string; stageKey: string; altCat?: string }> = {
+      passport: { cat: "passport", stageKey: "PASSPORT", altCat: "passport_back" },
+      medical: { cat: "medical", stageKey: "MEDICAL" },
+      fit_card: { cat: "fit_card", stageKey: "FIT_CARD", altCat: "medical" },
+      pcc: { cat: "pcc", stageKey: "PCC", altCat: "police" },
+      visa: { cat: isDubai ? "visa" : "mofa", stageKey: isDubai ? "VISA_STAMPING" : "MOFA", altCat: isDubai ? "evisa" : "visa" },
+      manpower: { cat: "manpower", stageKey: "MANPOWER" },
+      flight: { cat: "flight", stageKey: "FLIGHT" },
+    };
+
+    const result: Record<string, { url: string; backUrl?: string; fileName: string; uploadedAt?: string; size?: string }> = {};
+
+    for (const [id, config] of Object.entries(stageCategories)) {
+      let latestDocUrl = "";
+      let latestDocBackUrl = "";
+      let latestDocName = "";
+      let latestDocDate = "";
+      let latestDocSize = "";
+
+      // 1. Check current record in stageHistory
+      if (file.stageHistory) {
+        const stageRecords = file.stageHistory.records.filter(r => r.stageKey === config.stageKey && !r.trashedAt);
+        const currentRecord = stageRecords.find(r => r.isCurrent) || stageRecords[0];
+
+        // Find documents linked to this current record
+        if (currentRecord?.documentIds?.length) {
+          const linkedDocs = file.stageHistory.documents.filter(d => 
+            !d.trashedAt && currentRecord.documentIds.includes(d.id)
+          );
+          // Match primary category
+          const match = linkedDocs.find(d => 
+            workflowDocumentCategories(d.type).includes(config.cat) || 
+            (config.altCat && workflowDocumentCategories(d.type).includes(config.altCat))
+          );
+          if (match) {
+            const latestVersion = match.versions?.[0];
+            latestDocUrl = latestVersion?.url || match.url || "";
+            latestDocName = latestVersion?.fileName || match.fileName || "";
+            latestDocDate = latestVersion?.createdAt || match.createdAt || "";
+          }
+          // Match back category for passport
+          if (config.altCat === "passport_back") {
+            const backMatch = linkedDocs.find(d => workflowDocumentCategories(d.type).includes("passport_back"));
+            if (backMatch) {
+              latestDocBackUrl = backMatch.versions?.[0]?.url || backMatch.url || "";
+            }
+          }
+        }
+
+        // If no linked doc on current record, find the newest non-trashed document in stageHistory.documents
+        if (!latestDocUrl && file.stageHistory.documents?.length) {
+          const matchingDocs = file.stageHistory.documents
+            .filter(d => !d.trashedAt && (
+              workflowDocumentCategories(d.type).includes(config.cat) ||
+              (config.altCat && workflowDocumentCategories(d.type).includes(config.altCat))
+            ))
+            .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+          if (matchingDocs[0]) {
+            const latestVersion = matchingDocs[0].versions?.[0];
+            latestDocUrl = latestVersion?.url || matchingDocs[0].url || "";
+            latestDocName = latestVersion?.fileName || matchingDocs[0].fileName || "";
+            latestDocDate = latestVersion?.createdAt || matchingDocs[0].createdAt || "";
+          }
+
+          if (id === "passport" && !latestDocBackUrl) {
+            const backDoc = file.stageHistory.documents
+              .filter(d => !d.trashedAt && workflowDocumentCategories(d.type).includes("passport_back"))
+              .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))[0];
+            if (backDoc) {
+              latestDocBackUrl = backDoc.versions?.[0]?.url || backDoc.url || "";
+            }
+          }
+        }
+      }
+
+      // 2. Check file.documents fallback
+      if (!latestDocUrl && file.documents?.length) {
+        const match = file.documents
+          .filter(d => workflowDocumentCategories(d.type || "").includes(config.cat) ||
+            (config.altCat && workflowDocumentCategories(d.type || "").includes(config.altCat)))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))[0];
+        if (match) {
+          latestDocUrl = match.url || (match as any).fileUrl || (match as any).downloadUrl || "";
+          latestDocName = match.fileName || "";
+          latestDocDate = match.createdAt || "";
+          latestDocSize = (match as any).sizeFormatted || "";
+        }
+      }
+
+      // 3. Check attachedFiles state or file.attachedFiles
+      if (!latestDocUrl) {
+        const att = attachedFiles[config.cat] || (config.altCat ? attachedFiles[config.altCat] : undefined) ||
+          file.attachedFiles?.[config.cat] || (config.altCat ? file.attachedFiles?.[config.altCat] : undefined);
+        if (att?.url) {
+          latestDocUrl = att.url;
+          latestDocName = att.fileName || "";
+          latestDocSize = att.size || "";
+        }
+      }
+
+      // 4. Special fallback for passport scanUrl
+      if (id === "passport") {
+        if (!latestDocUrl) {
+          latestDocUrl = file.passport?.scanUrl || passportPreviewUrl || "";
+        }
+        if (!latestDocBackUrl) {
+          latestDocBackUrl = file.passport?.backScanUrl || passportBackPreviewUrl || attachedFiles["passport_back"]?.url || file.attachedFiles?.["passport_back"]?.url || "";
+        }
+      }
+
+      if (latestDocUrl) {
+        result[id] = {
+          url: latestDocUrl,
+          backUrl: latestDocBackUrl || undefined,
+          fileName: latestDocName || `${config.cat} document`,
+          uploadedAt: latestDocDate || undefined,
+          size: latestDocSize || undefined,
+        };
+      }
+    }
+
+    return result;
+  }, [file, attachedFiles, passportPreviewUrl, passportBackPreviewUrl, isDubai]);
+
   useEffect(() => {
     const viewParam = searchParams.get("view");
     if (viewParam === "dossier" || viewParam === "ledger" || viewParam === "timeline") {
@@ -1286,7 +1879,8 @@ export function FileProcessingWorkspace({
       } else {
         setActiveTab(stageParam);
       }
-    } else if (file?.currentStage) {
+    } else if (file?.currentStage && !initialStageLoadedRef.current) {
+      initialStageLoadedRef.current = true;
       if (file.currentStage === "First Payment" || file.currentStage === "Second Payment") {
         setActiveTab("Payment");
       } else {
@@ -1295,20 +1889,106 @@ export function FileProcessingWorkspace({
     }
   }, [stageParam, file?.currentStage, searchParams]);
 
+  const activeRecordStage = stages.find(s => s.id === activeTab);
+  const activeRecordKey = activeRecordStage?.code || activeTab;
+  const stageHistory = file?.stageHistory;
+  const editingThisStage = recordEditor?.stageKey === activeRecordKey;
+  const newStageRecord = Boolean(editingThisStage && recordEditor?.isNew);
+  const selectedStageRecord = newStageRecord ? undefined : stageHistory?.records.find(r => r.stageKey === activeRecordKey && !r.trashedAt &&
+    (editingThisStage && recordEditor?.recordId ? r.id === recordEditor.recordId : r.isCurrent));
+  const formRecordKey = `${activeRecordKey}:${newStageRecord ? `new-${recordEditor?.nonce}` : `${selectedStageRecord?.id || "empty"}:${selectedStageRecord?.revision || 0}`}`;
+
+  useEffect(() => {
+    if (!stageHistory || !stageFormRef.current || mainView !== "pipeline") return;
+    if (activeRecordKey === "PAYMENT") return;
+    const record = selectedStageRecord;
+    // All previous uploads remain in history; the editor uses only this attempt's files.
+    const documents = stageHistory.documents.filter(d => record?.documentIds.includes(d.id) && !d.trashedAt);
+    setDraftDocumentIds(documents.map(d => d.id));
+    const selectedAttachments: Record<string, { url: string; fileName: string; size: string; documentId: string }> = {};
+    for (const doc of documents) for (const category of workflowDocumentCategories(doc.type)) {
+      if (!selectedAttachments[category]) selectedAttachments[category] = { url: doc.url, fileName: doc.fileName, size: "Attached", documentId: doc.id };
+    }
+    const stageCategories: Record<string, string[]> = { PASSPORT: ["passport", "passport_back"], MEDICAL: ["medical"], FIT_CARD: ["fit_card", "medical"], PCC: ["police", "pcc"], TAKAMUL: ["takamul"], MOFA: ["mofa"], VISA_STAMPING: ["visa", "evisa"], MANPOWER: ["manpower"], LABOR_APPROVAL: ["approval", "offer_letter"], FLIGHT: ["flight"] };
+    const baseAttachments = Object.fromEntries(Object.entries(file?.attachedFiles || {}).filter(([category]) => !(stageCategories[activeRecordKey] || []).includes(category) && !category.startsWith(`custom_${activeRecordKey}_`)));
+    setAttachedFiles({ ...baseAttachments, ...selectedAttachments });
+    setPassportFile(null); setPassportBackFile(null); setOcrExtractedNotice(""); setMrzValidation(null);
+    if (activeRecordKey === "PASSPORT") {
+      const d = record?.data || {};
+      setPassportNoVal(String(d.passportNumber || ""));
+      setIssueDateVal(String(d.issueDate || "").slice(0, 10)); setExpiryDateVal(String(d.expiryDate || "").slice(0, 10));
+      setVerificationStatusVal(String(d.verificationStatus || "Pending")); setPassportStatusVal(String(d.passportStatus || "Available"));
+      setGivenNameVal(String(d.givenName || "")); setSurnameVal(String(d.surname || ""));
+      setCandidateFullNameVal(String(d.fullName || file?.candidate.fullName || "")); setDobVal(String(d.dob || "").slice(0, 10));
+      setAgeVal(String(d.age || "")); setGenderVal(String(d.gender || "")); setNationalityVal(String(d.nationality || "BANGLADESHI"));
+      setPlaceOfBirthVal(String(d.placeOfBirth || "")); setFatherNameVal(String(d.fatherName || "")); setMotherNameVal(String(d.motherName || ""));
+      setNidVal(String(d.nid || "")); setPassportAddressVal(String(d.address || ""));
+      setPassportPreviewUrl(selectedAttachments.passport?.url || ""); setPassportBackPreviewUrl(selectedAttachments.passport_back?.url || null);
+    } else hydrateStageRecordForm(stageFormRef.current, record, newStageRecord || !record);
+  // A file upload refetch must not replace unsaved OCR/manual edits in the form.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formRecordKey, mainView]);
+
+  async function handleHistoryMutation(payload: Record<string, unknown>) {
+    if (!canEditFile || workflowOCRBusy || isScanningOCR || saving) throw new Error("Wait for pending work to finish, or check your edit permission.");
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/files/${file?.id || id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const json = await response.json();
+      if (!response.ok) throw new Error(json.error?.message || "Could not update history.");
+      if (!String(payload.action).endsWith("-stage-document")) setRecordEditor(null);
+      if (String(payload.action).startsWith("trash-stage-document") || String(payload.action).startsWith("purge-stage-document")) {
+        setDraftDocumentIds(prev => prev.filter(docId => docId !== payload.documentId));
+        setAttachedFiles(prev => Object.fromEntries(Object.entries(prev).filter(([, doc]) => doc.documentId !== payload.documentId)));
+        const removed = stageHistory?.documents.find(d => d.id === payload.documentId);
+        if (removed && /passport/i.test(removed.type)) {
+          if (/back/i.test(removed.type)) { setPassportBackPreviewUrl(null); setPassportBackFile(null); }
+          else { setPassportPreviewUrl(""); setPassportFile(null); }
+        }
+      }
+      if (payload.action === "restore-stage-document" && selectedStageRecord?.documentIds.includes(String(payload.documentId))) {
+        const doc = stageHistory?.documents.find(d => d.id === payload.documentId);
+        if (doc) setAttachedFiles(prev => ({ ...prev, ...Object.fromEntries(workflowDocumentCategories(doc.type).map(category => [category, { url: doc.url, fileName: doc.fileName, size: "Attached", documentId: doc.id }])) }));
+      }
+      await query.refetch();
+      toast.success(json.message || "History updated.");
+    } finally { setSaving(false); }
+  }
+
+  const handleNewRecord = (customStageKey?: string) => {
+    const key = customStageKey || activeRecordKey;
+    if (key === "PAYMENT") return;
+    setRecordEditor({ stageKey: key, recordId: undefined, isNew: true, nonce: Date.now() });
+    stageFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
   // Data-Driven Stage Completion Checker
   const isStageCompleted = (stageId: string): boolean => {
     if (!file) return false;
+    const key = stages.find(stage => stage.id === stageId)?.code;
+    if (key && file.stageHistory && (file.stageHistory.managedStages.includes(key) || file.stageHistory.records.some(r => r.stageKey === key))) {
+      return recordCompleted(file.stageHistory.records.find(r => r.stageKey === key && r.isCurrent && !r.trashedAt));
+    }
     switch (stageId) {
       case "Passport Entry":
         return Boolean(file.passport?.passportNumber || file.candidate?.passportNo);
       case "Medical":
         return Boolean(file.medical && file.medical.length > 0);
+      case "Fit Card":
+        return Boolean(
+          (file.medical && file.medical.some((m) => {
+            const meta = (m.metadata as any) || {};
+            const st = (meta.fitCardStatus || m.result || "").toLowerCase();
+            return !/pending|unfit|failed|hold/.test(st) && (meta.fitCardStatus || /fit|done|received|updated/.test(st));
+          })) ||
+          file.workflowEvents?.some((e) => e.stage === "FIT_CARD" && e.status !== "Rejected" && e.status !== "Pending")
+        );
       case "Police Clearance":
         return Boolean(file.police && file.police.length > 0);
       case "Payment":
       case "First Payment":
       case "Second Payment":
-        return Boolean(file.payments && file.payments.length > 0);
+        return Boolean(file.payments?.some(p => ["PAID", "PARTIAL"].includes(p.status) && Number(p.amount) > (p.refunds || []).filter(r => ["Refunded", "Completed"].includes(r.status)).reduce((sum, r) => sum + Number(r.amount), 0)));
       case "Takamul":
         return Boolean(file.takamul && file.takamul.length > 0);
       case "Mofa":
@@ -1350,6 +2030,8 @@ export function FileProcessingWorkspace({
       const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
       const docJson = await docRes.json();
       const docData = docJson.data;
+      if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
+      setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
 
       const sizeFormatted = (fileInput.size / (1024 * 1024)).toFixed(2) + " MB";
       const downloadUrl = docData?.downloadUrl || URL.createObjectURL(fileInput);
@@ -1413,10 +2095,14 @@ export function FileProcessingWorkspace({
     if (!file) return;
     const categoryDocTypeMap: Record<string, string> = {
       medical: "Medical",
+      mofa: "MOFA",
       pcc: "Police Clearance",
+      police: "Police Clearance",
+      payment: "Payment Voucher",
+      approval: "Labor Approval",
       takamul: "Takamul",
       visa: "Visa",
-      evisa: "Visa",
+      evisa: "E-Visa",
       manpower: "BMET Smart Card",
       flight: "Flight Ticket",
     };
@@ -1430,7 +2116,9 @@ export function FileProcessingWorkspace({
       docForm.set("type", docType);
       const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
       const docJson = await docRes.json();
-      const downloadUrl = docJson.data?.downloadUrl;
+      if (!docRes.ok || !docJson.data?.downloadUrl) throw new Error(docJson.error?.message || docJson.error || "Document upload failed");
+      const downloadUrl = docJson.data.downloadUrl;
+      setDraftDocumentIds(prev => [...new Set([...prev, docJson.data.id])]);
 
       setAttachedFiles((prev) => ({
         ...prev,
@@ -1443,33 +2131,22 @@ export function FileProcessingWorkspace({
       }));
       toast.success(`Document uploaded and attached for ${docType} (${fileInput.name})`);
       await query.refetch();
-    } catch {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const result = e.target?.result as string;
-        setAttachedFiles((prev) => ({
-          ...prev,
-          [category]: {
-            url: result,
-            fileName: fileInput.name,
-            size: sizeFormatted,
-          },
-        }));
-      };
-      reader.readAsDataURL(fileInput);
+    } catch (error) {
+      throw error instanceof Error ? error : new Error("Document upload failed. Please retry.");
     }
   };
 
-  const handleRemoveFile = (category: string) => {
-    setAttachedFiles((prev) => {
-      const next = { ...prev };
-      delete next[category];
-      return next;
-    });
-    toast.info(`Removed attached file for ${category}`);
+  const handleRemoveFile = async (category: string) => {
+    const documentId = attachedFiles[category]?.documentId;
+    if (documentId) {
+      if (!window.confirm("Delete this file from all records that use it? The stage records will remain available.")) return;
+      try { await handleHistoryMutation({ action: "trash-stage-document", documentId }); }
+      catch (error) { toast.error(error instanceof Error ? error.message : "Could not delete file."); }
+    } else setAttachedFiles(prev => { const next = { ...prev }; delete next[category]; return next; });
   };
 
   async function handleStageUpdate(action: string, payload: Record<string, unknown>) {
+    if (workflowOCRBusy) { toast.info("Wait for the document scan to finish before saving."); return; }
     if (!canEditFile || (action === "record-payment" && !allows("payment-collection", "create"))) {
       toast.error("Your role does not have permission for this action.");
       return;
@@ -1477,10 +2154,21 @@ export function FileProcessingWorkspace({
     setSaving(true);
     try {
       const targetId = file?.id || id;
+      const editingRecordId = editingThisStage && recordEditor?.recordId ? recordEditor.recordId : undefined;
+      const isEditMode = Boolean(editingRecordId);
       const res = await (action === "record-payment" ? paymentRequest : fetch)(`/api/files/${targetId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, ...payload }),
+        body: JSON.stringify({
+          ...(stageKeyFor(action, payload) && isEditMode ? selectedStageRecord?.data : {}),
+          action, ...payload,
+          ...(stageKeyFor(action, payload) ? {
+            recordMode: isEditMode ? "edit" : "new",
+            recordId: editingRecordId,
+            recordVersion: isEditMode ? selectedStageRecord?.revision : undefined,
+            documentIds: draftDocumentIds,
+          } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1488,6 +2176,7 @@ export function FileProcessingWorkspace({
         throw new Error(errorMsg);
       }
       toast.success(data.message || "Stage updated successfully");
+      if (stageKeyFor(action, payload)) setRecordEditor(null);
       await queryClient.invalidateQueries({ queryKey: ["processing-file-detail", id] });
       if (file?.id && file.id !== id) {
         await queryClient.invalidateQueries({ queryKey: ["processing-file-detail", file.id] });
@@ -1496,7 +2185,10 @@ export function FileProcessingWorkspace({
       await queryClient.invalidateQueries({ queryKey: ["agent-portal-data"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-full-details"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-candidates"] });
-      void query.refetch();
+      await query.refetch();
+      setTimeout(() => {
+        document.querySelector(".workflow-record-history")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 250);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Error saving stage");
     } finally {
@@ -1597,7 +2289,7 @@ export function FileProcessingWorkspace({
     );
   }
 
-  const totalPaid = file.payments?.reduce((sum, p) => sum + (!p.status || !["CANCELLED", "VOID", "REFUNDED", "REVERSED", "FAILED"].includes(String(p.status).toUpperCase()) ? Number(p.amount) : 0), 0) || 0;
+  const totalPaid = file.payments?.reduce((sum, p) => sum + (["PAID", "PARTIAL"].includes(String(p.status).toUpperCase()) ? Math.max(0, Number(p.amount) - (p.refunds || []).filter(r => ["Refunded", "Completed"].includes(r.status)).reduce((total, r) => total + Number(r.amount), 0)) : 0), 0) || 0;
   const grossPackage = Number(file.grossPackage ?? file.contractPackage) || (/dubai/i.test(file.country) ? 300000 : 350000);
   const candidateDiscount = Number(file.discount || 0);
   const totalPackageCost = Number(file.packageCost) || Math.max(0, grossPackage - candidateDiscount);
@@ -2455,6 +3147,12 @@ export function FileProcessingWorkspace({
               const completed = isStageCompleted(stage.id);
               const selected = stage.id === activeTab;
               const current = stage.id === file.currentStage;
+              const stageRecords = file.stageHistory?.records.filter(r => r.stageKey === stage.code && !r.trashedAt) || [];
+              const currentRecord = stageRecords.find(r => r.isCurrent);
+              const statusText = currentRecord ? recordStatus(currentRecord) : "";
+              const countText = stageRecords.length === 1 ? "1 record" : `${stageRecords.length} records`;
+              const historyText = stageRecords.length > 0 ? `${countText}${statusText ? ` · ${statusText}` : ""}` : "";
+              const subtitleText = completed ? "✓ Completed" : current ? "● In Progress" : stage.subtitle;
               return (
                 <button key={stage.id} type="button" aria-pressed={selected}
                   className={`pipeline-step ${completed ? "completed" : ""} ${selected ? "selected" : ""}`}
@@ -2465,8 +3163,13 @@ export function FileProcessingWorkspace({
                       {selected && stage.id === "Flight" ? "✈" : completed ? "✓" : stage.stepNo}
                     </span>
                   </span>
-                  <strong>{stage.label}</strong>
-                  <small>{completed ? "✓ Completed" : current ? "● In Progress" : stage.subtitle}</small>
+                  <strong title={stage.label}>{stage.label}</strong>
+                  <small title={subtitleText}>{subtitleText}</small>
+                  {historyText && (
+                    <small className="pipeline-step-meta" title={historyText}>
+                      {historyText}
+                    </small>
+                  )}
                 </button>
               );
             })}
@@ -2528,15 +3231,26 @@ export function FileProcessingWorkspace({
             {/* Two-Column Layout: Active Stage Form (Left) & Sticky Widgets (Right) */}
             <div className="file-main-grid">
               <div className="file-content-area">
+                <div ref={stageFormRef} key={formRecordKey}>
                 {/* 1. Passport Form */}
                 {activeTab === "Passport Entry" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>📘 1. Passport Entry &amp; Verification</h2>
                         <p>Verify candidate original passport, validity, and bio data accuracy.</p>
                       </div>
-                      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("PASSPORT")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
                         <button data-action-ui="secondary" data-action-size="normal"
                           type="button"
                           className="payment-receipt-btn"
@@ -2833,17 +3547,21 @@ export function FileProcessingWorkspace({
                             <div className="passport-label-header">
                               <span className="passport-field-title">Passport Status</span>
                             </div>
-                            <select
+                            <input
+                              type="text"
                               name="passportStatus"
+                              placeholder="e.g. Available, Applied, Expired"
                               value={passportStatusVal}
                               onChange={(e) => setPassportStatusVal(e.target.value)}
-                            >
-                              <option value="Available">Available</option>
-                              <option value="Applied">Applied</option>
-                              <option value="Not Available">Not Available</option>
-                              <option value="Expired">Expired</option>
-                              <option value="Renewal Required">Renewal Required</option>
-                            </select>
+                              list="passport-status-options"
+                            />
+                            <datalist id="passport-status-options">
+                              <option value="Available" />
+                              <option value="Applied" />
+                              <option value="Not Available" />
+                              <option value="Expired" />
+                              <option value="Renewal Required" />
+                            </datalist>
                           </label>
 
                           {/* Row 3: Given Name, Surname, Sex */}
@@ -2881,16 +3599,19 @@ export function FileProcessingWorkspace({
                                 Sex <span className="passport-opt-text">(Optional)</span>
                               </span>
                             </div>
-                            <select
+                            <input
+                              type="text"
                               name="gender"
+                              placeholder="e.g. Male, Female"
                               value={genderVal}
                               onChange={(e) => setGenderVal(e.target.value)}
-                            >
-                              <option value="">Select Sex</option>
-                              <option value="Male">Male</option>
-                              <option value="Female">Female</option>
-                              <option value="Other">Other</option>
-                            </select>
+                              list="gender-options"
+                            />
+                            <datalist id="gender-options">
+                              <option value="Male" />
+                              <option value="Female" />
+                              <option value="Other" />
+                            </datalist>
                           </label>
 
                           {/* Row 4: Date of Birth, Age, Nationality */}
@@ -3016,15 +3737,19 @@ export function FileProcessingWorkspace({
                                 {verificationStatusVal === "Verified" ? "✓ Verified & Original In Hand" : verificationStatusVal === "Pending" ? "● Pending Verification" : "✕ Defective / Expired"}
                               </span>
                             </div>
-                            <select
+                            <input
+                              type="text"
                               name="verificationStatus"
+                              placeholder="e.g. Verified, Pending, Rejected"
                               value={verificationStatusVal}
                               onChange={(e) => setVerificationStatusVal(e.target.value)}
-                            >
-                              <option value="Verified">Verified &amp; Original In Hand</option>
-                              <option value="Pending">Pending Verification</option>
-                              <option value="Rejected">Defective / Expired</option>
-                            </select>
+                              list="passport-verification-options"
+                            />
+                            <datalist id="passport-verification-options">
+                              <option value="Verified" />
+                              <option value="Pending" />
+                              <option value="Rejected" />
+                            </datalist>
                           </label>
 
                           {ocrExtractedNotice && (
@@ -3071,7 +3796,7 @@ export function FileProcessingWorkspace({
                           disabled={saving || isScanningOCR}
                           className="primary-action-btn"
                         >
-                          {saving ? "Saving..." : isStageCompleted("Passport Entry") ? "💾 Update Passport Information" : "💾 Save Passport Details"}
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Passport Record" : isStageCompleted("Passport Entry") ? "💾 Update Passport Information" : "💾 Save Passport Details"}
                         </button>
                       </div>
                     </form>
@@ -3082,31 +3807,43 @@ export function FileProcessingWorkspace({
                 {activeTab === "Medical" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>🏥 2. GCC GAMCA Medical Checkup &amp; Biometrics</h2>
                         <p>Record GCC medical examination center slip, 10-finger biometrics, photo collection, and Fit/Unfit status.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "GAMCA Medical Certificate",
-                            category: "medical",
-                            url: attachedFiles["medical"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: file.medical?.[0]?.result || "FIT",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View Medical Slip {attachedFiles["medical"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("MEDICAL")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "GAMCA Medical Certificate",
+                              category: "medical",
+                              url: attachedFiles["medical"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: file.medical?.[0]?.result || "FIT",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View Medical Slip {attachedFiles["medical"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3120,6 +3857,7 @@ export function FileProcessingWorkspace({
                           centerName: form.get("centerName"),
                           result: form.get("result"),
                           testDate: form.get("testDate"),
+                          expiryDate: form.get("expiryDate"),
                           tenFingerDone: form.get("tenFingerDone") === "on",
                           pictureCollected: form.get("pictureCollected") === "on",
                           medicalSlip: form.get("medicalSlip") === "on",
@@ -3134,11 +3872,19 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Medical Result Status *
-                          <select name="result" defaultValue={file.medical?.[0]?.result || "FIT"}>
-                            <option value="FIT">FIT (Passed Medical Examination)</option>
-                            <option value="UNFIT">UNFIT (Permanent GCC Reject)</option>
-                            <option value="IN_PROGRESS">In Progress / Repeat Blood Test</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="result"
+                            required
+                            placeholder="e.g. FIT, UNFIT, IN_PROGRESS"
+                            defaultValue={file.medical?.[0]?.result || "FIT"}
+                            list="medical-result-options"
+                          />
+                          <datalist id="medical-result-options">
+                            <option value="FIT" />
+                            <option value="UNFIT" />
+                            <option value="IN_PROGRESS" />
+                          </datalist>
                         </label>
                         <label>
                           Medical Test Date
@@ -3149,6 +3895,10 @@ export function FileProcessingWorkspace({
                           />
                         </label>
                         
+                        <label>
+                          Medical Report Expiry Date
+                          <input name="expiryDate" type="date" defaultValue={file.medical?.[0]?.expiryDate?.slice(0, 10) || ""} />
+                        </label>
                         {/* Biometric & Checklist Strip from sidebar Medical page */}
                         <div className="medical-checklist-wrapper full" style={{ gridColumn: "1 / -1", width: "100%" }}>
                           <span className="medical-checklist-title">GCC Biometrics &amp; Physical Verification Checklist</span>
@@ -3181,6 +3931,9 @@ export function FileProcessingWorkspace({
                         </div>
 
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach GAMCA Medical Fit Certificate Scan (Optional)"
                           category="medical"
                           attachedFile={attachedFiles["medical"]}
@@ -3204,43 +3957,231 @@ export function FileProcessingWorkspace({
                         />
                       </div>
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : isStageCompleted("Medical") ? "💾 Update Medical Information" : "💾 Save Medical Information"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Medical Record" : isStageCompleted("Medical") ? "💾 Update Medical Information" : "💾 Save Medical Information"}
                         </button>
                       </div>
                     </form>
                   </div>
                 )}
 
+                {/* 2.1 Fit Card Form */}
+                {activeTab === "Fit Card" && (() => {
+                  const medMeta = (file.medical?.[0]?.metadata as Record<string, any>) || {};
+                  return (
+                    <div className="stage-card">
+                      <div className="stage-card-header">
+                        <div style={{ minWidth: 0, flex: "1 1 auto" }}>
+                          <h2>🪪 2.1 Medical Fit Card Verification</h2>
+                          <p>Upload candidate GCC GAMCA Medical Fit Card scan or document to verify this milestone.</p>
+                        </div>
+                        <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                          {canEditFile && (
+                            <button
+                              type="button"
+                              className="history-new stage-new-record-btn"
+                              disabled={saving || workflowOCRBusy || isScanningOCR}
+                              onClick={() => handleNewRecord("FIT_CARD")}
+                            >
+                              <Plus size={14} /> New Record
+                            </button>
+                          )}
+                          <button data-action-ui="secondary" data-action-size="normal"
+                            type="button"
+                            className="payment-receipt-btn"
+                            onClick={() =>
+                              setActiveDoc({
+                                candidateName: file.candidate.fullName,
+                                passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                                candidateNo: file.candidate.candidateNo,
+                                country: file.country,
+                                profession: file.profession,
+                                company: file.company,
+                                title: "Medical Fit Card Certificate",
+                                category: "fit_card",
+                                url: attachedFiles["fit_card"]?.url || attachedFiles["medical"]?.url,
+                                fileNumber: file.fileNo,
+                                verifiedStatus: String(medMeta.fitCardStatus || "Fit Card Issued"),
+                              })
+                            }
+                          >
+                            <Eye size={14} /> View Fit Card Scan {attachedFiles["fit_card"] && "✓"}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="stage-guidance-banner">
+                        <Sparkles size={16} className="text-indigo-600 shrink-0" />
+                        <span><b>Stage Information:</b> Upload candidate GCC GAMCA Medical Fit Card document to auto-fill details via OCR, or enter details below and save.</span>
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = new FormData(e.currentTarget);
+                          void handleStageUpdate("update-fit-card", {
+                            fitCardNumber: form.get("fitCardNumber"),
+                            centerName: form.get("centerName"),
+                            fitCardStatus: form.get("fitCardStatus") || (attachedFiles["fit_card"] ? "Fit Card Issued" : "Received"),
+                            fitCardOffice: form.get("fitCardOffice"),
+                            fitCardUpdate: form.get("issueDate"),
+                            expiryDate: form.get("expiryDate"),
+                            remarks: form.get("remarks"),
+                            hasPhysicalCard: true,
+                            officeStatus: "Done",
+                          });
+                        }}
+                      >
+                        <div className="form-grid">
+                          <label>
+                            Fit Card / Certificate Number
+                            <input
+                              type="text"
+                              name="fitCardNumber"
+                              placeholder="e.g. FIT-891273 or Certificate No"
+                              defaultValue={String(medMeta.fitCardNumber || "")}
+                            />
+                          </label>
+                          <label>
+                            Fit Card Status *
+                            <input
+                              type="text"
+                              name="fitCardStatus"
+                              placeholder="e.g. FIT, Received, Issued"
+                              defaultValue={String(medMeta.fitCardStatus || "FIT")}
+                              list="fit-card-status-options"
+                              required
+                            />
+                            <datalist id="fit-card-status-options">
+                              <option value="FIT" />
+                              <option value="Fit Card Issued" />
+                              <option value="Received" />
+                              <option value="Delivered" />
+                              <option value="In Process" />
+                              <option value="Pending" />
+                            </datalist>
+                          </label>
+                          <label>
+                            Medical Center Name
+                            <input
+                              type="text"
+                              name="centerName"
+                              placeholder="e.g. Ibn Sina GCC Medical Center, Dhaka"
+                              defaultValue={String(medMeta.centerName || file.medical?.[0]?.center || "Ibn Sina GCC Medical Center, Dhaka")}
+                            />
+                          </label>
+                          <label>
+                            Card Issue / Test Date
+                            <input
+                              type="date"
+                              name="issueDate"
+                              defaultValue={medMeta.fitCardUpdate ? String(medMeta.fitCardUpdate).slice(0, 10) : new Date().toISOString().slice(0, 10)}
+                            />
+                          </label>
+                          <label>
+                            Card Expiry Date
+                            <input
+                              type="date"
+                              name="expiryDate"
+                              defaultValue={medMeta.expiryDate ? String(medMeta.expiryDate).slice(0, 10) : new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10)}
+                            />
+                          </label>
+                          <label>
+                            Handling Office / Branch
+                            <input
+                              type="text"
+                              name="fitCardOffice"
+                              placeholder="e.g. Dhaka Main Office"
+                              defaultValue={String(medMeta.fitCardOffice || file.office || "Dhaka Main Office")}
+                            />
+                          </label>
+                          <label style={{ gridColumn: "1 / -1" }}>
+                            Fit Card Officer Remarks
+                            <input
+                              type="text"
+                              name="remarks"
+                              defaultValue={String(medMeta.fitCardRemarks || medMeta.remarks || "")}
+                              placeholder="Notes on fit card collection, medical center authorization, or delivery..."
+                            />
+                          </label>
+
+                          <div style={{ gridColumn: "1 / -1" }}>
+                            <FileUploadField
+                              fileId={file.id}
+                              canScan={canEditFile && !workflowOCRBusy}
+                              onScanBusy={setWorkflowOCRBusy}
+                              label="Upload Medical Fit Card Document (OCR Auto-fill)"
+                              category="fit_card"
+                              attachedFile={attachedFiles["fit_card"]}
+                              onFileSelect={(f) => handleLocalFileUpload("fit_card", f)}
+                              onPreview={() =>
+                                setActiveDoc({
+                                  candidateName: file.candidate.fullName,
+                                  passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                                  candidateNo: file.candidate.candidateNo,
+                                  country: file.country,
+                                  profession: file.profession,
+                                  company: file.company,
+                                  title: "Medical Fit Card Certificate",
+                                  category: "fit_card",
+                                  url: attachedFiles["fit_card"]?.url,
+                                  fileNumber: file.fileNo,
+                                  verifiedStatus: "FIT",
+                                })
+                              }
+                              onRemove={() => handleRemoveFile("fit_card")}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-actions" style={{ marginTop: "16px" }}>
+                          <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                            {saving ? "Saving..." : newStageRecord ? "💾 Save New Fit Card Record" : isStageCompleted("Fit Card") ? "💾 Update Fit Card Information" : "💾 Save Fit Card Information"}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  );
+                })()}
+
                 {/* 3. Police Clearance Form */}
-                {!isDubai && activeTab === "Police Clearance" && (
+                {activeTab === "Police Clearance" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>🛡️ 3. Police Clearance Certificate (PCC)</h2>
                         <p>Record Police Clearance application tracking, 180-day validity counter, and issuance.</p>
                       </div>
-                      <button data-action-ui="neutral" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Police Clearance Certificate",
-                            category: "police",
-                            url: attachedFiles["police"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Clear / Verified",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View PCC Cert {attachedFiles["police"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("PCC")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="neutral" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "Police Clearance Certificate",
+                              category: "police",
+                              url: attachedFiles["police"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Clear / Verified",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View PCC Cert {attachedFiles["police"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3295,12 +4236,22 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Verification Result
-                          <select name="result" defaultValue={file.police?.[0]?.result || "Clear / Verified"}>
-                            <option value="Clear / Verified">Clear / Verified (No Criminal Record)</option>
-                            <option value="Pending">Under Investigation</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="result"
+                            placeholder="e.g. Clear / Verified, Pending"
+                            defaultValue={file.police?.[0]?.result || "Clear / Verified"}
+                            list="police-result-options"
+                          />
+                          <datalist id="police-result-options">
+                            <option value="Clear / Verified" />
+                            <option value="Pending" />
+                          </datalist>
                         </label>
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach Police Clearance Scanned Certificate (Optional)"
                           category="police"
                           attachedFile={attachedFiles["police"]}
@@ -3324,8 +4275,8 @@ export function FileProcessingWorkspace({
                         />
                       </div>
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : isStageCompleted("Police Clearance") ? "💾 Update Police Clearance" : "💾 Save Police Clearance"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Police Clearance" : isStageCompleted("Police Clearance") ? "💾 Update Police Clearance" : "💾 Save Police Clearance"}
                         </button>
                       </div>
                     </form>
@@ -3386,13 +4337,20 @@ export function FileProcessingWorkspace({
 
                         <label>
                           Payment Method
-                          <select name="method" defaultValue="Cash at Office">
-                            <option value="Cash at Office">Cash at Office</option>
-                            <option value="Bank Transfer / Deposit">Bank Transfer / Deposit</option>
-                            <option value="bKash / Nagad / MFS">bKash / Nagad / MFS</option>
-                            <option value="Bank Cheque">Bank Cheque</option>
-                            <option value="Office Accounts">Office Accounts</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="method"
+                            placeholder="e.g. Cash at Office, Bank Transfer, bKash"
+                            defaultValue="Cash at Office"
+                            list="payment-method-options"
+                          />
+                          <datalist id="payment-method-options">
+                            <option value="Cash at Office" />
+                            <option value="Bank Transfer / Deposit" />
+                            <option value="bKash / Nagad / MFS" />
+                            <option value="Bank Cheque" />
+                            <option value="Office Accounts" />
+                          </datalist>
                         </label>
 
                         <label>
@@ -3401,6 +4359,9 @@ export function FileProcessingWorkspace({
                         </label>
 
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach Bank Slip / Deposit Voucher (Optional)"
                           category="payment"
                           attachedFile={attachedFiles["payment"]}
@@ -3425,7 +4386,7 @@ export function FileProcessingWorkspace({
                       </div>
 
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
                           {saving ? "Saving..." : isStageCompleted("Payment") ? "💾 Record Additional Payment" : "💾 Save Payment Deposit"}
                         </button>
                       </div>
@@ -3434,34 +4395,46 @@ export function FileProcessingWorkspace({
                 )}
 
                 {/* 5. Takamul Form */}
-                {isSaudi && activeTab === "Takamul" && (
+                {activeTab === "Takamul" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>🏅 5. Saudi Takamul Skill Verification &amp; Certification</h2>
                         <p>Record Saudi SVP skill verification test schedule, center attendance, and certificate number.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Takamul Skill Test Certificate",
-                            category: "takamul",
-                            url: attachedFiles["takamul"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Passed (Certificate Issued)",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View SVP Cert {attachedFiles["takamul"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("TAKAMUL")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "Takamul Skill Test Certificate",
+                              category: "takamul",
+                              url: attachedFiles["takamul"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Passed (Certificate Issued)",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View SVP Cert {attachedFiles["takamul"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3475,8 +4448,13 @@ export function FileProcessingWorkspace({
                           registrationNumber: form.get("registrationNumber"),
                           certificateNumber: form.get("certificateNumber"),
                           centerDistrict: form.get("centerDistrict"),
+                          takamulProfession: form.get("takamulProfession"),
+                          occupation: form.get("takamulProfession"),
                           examDate: form.get("examDate"),
-                          status: form.get("status"),
+                          passingDate: form.get("examDate"),
+                          expiryDate: form.get("expiryDate"),
+                          expireDate: form.get("expiryDate"),
+                          status: form.get("status") || "Present",
                           reportStatus: form.get("reportStatus"),
                         });
                       }}
@@ -3498,47 +4476,103 @@ export function FileProcessingWorkspace({
                           />
                         </label>
                         <label>
+                          Occupation / Skill Trade *
+                          <input
+                            type="text"
+                            name="takamulProfession"
+                            placeholder="e.g. Electrician, Plumber, Welder, Mason"
+                            defaultValue={file.takamul?.[0]?.takamulProfession || file.profession || file.candidate?.profession || "Electrician"}
+                            list="takamul-occupation-options"
+                            required
+                          />
+                          <datalist id="takamul-occupation-options">
+                            <option value="Electrician" />
+                            <option value="Plumber" />
+                            <option value="Welder" />
+                            <option value="Mason" />
+                            <option value="Carpenter" />
+                            <option value="Auto Mechanic" />
+                            <option value="HVAC Technician" />
+                            <option value="Pipe Fitter" />
+                          </datalist>
+                        </label>
+                        <label>
+                          Passing Date / Test Date
+                          <input
+                            name="examDate"
+                            type="date"
+                            defaultValue={file.takamul?.[0]?.examDate ? file.takamul[0].examDate.slice(0, 10) : new Date().toISOString().slice(0, 10)}
+                          />
+                        </label>
+                        <label>
+                          Expire Date (Certificate Validity)
+                          <input
+                            name="expiryDate"
+                            type="date"
+                            defaultValue={file.takamul?.[0]?.expiryDate ? file.takamul[0].expiryDate.slice(0, 10) : file.takamul?.[0]?.presentDate ? file.takamul[0].presentDate.slice(0, 10) : ""}
+                          />
+                        </label>
+                        <label>
                           Takamul Center District
-                          <select name="centerDistrict" defaultValue={file.takamul?.[0]?.centerDistrict || "Dhaka"}>
-                            <option value="Dhaka">Dhaka Center</option>
-                            <option value="Chattogram">Chattogram Center</option>
-                            <option value="Sylhet">Sylhet Center</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="centerDistrict"
+                            placeholder="e.g. Dhaka, Chattogram, Sylhet"
+                            defaultValue={file.takamul?.[0]?.centerDistrict || "Dhaka"}
+                            list="takamul-center-options"
+                          />
+                          <datalist id="takamul-center-options">
+                            <option value="Dhaka" />
+                            <option value="Chattogram" />
+                            <option value="Sylhet" />
+                          </datalist>
                         </label>
                         <label>
                           Takamul Result Status
-                          <select name="reportStatus" defaultValue={file.takamul?.[0]?.reportStatus || "Passed"}>
-                            <option value="Passed">Passed (Certificate Issued)</option>
-                            <option value="Waiting for Result">Waiting for Result</option>
-                            <option value="Failed">Failed / Re-exam</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="reportStatus"
+                            placeholder="e.g. Passed, Waiting for Result, Failed"
+                            defaultValue={file.takamul?.[0]?.reportStatus || "Passed"}
+                            list="takamul-status-options"
+                          />
+                          <datalist id="takamul-status-options">
+                            <option value="Passed" />
+                            <option value="Waiting for Result" />
+                            <option value="Failed" />
+                          </datalist>
                         </label>
-                        <FileUploadField
-                          label="Attach Saudi Takamul SVP Certificate Scan (Optional)"
-                          category="takamul"
-                          attachedFile={attachedFiles["takamul"]}
-                          onFileSelect={(f) => handleLocalFileUpload("takamul", f)}
-                          onPreview={() =>
-                            setActiveDoc({
-                              candidateName: file.candidate.fullName,
-                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                              candidateNo: file.candidate.candidateNo,
-                              country: file.country,
-                              profession: file.profession,
-                              company: file.company,
-                              title: "Takamul Skill Test Certificate",
-                              category: "takamul",
-                              url: attachedFiles["takamul"]?.url,
-                              fileNumber: file.fileNo,
-                              verifiedStatus: "Passed",
-                            })
-                          }
-                          onRemove={() => handleRemoveFile("takamul")}
-                        />
+                        <div className="doc-upload-section" style={{ gridColumn: "1 / -1", marginTop: "16px" }}>
+                          <FileUploadField
+                            fileId={file.id}
+                            canScan={canEditFile && !workflowOCRBusy}
+                            onScanBusy={setWorkflowOCRBusy}
+                            label="Attach Saudi Takamul SVP Certificate Scan (Optional)"
+                            category="takamul"
+                            attachedFile={attachedFiles["takamul"]}
+                            onFileSelect={(f) => handleLocalFileUpload("takamul", f)}
+                            onPreview={() =>
+                              setActiveDoc({
+                                candidateName: file.candidate.fullName,
+                                passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                                candidateNo: file.candidate.candidateNo,
+                                country: file.country,
+                                profession: file.profession,
+                                company: file.company,
+                                title: "Takamul Skill Test Certificate",
+                                category: "takamul",
+                                url: attachedFiles["takamul"]?.url,
+                                fileNumber: file.fileNo,
+                                verifiedStatus: "Passed",
+                              })
+                            }
+                            onRemove={() => handleRemoveFile("takamul")}
+                          />
+                        </div>
                       </div>
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : isStageCompleted("Takamul") ? "💾 Update Takamul Certificate" : "💾 Save Takamul Skill Test"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Takamul Record" : isStageCompleted("Takamul") ? "💾 Update Takamul Certificate" : "💾 Save Takamul Skill Test"}
                         </button>
                       </div>
                     </form>
@@ -3546,34 +4580,46 @@ export function FileProcessingWorkspace({
                 )}
 
                 {/* 6. Visa / MOFA Form */}
-                {isSaudi && activeTab === "Mofa" && (
+                {activeTab === "Mofa" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
-                        <h2>🌐 6. Saudi MOFA &amp; Embassy Visa Stamping</h2>
-                        <p>Record Saudi MOFA submission, MOFA Done dates, Embassy Visa Stamping, and Kafeel sponsor details.</p>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
+                        <h2>🌐 Saudi MOFA Submission &amp; Authorization</h2>
+                        <p>Record MOFA submissions, authorization details, and application status. Each submission keeps its own history.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Electronic Visa Stamped Copy",
-                            category: "visa",
-                            url: attachedFiles["visa"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Stamped & Issued",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View E-Visa {attachedFiles["visa"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("MOFA")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "Electronic Visa Stamped Copy",
+                              category: "mofa",
+                              url: attachedFiles["mofa"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Stamped & Issued",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View MOFA Document {attachedFiles["mofa"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3602,19 +4648,18 @@ export function FileProcessingWorkspace({
                           />
                         </label>
                         <label>
-                          Embassy Visa Number *
+                          Linked Visa Number (Optional)
                           <input
                             name="visaNumber"
-                            defaultValue={file.visas?.[0]?.visaNumber || `VISA-KSA-${file.fileNo.slice(-6)}`}
-                            required
+                            defaultValue={file.visas?.[0]?.visaNumber || ""}
                           />
                         </label>
                         <label>
-                          Visa Issue Date
+                          MOFA Submission Date
                           <input name="issueDate" type="date" defaultValue={new Date().toISOString().slice(0, 10)} />
                         </label>
                         <label>
-                          Visa Expiry Date (90 Days)
+                          Authorization Expiry Date (Optional)
                           <input
                             name="expiryDate"
                             type="date"
@@ -3622,21 +4667,31 @@ export function FileProcessingWorkspace({
                           />
                         </label>
                         <label>
-                          Visa Stamping Status
-                          <select name="status" defaultValue={file.visas?.[0]?.status || "Visa Done"}>
-                            <option value="Visa Done">Visa Done (Stamped &amp; Issued)</option>
-                            <option value="In Embassy">In Embassy (Submitted in Embassy)</option>
-                            <option value="Stamped">Stamped</option>
-                            <option value="Submitted">Submitted / Under Process</option>
-                            <option value="Visa Hold">Visa Hold</option>
-                            <option value="Rejected">Rejected</option>
-                          </select>
+                          MOFA Application Status
+                          <input
+                            type="text"
+                            name="status"
+                            required
+                            placeholder="e.g. Submitted, Processing, Approved, Hold, Rejected"
+                            defaultValue={file.mofa?.[0]?.status || "Submitted"}
+                            list="mofa-status-options"
+                          />
+                          <datalist id="mofa-status-options">
+                            <option value="Submitted" />
+                            <option value="Processing" />
+                            <option value="Approved" />
+                            <option value="Hold" />
+                            <option value="Rejected" />
+                          </datalist>
                         </label>
                         <FileUploadField
-                          label="Attach Embassy Electronic Visa Stamped Scan (Optional)"
-                          category="visa"
-                          attachedFile={attachedFiles["visa"]}
-                          onFileSelect={(f) => handleLocalFileUpload("visa", f)}
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
+                          label="Attach MOFA Submission / Authorization Document"
+                          category="mofa"
+                          attachedFile={attachedFiles["mofa"]}
+                          onFileSelect={(f) => handleLocalFileUpload("mofa", f)}
                           onPreview={() =>
                             setActiveDoc({
                               candidateName: file.candidate.fullName,
@@ -3646,18 +4701,18 @@ export function FileProcessingWorkspace({
                               profession: file.profession,
                               company: file.company,
                               title: "Embassy E-Visa Stamped Copy",
-                              category: "visa",
-                              url: attachedFiles["visa"]?.url,
+                              category: "mofa",
+                              url: attachedFiles["mofa"]?.url,
                               fileNumber: file.fileNo,
                               verifiedStatus: "Stamped & Issued",
                             })
                           }
-                          onRemove={() => handleRemoveFile("visa")}
+                          onRemove={() => handleRemoveFile("mofa")}
                         />
                       </div>
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : isStageCompleted("Mofa") ? "💾 Update Visa / MOFA Information" : "💾 Save Visa & MOFA Details"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New MOFA Record" : isStageCompleted("Mofa") ? "💾 Update MOFA Record" : "💾 Save MOFA Record"}
                         </button>
                       </div>
                     </form>
@@ -3666,34 +4721,46 @@ export function FileProcessingWorkspace({
 
                 
                 {/* DUBAI 4: MOHRE Labor Approval & Offer Letter */}
-                {isDubai && activeTab === "Approval Application" && (
+                {activeTab === "Approval Application" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>🇦🇪 4. Dubai MOHRE Labor Approval &amp; Offer Letter</h2>
                         <p>Track Ministry of Human Resources and Emiratisation (MOHRE) approval and signed offer letter.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "MOHRE Labor Approval & Offer Letter",
-                            category: "approval",
-                            url: attachedFiles["approval"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Approved by MOHRE",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View Offer Letter {attachedFiles["approval"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("LABOR_APPROVAL")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "MOHRE Labor Approval & Offer Letter",
+                              category: "approval",
+                              url: attachedFiles["approval"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Approved by MOHRE",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View Offer Letter {attachedFiles["approval"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3719,20 +4786,34 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Labor Approval Status *
-                          <select name="approvalStatus" defaultValue={file.visas?.[0]?.status || "Approved"}>
-                            <option value="Approved">Approved (MOHRE Cleared)</option>
-                            <option value="Under Process">Under Process (Pending MOHRE)</option>
-                            <option value="Signed">Candidate Offer Letter Signed</option>
-                            <option value="Rejected">Rejected</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="approvalStatus"
+                            placeholder="e.g. Approved, Under Process, Signed, Rejected"
+                            defaultValue={file.visas?.[0]?.status || "Approved"}
+                            list="labor-approval-options"
+                          />
+                          <datalist id="labor-approval-options">
+                            <option value="Approved" />
+                            <option value="Under Process" />
+                            <option value="Signed" />
+                            <option value="Rejected" />
+                          </datalist>
                         </label>
                         <label>
                           Offer Letter Status
-                          <select name="offerLetterStatus" defaultValue="Signed & Verified">
-                            <option value="Signed & Verified">Signed &amp; Verified</option>
-                            <option value="Sent to Candidate">Sent to Candidate</option>
-                            <option value="Awaiting Signature">Awaiting Signature</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="offerLetterStatus"
+                            placeholder="e.g. Signed & Verified, Sent to Candidate, Awaiting Signature"
+                            defaultValue="Signed & Verified"
+                            list="offer-letter-options"
+                          />
+                          <datalist id="offer-letter-options">
+                            <option value="Signed & Verified" />
+                            <option value="Sent to Candidate" />
+                            <option value="Awaiting Signature" />
+                          </datalist>
                         </label>
                         <label>
                           Company / Sponsor Name
@@ -3740,8 +4821,11 @@ export function FileProcessingWorkspace({
                         </label>
                       </div>
 
-                      <div className="doc-upload-section">
+                      <div className="doc-upload-section" style={{ marginTop: "20px" }}>
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach MOHRE Offer Letter / Approval Scan (Optional)"
                           category="approval"
                           attachedFile={attachedFiles["approval"]}
@@ -3766,8 +4850,8 @@ export function FileProcessingWorkspace({
                       </div>
 
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : isStageCompleted("Approval Application") ? "💾 Update Labor Approval" : "💾 Save Labor Approval"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Labor Approval" : isStageCompleted("Approval Application") ? "💾 Update Labor Approval" : "💾 Save Labor Approval"}
                         </button>
                       </div>
                     </form>
@@ -3775,38 +4859,50 @@ export function FileProcessingWorkspace({
                 )}
 
                 {/* DUBAI & OTHER COUNTRY: E-Visa & Entry Permit Stamping */}
-                {(isDubai || isOtherCountry) && activeTab === "E-Visa Stamping" && (
+                {activeTab === "E-Visa Stamping" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
-                        <h2>🇦🇪 5. Dubai E-Visa &amp; Entry Permit Stamping</h2>
-                        <p>Record issued Dubai employment entry permit, UID number, validity, and E-Visa Done status.</p>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
+                        <h2>Visa Stamping &amp; Entry Permit</h2>
+                        <p>Record the issued visa or entry permit number, validity, sponsor, and stamping status.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Dubai Employment E-Visa Entry Permit",
-                            category: "evisa",
-                            url: attachedFiles["evisa"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "E-Visa Done",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View E-Visa Permit {attachedFiles["evisa"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("VISA_STAMPING")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "Dubai Employment E-Visa Entry Permit",
+                              category: "evisa",
+                              url: attachedFiles["evisa"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "E-Visa Done",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View E-Visa Permit {attachedFiles["evisa"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
-                      <span><b>Stage Information:</b> Enter Dubai E-Visa Entry Permit Number, UID Number, and save.</span>
+                      <span><b>Stage Information:</b> Enter visa or entry permit details and save.</span>
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -3824,7 +4920,7 @@ export function FileProcessingWorkspace({
                     >
                       <div className="form-grid">
                         <label>
-                          Dubai E-Visa Number *
+                          Visa / Entry Permit Number *
                           <input name="visaNumber" defaultValue={file.visas?.[0]?.visaNumber || `201/2026/${Date.now().toString().slice(-7)}`} required />
                         </label>
                         <label>
@@ -3833,12 +4929,19 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           E-Visa Status *
-                          <select name="visaStatus" defaultValue={file.visas?.[0]?.status || "Visa Done"}>
-                            <option value="Visa Done">Visa Done (E-Visa Issued &amp; Ready)</option>
-                            <option value="E-Visa Stamped">E-Visa Stamped</option>
-                            <option value="E-Visa Hold">E-Visa Hold</option>
-                            <option value="Processing">In GDRFA Immigration</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="visaStatus"
+                            placeholder="e.g. Visa Done, E-Visa Stamped, E-Visa Hold, Processing"
+                            defaultValue={file.visas?.[0]?.status || "Visa Done"}
+                            list="visa-status-options"
+                          />
+                          <datalist id="visa-status-options">
+                            <option value="Visa Done" />
+                            <option value="E-Visa Stamped" />
+                            <option value="E-Visa Hold" />
+                            <option value="Processing" />
+                          </datalist>
                         </label>
                         <label>
                           Issue Date
@@ -3854,9 +4957,12 @@ export function FileProcessingWorkspace({
                         </label>
                       </div>
 
-                      <div className="doc-upload-section">
+                      <div className="doc-upload-section" style={{ marginTop: "20px" }}>
                         <FileUploadField
-                          label="Attach Dubai E-Visa PDF / Entry Permit (Optional)"
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
+                          label="Attach Visa PDF / Entry Permit (Optional)"
                           category="evisa"
                           attachedFile={attachedFiles["evisa"]}
                           onFileSelect={(f) => handleLocalFileUpload("evisa", f)}
@@ -3880,9 +4986,9 @@ export function FileProcessingWorkspace({
                       </div>
 
                       <div className="form-actions pipeline-save-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn pipeline-save-action">
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn pipeline-save-action">
                           <Save aria-hidden="true" />
-                          {saving ? "Saving..." : isStageCompleted("E-Visa Stamping") ? "Update E-Visa Information" : "Save E-Visa Details"}
+                          {saving ? "Saving..." : newStageRecord ? "Save New E-Visa Record" : isStageCompleted("E-Visa Stamping") ? "Update E-Visa Information" : "Save E-Visa Details"}
                         </button>
                       </div>
                     </form>
@@ -3893,31 +4999,43 @@ export function FileProcessingWorkspace({
                 {activeTab === "Manpower" && (
                   <div className="stage-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>📜 8. BMET Manpower Smart Card Clearance</h2>
                         <p>Submit candidate file for Bureau of Manpower, Employment and Training (BMET) Smart Card.</p>
                       </div>
-                      <button data-action-ui="neutral" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "BMET Smart Card Clearance",
-                            category: "manpower",
-                            url: attachedFiles["manpower"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Cleared & Approved",
-                          })
-                        }
-                      >
-                        <Eye size={14} /> View Smart Card {attachedFiles["manpower"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("MANPOWER")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="neutral" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "BMET Smart Card Clearance",
+                              category: "manpower",
+                              url: attachedFiles["manpower"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Cleared & Approved",
+                            })
+                          }
+                        >
+                          <Eye size={14} /> View Smart Card {attachedFiles["manpower"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
@@ -3946,11 +5064,18 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Clearing Status
-                          <select name="status" defaultValue={file.manpower?.[0]?.status || "Approved"}>
-                            <option value="Approved">Approved &amp; Smart Card Delivered</option>
-                            <option value="Submitted">Submitted / Under Verification</option>
-                            <option value="Pending">Pending Submission</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="status"
+                            placeholder="e.g. Approved, Submitted, Pending"
+                            defaultValue={file.manpower?.[0]?.status || "Approved"}
+                            list="manpower-status-options"
+                          />
+                          <datalist id="manpower-status-options">
+                            <option value="Approved" />
+                            <option value="Submitted" />
+                            <option value="Pending" />
+                          </datalist>
                         </label>
                         <label>
                           Employer Company
@@ -3961,6 +5086,9 @@ export function FileProcessingWorkspace({
                           <input name="profession" defaultValue={file.profession || "Electrician / Plumber"} />
                         </label>
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach BMET Smart Card Scan Copy (Optional)"
                           category="manpower"
                           attachedFile={attachedFiles["manpower"]}
@@ -3984,9 +5112,9 @@ export function FileProcessingWorkspace({
                         />
                       </div>
                       <div className="form-actions pipeline-save-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn pipeline-save-action">
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn pipeline-save-action">
                           <Save aria-hidden="true" />
-                          {saving ? "Saving..." : isStageCompleted("Manpower") ? "Update Manpower Clearance" : "Save BMET Clearance"}
+                          {saving ? "Saving..." : newStageRecord ? "Save New Manpower Record" : isStageCompleted("Manpower") ? "Update Manpower Clearance" : "Save BMET Clearance"}
                         </button>
                       </div>
                     </form>
@@ -3997,31 +5125,43 @@ export function FileProcessingWorkspace({
                 {activeTab === "Flight" && (
                   <div className="stage-card pipeline-flight-card">
                     <div className="stage-card-header">
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         <h2>9. Flight Booking &amp; Candidate Departure</h2>
                         <p>Issue final flight e-ticket, departure schedule, and complete candidate deployment cycle.</p>
                       </div>
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Flight Air E-Ticket",
-                            category: "flight",
-                            url: attachedFiles["flight"]?.url,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Confirmed / Booked",
-                          })
-                        }
-                      >
-                        View E-Ticket {attachedFiles["flight"] && "✓"}
-                      </button>
+                      <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
+                        {canEditFile && (
+                          <button
+                            type="button"
+                            className="history-new stage-new-record-btn"
+                            disabled={saving || workflowOCRBusy || isScanningOCR}
+                            onClick={() => handleNewRecord("FLIGHT")}
+                          >
+                            <Plus size={14} /> New Record
+                          </button>
+                        )}
+                        <button data-action-ui="secondary" data-action-size="normal"
+                          type="button"
+                          className="payment-receipt-btn"
+                          onClick={() =>
+                            setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                              candidateNo: file.candidate.candidateNo,
+                              country: file.country,
+                              profession: file.profession,
+                              company: file.company,
+                              title: "Flight Air E-Ticket",
+                              category: "flight",
+                              url: attachedFiles["flight"]?.url,
+                              fileNumber: file.fileNo,
+                              verifiedStatus: "Confirmed / Booked",
+                            })
+                          }
+                        >
+                          View E-Ticket {attachedFiles["flight"] && "✓"}
+                        </button>
+                      </div>
                     </div>
                     <div className="stage-guidance-banner">
                       <span className="pipeline-info-symbol" aria-hidden="true">i</span>
@@ -4042,12 +5182,19 @@ export function FileProcessingWorkspace({
                       <div className="form-grid pipeline-flight-fields">
                         <label>
                           Airline
-                          <select name="airline" defaultValue="Saudia Airlines">
-                            <option value="Saudia Airlines">Saudia Airlines (SV)</option>
-                            <option value="Biman Bangladesh">Biman Bangladesh Airlines (BG)</option>
-                            <option value="Emirates">Emirates (EK)</option>
-                            <option value="FlyDubai">FlyDubai (FZ)</option>
-                          </select>
+                          <input
+                            type="text"
+                            name="airline"
+                            placeholder="e.g. Saudia Airlines, Biman Bangladesh, Emirates"
+                            defaultValue="Saudia Airlines"
+                            list="airline-options"
+                          />
+                          <datalist id="airline-options">
+                            <option value="Saudia Airlines" />
+                            <option value="Biman Bangladesh" />
+                            <option value="Emirates" />
+                            <option value="FlyDubai" />
+                          </datalist>
                         </label>
                         <label>
                           <span>Flight Number <em>*</em></span>
@@ -4067,6 +5214,9 @@ export function FileProcessingWorkspace({
                           <input name="pnr" defaultValue="PNR-8921098" />
                         </label>
                         <FileUploadField
+                          fileId={file.id}
+                          canScan={canEditFile && !workflowOCRBusy}
+                          onScanBusy={setWorkflowOCRBusy}
                           label="Attach Flight Air E-Ticket (Optional)"
                           category="flight"
                           attachedFile={attachedFiles["flight"]}
@@ -4090,8 +5240,8 @@ export function FileProcessingWorkspace({
                         />
                       </div>
                       <div className="form-actions">
-                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving} className="primary-action-btn">
-                          {saving ? "Saving..." : "Save Flight Details & Finalize"}
+                        <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
+                          {saving ? "Saving..." : newStageRecord ? "Save New Flight Record" : "Save Flight Details & Finalize"}
                         </button>
                       </div>
                       {stageNavigation}
@@ -4118,6 +5268,41 @@ export function FileProcessingWorkspace({
                   const latestCustomEvent = customStageEvents[0];
                   const savedCustomData = (latestCustomEvent?.data as Record<string, any>) || {};
 
+                  const isBiometric = /bio/i.test(currentCustomStage.code) || /bio/i.test(currentCustomStage.label);
+
+                  if (isBiometric) {
+                    return (
+                      <BiometricStageCard
+                        key={`${file.id}_${currentCustomStage.code}_${selectedStageRecord?.id || (newStageRecord ? "new" : "current")}`}
+                        currentCustomStage={currentCustomStage}
+                        stagesCount={stages.length}
+                        file={file}
+                        savedCustomData={savedCustomData}
+                        latestCustomEvent={latestCustomEvent}
+                        selectedStageRecord={selectedStageRecord}
+                        newStageRecord={newStageRecord}
+                        onNewRecord={() => handleNewRecord(currentCustomStage.code)}
+                        attachedFile={attachedFiles[`custom_${currentCustomStage.code}_scan`]}
+                        canEditFile={canEditFile}
+                        workflowOCRBusy={workflowOCRBusy}
+                        setWorkflowOCRBusy={setWorkflowOCRBusy}
+                        onFileSelect={(f) => handleLocalFileUpload(`custom_${currentCustomStage.code}_scan`, f)}
+                        onPreview={() =>
+                          setActiveDoc({
+                            candidateName: file.candidate.fullName,
+                            title: `${currentCustomStage.label} Document`,
+                            category: `custom_${currentCustomStage.code}_scan`,
+                            url: attachedFiles[`custom_${currentCustomStage.code}_scan`]?.url,
+                            fileNumber: file.fileNo,
+                          })
+                        }
+                        onRemove={() => handleRemoveFile(`custom_${currentCustomStage.code}_scan`)}
+                        handleStageUpdate={handleStageUpdate}
+                        saving={saving}
+                      />
+                    );
+                  }
+
                   const regularFields = fields.filter((f) => ["text", "number", "date", "select"].includes(f.type));
                   const textareaFields = fields.filter((f) => f.type === "textarea");
                   const fileFields = fields.filter((f) => f.type === "file");
@@ -4125,8 +5310,8 @@ export function FileProcessingWorkspace({
                   return (
                     <div className="stage-card">
                       {/* Header */}
-                      <div className="stage-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+                      <div className="stage-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "14px", minWidth: 0, flex: "1 1 auto" }}>
                           <div
                             style={{
                               width: "44px",
@@ -4144,7 +5329,7 @@ export function FileProcessingWorkspace({
                           >
                             <IconC size={22} />
                           </div>
-                          <div>
+                          <div style={{ minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "3px" }}>
                               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800, color: "#0f172a" }}>
                                 {currentCustomStage.stepNo}. {currentCustomStage.label}
@@ -4169,7 +5354,17 @@ export function FileProcessingWorkspace({
                           </div>
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <div className="stage-card-header-actions" style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto", justifyContent: "flex-end" }}>
+                          {canEditFile && (
+                            <button
+                              type="button"
+                              className="history-new stage-new-record-btn"
+                              disabled={saving || workflowOCRBusy || isScanningOCR}
+                              onClick={() => handleNewRecord(currentCustomStage.code)}
+                            >
+                              <Plus size={14} /> New Record
+                            </button>
+                          )}
                           <span style={{ fontSize: "11.5px", fontWeight: 700, background: "#f8fafc", color: "#475569", border: "1px solid #e2e8f0", padding: "4px 10px", borderRadius: "8px" }}>
                             📌 Step #{currentCustomStage.stepNo} of {stages.length}
                           </span>
@@ -4177,24 +5372,9 @@ export function FileProcessingWorkspace({
                       </div>
 
                       {/* Guidance Banner */}
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "10px",
-                          padding: "12px 16px",
-                          background: "linear-gradient(135deg, #faf5ff 0%, #f0edff 100%)",
-                          border: "1px solid #e9d5ff",
-                          borderRadius: "10px",
-                          marginBottom: "22px",
-                          color: "#581c87",
-                          fontSize: "12.5px",
-                        }}
-                      >
-                        <Sparkles size={16} className="text-purple-600 shrink-0" />
-                        <span>
-                          <b>Milestone Instructions:</b> {currentCustomStage.description || "Enter and verify candidate custom milestone parameters and save."}
-                        </span>
+                      <div className="stage-guidance-banner">
+                        <Sparkles size={16} className="text-indigo-600 shrink-0" />
+                        <span><b>Stage Information:</b> {currentCustomStage.description || "Enter and verify candidate custom milestone parameters and save."}</span>
                       </div>
 
                       <form
@@ -4248,19 +5428,22 @@ export function FileProcessingWorkspace({
                                         {fld.label} {fld.required && <span className="text-rose-500">*</span>}
                                       </span>
                                       {fld.type === "select" ? (
-                                        <select
-                                          name={`field_${fld.id}`}
-                                          defaultValue={savedVal}
-                                          required={fld.required}
-                                          style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
-                                        >
-                                          <option value="">Select an option...</option>
-                                          {(fld.options || "").split(",").map((opt: string) => (
-                                            <option key={opt.trim()} value={opt.trim()}>
-                                              {opt.trim()}
-                                            </option>
-                                          ))}
-                                        </select>
+                                        <>
+                                          <input
+                                            type="text"
+                                            name={`field_${fld.id}`}
+                                            defaultValue={savedVal}
+                                            placeholder={fld.placeholder || `Enter or select ${fld.label}...`}
+                                            required={fld.required}
+                                            list={`custom-field-${fld.id}-options`}
+                                            style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
+                                          />
+                                          <datalist id={`custom-field-${fld.id}-options`}>
+                                            {(fld.options || "").split(",").map((opt: string) => (
+                                              <option key={opt.trim()} value={opt.trim()} />
+                                            ))}
+                                          </datalist>
+                                        </>
                                       ) : (
                                         <input
                                           type={fld.type === "number" ? "number" : fld.type === "date" ? "date" : "text"}
@@ -4278,16 +5461,20 @@ export function FileProcessingWorkspace({
                                 {/* Verification Status select */}
                                 <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
                                   <span>⚖️ Verification &amp; Processing Status</span>
-                                  <select
+                                  <input
+                                    type="text"
                                     name="verificationStatus"
                                     defaultValue={savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified"}
+                                    placeholder="e.g. Completed / Verified, In Progress, Pending"
+                                    list="custom-status-options"
                                     style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px", fontWeight: 600 }}
-                                  >
-                                    <option value="Completed / Verified">✅ Completed / Verified</option>
-                                    <option value="In Progress">⏳ Processing / In Progress</option>
-                                    <option value="Pending">🕒 Pending Submission</option>
-                                    <option value="Rejected">❌ Rejected / Resubmit</option>
-                                  </select>
+                                  />
+                                  <datalist id="custom-status-options">
+                                    <option value="Completed / Verified" />
+                                    <option value="In Progress" />
+                                    <option value="Pending" />
+                                    <option value="Rejected" />
+                                  </datalist>
                                 </label>
                               </div>
                             )}
@@ -4321,6 +5508,9 @@ export function FileProcessingWorkspace({
                               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                                 {fileFields.map((fld: any) => (
                                   <FileUploadField
+                                    fileId={file.id}
+                                    canScan={canEditFile && !workflowOCRBusy}
+                                    onScanBusy={setWorkflowOCRBusy}
                                     key={fld.id}
                                     label={fld.label || "Attach File / Document Scan"}
                                     category={`custom_${currentCustomStage.code}_${fld.id}`}
@@ -4352,27 +5542,51 @@ export function FileProcessingWorkspace({
                               <div style={{ maxWidth: "320px" }}>
                                 <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
                                   <span>⚖️ Verification &amp; Processing Status</span>
-                                  <select
+                                  <input
+                                    type="text"
                                     name="verificationStatus"
                                     defaultValue={savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified"}
+                                    placeholder="e.g. Completed / Verified, In Progress, Pending"
+                                    list="custom-status-options"
                                     style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px", fontWeight: 600 }}
-                                  >
-                                    <option value="Completed / Verified">✅ Completed / Verified</option>
-                                    <option value="In Progress">⏳ Processing / In Progress</option>
-                                    <option value="Pending">🕒 Pending Submission</option>
-                                    <option value="Rejected">❌ Rejected / Resubmit</option>
-                                  </select>
+                                  />
+                                  <datalist id="custom-status-options">
+                                    <option value="Completed / Verified" />
+                                    <option value="In Progress" />
+                                    <option value="Pending" />
+                                    <option value="Rejected" />
+                                  </datalist>
                                 </label>
                               </div>
                             )}
                           </>
                         )}
 
+                        {fileFields.length === 0 && (
+                          <FileUploadField
+                            fileId={file.id}
+                            canScan={canEditFile && !workflowOCRBusy}
+                            onScanBusy={setWorkflowOCRBusy}
+                            label={`Upload ${currentCustomStage.label} document for OCR`}
+                            category={`custom_${currentCustomStage.code}_scan`}
+                            attachedFile={attachedFiles[`custom_${currentCustomStage.code}_scan`]}
+                            onFileSelect={(f) => handleLocalFileUpload(`custom_${currentCustomStage.code}_scan`, f)}
+                            onPreview={() => setActiveDoc({
+                              candidateName: file.candidate.fullName,
+                              title: `${currentCustomStage.label} Document`,
+                              category: `custom_${currentCustomStage.code}_scan`,
+                              url: attachedFiles[`custom_${currentCustomStage.code}_scan`]?.url,
+                              fileNumber: file.fileNo,
+                            })}
+                            onRemove={() => handleRemoveFile(`custom_${currentCustomStage.code}_scan`)}
+                          />
+                        )}
+
                         {/* Action Buttons */}
                         <div className="form-actions" style={{ margin: 0, paddingTop: "18px", borderTop: "1px solid #f1f5f9", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
                           <button data-action-ui="primary" data-action-size="normal"
                             type="submit"
-                            disabled={saving}
+                            disabled={saving || workflowOCRBusy}
                             className="primary-action-btn"
                             style={{
                               background: "linear-gradient(135deg, #7258e8 0%, #5e43e2 100%)",
@@ -4386,13 +5600,34 @@ export function FileProcessingWorkspace({
                               boxShadow: "0 4px 14px rgba(114, 88, 232, 0.25)",
                             }}
                           >
-                            <Save size={16} /> {saving ? "Saving..." : `Save ${currentCustomStage.label} Details`}
+                            <Save size={16} /> {saving ? "Saving..." : newStageRecord ? `Save New ${currentCustomStage.label} Record` : `Save ${currentCustomStage.label} Details`}
                           </button>
                         </div>
                       </form>
                     </div>
                   );
                 })()}
+                </div>
+
+                {/* Record History Table positioned below section form */}
+                {activeRecordKey === "PAYMENT" && <PaymentTransactionHistory payments={file.payments || []} canRefund={canEditFile && allows("payment-collection", "refund")} onRefresh={() => query.refetch()} onReceipt={payment => openFileReceipt(payment)} />}
+                {stageHistory && activeRecordStage && (
+                  <WorkflowRecordHistory
+                    key={activeRecordKey}
+                    history={stageHistory}
+                    stageKey={activeRecordKey}
+                    stageName={activeRecordStage.label}
+                    fields={activeRecordStage.fields}
+                    selectedId={selectedStageRecord?.id}
+                    isNew={newStageRecord}
+                    canEdit={canEditFile}
+                    canDelete={canEditFile && (allows("files", "delete") || allows(countryModule(file.country), "delete"))}
+                    busy={saving || workflowOCRBusy || isScanningOCR}
+                    onSelect={(record, isNew) => setRecordEditor({ stageKey: activeRecordKey, recordId: record?.id, isNew, nonce: Date.now() })}
+                    onMutate={handleHistoryMutation}
+                    hideNewRecordButton={true}
+                  />
+                )}
 
                 {activeTab !== "Flight" && stageNavigation}
               </div>
@@ -4683,127 +5918,124 @@ export function FileProcessingWorkspace({
                 </div>
 
                 {/* 2. Essential Document Vault Widget (Upgraded from Redundant Checklist) */}
-                <div className="sidebar-widget-card pipeline-vault-card">
-                  <div className="pipeline-widget-header flex items-center justify-between mb-3">
-                    <h3 className="m-0 flex items-center gap-2 text-sm font-bold text-slate-800 uppercase tracking-wider">
-                      Document Vault
-                    </h3>
-                    <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                      {
-                        [
-                          Boolean(attachedFiles["passport"] || file.passport?.passportNumber),
-                          Boolean(attachedFiles["medical"] || file.medical?.[0]),
-                          Boolean(attachedFiles["pcc"] || file.police?.[0]),
-                          Boolean(attachedFiles["visa"] || attachedFiles["mofa"] || file.visas?.[0] || file.mofa?.[0]),
-                          Boolean(attachedFiles["manpower"] || file.manpower?.[0]),
-                          Boolean(attachedFiles["flight"] || file.flights?.[0]),
-                        ].filter(Boolean).length
-                      }/6 Ready
-                    </span>
-                  </div>
+                {(() => {
+                  const vaultItems = [
+                    {
+                      id: "passport",
+                      stageId: "Passport Entry",
+                      title: "Passport Scan",
+                      sub: file.passport?.passportNumber || "Original Passport",
+                      icon: FileText,
+                    },
+                    {
+                      id: "medical",
+                      stageId: "Medical",
+                      title: "Medical Fitness Slip",
+                      sub: file.medical?.[0]?.result ? `Result: ${file.medical[0].result}` : "GAMCA / Fitness",
+                      icon: ShieldCheck,
+                    },
+                    ...(!isDubai ? [{
+                      id: "pcc",
+                      stageId: "Police Clearance",
+                      title: "Police Clearance (PCC)",
+                      sub: file.police?.[0]?.result ? `Result: ${file.police[0].result}` : "Police Verification",
+                      icon: ShieldAlert,
+                    }] : []),
+                    {
+                      id: "visa",
+                      stageId: isDubai ? "E-Visa Stamping" : "Mofa",
+                      title: isDubai ? "Dubai E-Visa / Permit" : "MOFA & Visa Slip",
+                      sub: file.visas?.[0]?.visaNumber || file.mofa?.[0]?.mofaNumber || "Embassy Stamping",
+                      icon: Globe,
+                    },
+                    {
+                      id: "manpower",
+                      stageId: "Manpower",
+                      title: "BMET Manpower Clearance",
+                      sub: file.manpower?.[0]?.reference || "Smart Card Clearance",
+                      icon: FileCheck,
+                    },
+                    {
+                      id: "flight",
+                      stageId: "Flight",
+                      title: "Flight E-Ticket",
+                      sub: file.flights?.[0]?.ticketNo || file.flights?.[0]?.flight?.airline || "Departure Ticket",
+                      icon: Plane,
+                    },
+                  ].map((doc) => {
+                    const latestDoc = latestVaultDocs[doc.id];
+                    const isReady = Boolean(latestDoc?.url);
+                    return { ...doc, isReady, latestDoc };
+                  });
 
-                  <div className="doc-vault-list">
-                    {[
-                      {
-                        id: "passport",
-                        stageId: "Passport Entry",
-                        title: "Passport Scan",
-                        sub: file.passport?.passportNumber || "Original Passport",
-                        isReady: Boolean(attachedFiles["passport"] || file.passport?.passportNumber),
-                        icon: FileText,
-                      },
-                      {
-                        id: "medical",
-                        stageId: "Medical",
-                        title: "Medical Fitness Slip",
-                        sub: file.medical?.[0]?.result || "GAMCA / Fitness",
-                        isReady: Boolean(attachedFiles["medical"] || file.medical?.[0]),
-                        icon: ShieldCheck,
-                      },
-                      ...(!isDubai ? [{
-                        id: "pcc",
-                        stageId: "Police Clearance",
-                        title: "Police Clearance (PCC)",
-                        sub: file.police?.[0]?.result || "Police Verification",
-                        isReady: Boolean(attachedFiles["pcc"] || file.police?.[0]),
-                        icon: ShieldAlert,
-                      }] : []),
-                      {
-                        id: "visa",
-                        stageId: isDubai ? "E-Visa Stamping" : "Mofa",
-                        title: isDubai ? "Dubai E-Visa / Permit" : "MOFA & Visa Slip",
-                        sub: file.visas?.[0]?.visaNumber || file.mofa?.[0]?.mofaNumber || "Embassy Stamping",
-                        isReady: Boolean(attachedFiles["visa"] || attachedFiles["mofa"] || file.visas?.[0] || file.mofa?.[0]),
-                        icon: Globe,
-                      },
-                      {
-                        id: "manpower",
-                        stageId: "Manpower",
-                        title: "BMET Manpower Clearance",
-                        sub: file.manpower?.[0]?.reference || "Smart Card Clearance",
-                        isReady: Boolean(attachedFiles["manpower"] || file.manpower?.[0]),
-                        icon: FileCheck,
-                      },
-                      {
-                        id: "flight",
-                        stageId: "Flight",
-                        title: "Flight E-Ticket",
-                        sub: file.flights?.[0]?.ticketNo || file.flights?.[0]?.flight?.airline || "Departure Ticket",
-                        isReady: Boolean(attachedFiles["flight"] || file.flights?.[0]),
-                        icon: Plane,
-                      },
-                    ].map((doc) => {
-                      return (
-                        <div key={doc.id} className="doc-vault-item">
-                          <div className="doc-vault-item-left">
-                            <div className={`doc-vault-icon doc-tone-${doc.id} ${doc.isReady ? "ready" : ""}`}>
-                              <span aria-hidden="true">{{passport: "📄", medical: "🏥", pcc: "🛡", visa: "📋", manpower: "✅", flight: "✈"}[doc.id]}</span>
+                  const readyCount = vaultItems.filter((d) => d.isReady).length;
+
+                  return (
+                    <div className="sidebar-widget-card pipeline-vault-card">
+                      <div className="pipeline-widget-header flex items-center justify-between mb-3">
+                        <h3 className="m-0 flex items-center gap-2 text-sm font-bold text-slate-800 uppercase tracking-wider">
+                          Document Vault
+                        </h3>
+                        <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                          {readyCount}/{vaultItems.length} Ready
+                        </span>
+                      </div>
+
+                      <div className="doc-vault-list">
+                        {vaultItems.map((doc) => (
+                          <div key={doc.id} className="doc-vault-item">
+                            <div className="doc-vault-item-left">
+                              <div className={`doc-vault-icon doc-tone-${doc.id} ${doc.isReady ? "ready" : ""}`}>
+                                <span aria-hidden="true">{{passport: "📄", medical: "🏥", pcc: "🛡", visa: "📋", manpower: "✅", flight: "✈"}[doc.id]}</span>
+                              </div>
+                              <div className="doc-vault-meta">
+                                <span className="doc-vault-title">{doc.title}</span>
+                                <span className="doc-vault-sub">{doc.sub}</span>
+                              </div>
                             </div>
-                            <div className="doc-vault-meta">
-                              <span className="doc-vault-title">{doc.title}</span>
-                              <span className="doc-vault-sub">{doc.sub}</span>
+                            <div className="doc-vault-actions">
+                              {doc.isReady ? (
+                                <button data-action-ui="secondary" data-action-size="compact"
+                                  type="button"
+                                  className="profile-btn profile-btn-sm profile-btn-emerald"
+                                  onClick={() =>
+                                    setActiveDoc({
+                                      candidateName: file.candidate.fullName,
+                                      passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                                      candidateNo: file.candidate.candidateNo,
+                                      country: file.country,
+                                      profession: file.profession,
+                                      company: file.company,
+                                      title: doc.title,
+                                      category: doc.id,
+                                      url: doc.latestDoc?.url,
+                                      backUrl: doc.latestDoc?.backUrl,
+                                      fileNumber: file.fileNo,
+                                      uploadedAt: doc.latestDoc?.uploadedAt,
+                                      verifiedStatus: "Document Verified",
+                                    })
+                                  }
+                                  title="View Latest Document Scan"
+                                >
+                                  View
+                                </button>
+                              ) : (
+                                <button data-action-ui="secondary" data-action-size="compact"
+                                  type="button"
+                                  className="profile-btn profile-btn-sm profile-btn-neutral"
+                                  onClick={() => setActiveTab(doc.stageId)}
+                                  title="Go to stage to upload file"
+                                >
+                                  + Attach
+                                </button>
+                              )}
                             </div>
                           </div>
-                          <div className="doc-vault-actions">
-                            {doc.isReady ? (
-                              <button data-action-ui="secondary" data-action-size="compact"
-                                type="button"
-                                className="profile-btn profile-btn-sm profile-btn-emerald"
-                                onClick={() =>
-                                  setActiveDoc({
-                                    candidateName: file.candidate.fullName,
-                                    passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                                    candidateNo: file.candidate.candidateNo,
-                                    country: file.country,
-                                    profession: file.profession,
-                                    company: file.company,
-                                    title: doc.title,
-                                    category: doc.id,
-                                    url: attachedFiles[doc.id]?.url,
-                                    fileNumber: file.fileNo,
-                                    verifiedStatus: "Document Verified",
-                                  })
-                                }
-                                title="View Document Scan"
-                              >
-                                View
-                              </button>
-                            ) : (
-                              <button data-action-ui="secondary" data-action-size="compact"
-                                type="button"
-                                className="profile-btn profile-btn-sm profile-btn-neutral"
-                                onClick={() => setActiveTab(doc.stageId)}
-                                title="Go to stage to upload file"
-                              >
-                                + Attach
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* 3. Candidate Quick Contact Card */}
                 <div className="sidebar-widget-card candidate-contacts-card">
@@ -5934,7 +7166,7 @@ export function FileProcessingWorkspace({
                           <b>{doc.title}</b>
                           <p>{doc.desc}</p>
                         </div>
-                        {attachedFiles[doc.cat] ? (
+                        {latestVaultDocs[doc.cat]?.url ? (
                           <span className="dossier-badge-done">✓ Attached</span>
                         ) : (
                           <span className="dossier-badge-pending">Digital Record</span>
@@ -5955,9 +7187,10 @@ export function FileProcessingWorkspace({
                               company: file.company,
                               title: doc.title,
                               category: doc.cat,
-                              url: doc.cat === "passport" ? (attachedFiles["passport"]?.url || passportPreviewUrl || file.passport?.scanUrl) : attachedFiles[doc.cat]?.url,
-                              backUrl: doc.cat === "passport" ? (attachedFiles["passport_back"]?.url || passportBackPreviewUrl || file.passport?.backScanUrl || undefined) : undefined,
+                              url: latestVaultDocs[doc.cat]?.url || (doc.cat === "passport" ? (passportPreviewUrl || file.passport?.scanUrl) : attachedFiles[doc.cat]?.url),
+                              backUrl: doc.cat === "passport" ? (latestVaultDocs["passport"]?.backUrl || passportBackPreviewUrl || file.passport?.backScanUrl || undefined) : undefined,
                               fileNumber: file.fileNo,
+                              uploadedAt: latestVaultDocs[doc.cat]?.uploadedAt,
                               verifiedStatus: "Verified Valid",
                             })
                           }

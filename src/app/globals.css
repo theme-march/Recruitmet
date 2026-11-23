@@ -4853,9 +4853,30 @@ td {
 }
 
 .stage-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 24px;
   padding-bottom: 18px;
   border-bottom: 1px solid #f1f5f9;
+}
+
+.stage-card-header > div:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stage-card-header-actions,
+.stage-card-header > div:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  margin-left: auto;
 }
 
 .stage-card h2 {
@@ -7550,12 +7571,17 @@ td {
    CUSTOM THEMED PHYSICAL FILE UPLOAD & DROPZONE FIELD STYLES
    ========================================================================== */
 
+.doc-upload-section {
+  margin-top: 20px;
+  width: 100%;
+}
+
 .file-upload-field {
   grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 8px;
 }
 
 .file-upload-header {

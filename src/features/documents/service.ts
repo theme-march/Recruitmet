@@ -1,5 +1,6 @@
 import "server-only";
 
+import { documentTrashedAt } from "@/lib/workflow-history";
 import { can, officeScope } from "@/lib/authorization";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
@@ -144,10 +145,14 @@ export async function getPrivateDocument(versionId: string, session: Session) {
 
   const version = await prisma.documentVersion.findUnique({
     where: { id: versionId },
-    include: { storedObject: true, document: { include: { file: true } } },
+    include: { storedObject: true, document: { include: { file: true, history: { where: { action: { in: ["TRASH", "RESTORE"] } }, orderBy: { createdAt: "desc" }, take: 1 } } } },
   });
   if (!version) {
     throw new AppError("NOT_FOUND", "Document version not found.", 404);
+  }
+
+  if (documentTrashedAt(version.document.history)) {
+    throw new AppError("DOCUMENT_TRASHED", "This document is in Trash. Restore it before viewing or downloading.", 410);
   }
 
   const scope = officeScope(session);

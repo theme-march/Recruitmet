@@ -14,11 +14,13 @@ import {
   Receipt,
   Paperclip,
   FileSignature,
+  IdCard,
 } from "lucide-react";
 
 export type MasterStageCode =
   | "PASSPORT"
   | "MEDICAL"
+  | "FIT_CARD"
   | "PCC"
   | "TAKAMUL"
   | "MOFA"
@@ -57,6 +59,15 @@ export const MASTER_STAGES: MasterStageDefinition[] = [
     subtitle: "Fit Result & Bio",
     description: "GAMCA / General health check, chest X-Ray, blood test & fitness test verification.",
     iconName: "ShieldCheck",
+    defaultActiveIn: ["SAUDI", "DUBAI", "EUROPE", "GENERAL"],
+  },
+  {
+    code: "FIT_CARD",
+    id: "Fit Card",
+    label: "Fit Card",
+    subtitle: "Medical Fit Card",
+    description: "Medical fit card issuance, GAMCA slip update, physical card delivery & fitness verification.",
+    iconName: "IdCard",
     defaultActiveIn: ["SAUDI", "DUBAI", "EUROPE", "GENERAL"],
   },
   {
@@ -210,6 +221,8 @@ export function getStageIcon(iconName: string) {
       return Paperclip;
     case "FileSignature":
       return FileSignature;
+    case "IdCard":
+      return IdCard;
     default:
       return FileText;
   }

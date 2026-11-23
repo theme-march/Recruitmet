@@ -654,6 +654,9 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
             case "MEDICAL":
               list.push("medical", "gamca", "fitness", "fit result", "medical fitness");
               break;
+            case "FIT_CARD":
+              list.push("fit card", "medical fit card", "fitcard", "fit_card", "fit card status");
+              break;
             case "PCC":
               list.push("police", "pcc", "police clearance", "police pcc", "police verification");
               break;
@@ -740,6 +743,13 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
           }
           if (code === "MEDICAL" || idNorm.includes("medical")) {
             return Boolean(medical?.fitnessStatus || medical?.centerName || (fileData?.medical && fileData.medical.length > 0));
+          }
+          if (code === "FIT_CARD" || idNorm.includes("fit card") || idNorm.includes("fitcard")) {
+            return Boolean(
+              (medical as any)?.fitCardStatus ||
+              (fileData?.medical && fileData.medical.some((m: any) => m.metadata?.fitCardStatus || /fit|received|updated/i.test(m.metadata?.fitCardStatus || m.result || ""))) ||
+              (fileData?.workflowEvents && fileData.workflowEvents.some((e: any) => e.stage === "FIT_CARD" && e.status !== "Rejected" && e.status !== "Pending"))
+            );
           }
           if (code === "PCC" || idNorm.includes("police")) {
             return Boolean(police?.certificateNo || (fileData?.police && fileData.police.length > 0));

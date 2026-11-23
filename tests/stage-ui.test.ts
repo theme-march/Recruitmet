@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { modules } from "../src/lib/modules.ts";
 import { stageFields, stageFilterFields, stageTableHeadings } from "../src/lib/stage-ui.ts";
 import { workflowCountryWhere, workflowModule } from "../src/lib/workflow-country.ts";
+import { MASTER_STAGES, getStageIcon } from "../src/lib/country-pipeline.ts";
 
 test("passport and medical use distinct PDF-aligned forms", () => {
   const passport = stageFields["Passport Management"].map((field) => field.name);
@@ -53,4 +54,64 @@ test("Other Country uses its configured queues and excludes Saudi and Dubai data
   assert.deepEqual(workflowCountryWhere(request), {
     in: ["Other", "Other Country"],
   });
+});
+
+test("Master Recruitment Stages includes Fit Card stage definition", () => {
+  const fitCard = MASTER_STAGES.find((s) => s.code === "FIT_CARD");
+  assert.ok(fitCard, "Fit Card stage must exist in MASTER_STAGES");
+  assert.equal(fitCard.label, "Fit Card");
+  assert.equal(fitCard.id, "Fit Card");
+  assert.ok(getStageIcon("IdCard"));
+});
+
+test("Biometric stage file workspace includes Yes/No instant save options and optional OCR scan", async () => {
+  const fs = await import("node:fs");
+  const fileContent = fs.readFileSync("src/components/modules/file-processing-workspace.tsx", "utf-8");
+  
+  // Verify Physical Biometric Slip In Hand has been removed
+  assert.ok(!fileContent.includes("Physical Biometric Slip In Hand"), "Physical Biometric Slip In Hand must be removed");
+  
+  // Verify Fingerprint Biometric Yes and No options exist
+  assert.ok(fileContent.includes("🖐️ Fingerprint Biometric: Yes"));
+  assert.ok(fileContent.includes("⏳ Fingerprint Biometric: No"));
+  
+  // Verify selection without auto save on option click, saving occurs via Save button
+  assert.ok(fileContent.includes('setBiometricDone("yes")'));
+  assert.ok(fileContent.includes('setBiometricDone("no")'));
+  assert.ok(fileContent.includes("Save Biometric Details"));
+  
+  // Verify optional upload label
+  assert.ok(fileContent.includes('label="Upload Biometric document for OCR (Optional)"'));
+});
+
+test("Stage card headers keep New Record and View Document buttons adjacent and right-aligned", async () => {
+  const fs = await import("node:fs");
+  const fileContent = fs.readFileSync("src/components/modules/file-processing-workspace.tsx", "utf-8");
+  const cssContent = fs.readFileSync("src/app/pipeline-design.css", "utf-8");
+
+  // Verify CSS enforces right alignment, nowrap and flex layout
+  assert.ok(cssContent.includes(".stage-card-header-actions"));
+  assert.ok(cssContent.includes("flex-wrap: nowrap"));
+  assert.ok(cssContent.includes("justify-content: flex-end"));
+
+  // Verify headers use stage-card-header-actions and nowrap flex
+  assert.ok(fileContent.includes('className="stage-card-header-actions"'));
+  assert.ok(fileContent.includes('flexWrap: "nowrap"'));
+});
+
+test("Takamul skill verification form contains Occupation, Passing Date, and Expire Date fields", async () => {
+  const fs = await import("node:fs");
+  const fileContent = fs.readFileSync("src/components/modules/file-processing-workspace.tsx", "utf-8");
+
+  // Verify Occupation field
+  assert.ok(fileContent.includes("Occupation / Skill Trade *"));
+  assert.ok(fileContent.includes('name="takamulProfession"'));
+
+  // Verify Passing Date field
+  assert.ok(fileContent.includes("Passing Date / Test Date"));
+  assert.ok(fileContent.includes('name="examDate"'));
+
+  // Verify Expire Date field
+  assert.ok(fileContent.includes("Expire Date (Certificate Validity)"));
+  assert.ok(fileContent.includes('name="expiryDate"'));
 });
