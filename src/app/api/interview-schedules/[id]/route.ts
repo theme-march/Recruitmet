@@ -395,18 +395,33 @@ async function DELETEHandler(request: Request, { params }: { params: Promise<{ i
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-    if (!(await can(session, "registration", "Delete"))) {
+    const isSuperAdmin = toAppRole(session.user.role?.name || "") === "SUPER_ADMIN";
+    if (!isSuperAdmin && !(await can(session, "registration", "Delete"))) {
       throw new AppError("FORBIDDEN", "Permission required to delete interview drives. Please contact a Super Administrator.", 403);
     }
 
     const { id } = await params;
-    // Delete associated interviews first if needed
-    await prisma.$transaction(async (tx) => {
-      await tx.interview.deleteMany({ where: { scheduleId: id } });
+    const schedule = await prisma.interviewSchedule.findUnique({ where: { id }, select: { id: true, title: true } });
+    if (!schedule) throw new AppError("NOT_FOUND", "Interview drive not found.", 404);
+    // Interview assessments cascade with their interviews; candidates themselves are kept.
+    const removedInterviews = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.interview.deleteMany({ where: { scheduleId: id } });
       await tx.interviewSchedule.delete({ where: { id } });
+      await tx.auditLog.create({
+        data: {
+          userId: session.userId,
+          role: session.user.role.name,
+          module: "InterviewSchedule",
+          recordId: id,
+          action: "DELETE",
+          oldValue: { title: schedule.title, interviews: count },
+          correlationId: crypto.randomUUID(),
+        },
+      });
+      return count;
     });
 
-    return Response.json({ ok: true, message: "Interview drive deleted successfully!" });
+    return Response.json({ ok: true, message: `Interview drive deleted (${removedInterviews} registration(s) removed).` });
   } catch (error) {
     return errorResponse(error);
   }

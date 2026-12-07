@@ -1,8 +1,10 @@
 export const PASSPORT_PHOTO_WIDTH = 413;
 export const PASSPORT_PHOTO_HEIGHT = 531;
 
-export function isPassportPhotoStage(stage: { label?: string; code?: string }) {
-  return /passport[\s_-]*(?:size[\s_-]*)?photo/i.test(`${stage.label || ""} ${stage.code || ""}`);
+export function isPassportPhotoStage(stage: { label?: string; code?: string; subtitle?: string | null }) {
+  // Matches "Passport (Size) Photo" in the name, code or subtitle, and the standard stage named just "Photo".
+  return /passport[\s_-]*(?:size[\s_-]*)?photo/i.test(`${stage.label || ""} ${stage.code || ""} ${stage.subtitle || ""}`)
+    || /^\s*photo\s*$/i.test(stage.label || "");
 }
 
 export type PassportPhotoPosition = { x: number; y: number; zoom: number };

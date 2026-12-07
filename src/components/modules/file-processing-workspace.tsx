@@ -92,6 +92,7 @@ import {
   getStageIcon,
   getDefaultStagesForCountry,
   getCountryFlagEmoji,
+  withPresetOcrHints,
 } from "@/lib/country-pipeline";
 import { parseStageDescription } from "@/components/modules/country-pipeline-detail";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
@@ -437,6 +438,72 @@ const otherStages = [
   { id: "Flight", stepNo: 7, label: "Flight", subtitle: "Ticket & Depart", description: "", fields: [], isCustom: false, code: "FLIGHT", icon: Plane },
 ];
 
+/** Status dropdown: fixed choices (so OCR auto-fill can match them), plus any value already saved on the record. */
+function StatusSelect({
+  options,
+  placeholder = "Select status...",
+  value,
+  defaultValue,
+  ...rest
+}: Omit<React.SelectHTMLAttributes<HTMLSelectElement>, "children"> & { options: string[]; placeholder?: string }) {
+  const current = String((value ?? defaultValue ?? "") as string);
+  const list = current && !options.includes(current) ? [...options, current] : options;
+  const controlled = value !== undefined ? { value } : { defaultValue };
+  return (
+    <select {...rest} {...controlled}>
+      <option value="">{placeholder}</option>
+      {list.map((option) => (
+        <option key={option} value={option}>{option}</option>
+      ))}
+    </select>
+  );
+}
+
+/** Look at the photo's border pixels and name the backdrop colour. */
+async function detectPhotoBackground(file: File): Promise<string> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const w = 40, h = 52;
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return "";
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    bitmap.close?.();
+    let r = 0, g = 0, b = 0, n = 0;
+    const take = (x: number, y: number) => { const d = ctx.getImageData(x, y, 1, 1).data; r += d[0]; g += d[1]; b += d[2]; n += 1; };
+    for (let x = 0; x < w; x += 2) { for (let y = 0; y < 5; y += 1) take(x, y); }
+    for (let y = 5; y < h * 0.6; y += 2) { for (let x = 0; x < 4; x += 1) { take(x, y); take(w - 1 - x, y); } }
+    r /= n; g /= n; b /= n;
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    const avg = (r + g + b) / 3;
+    if (spread < 22 && avg >= 225) return "White";
+    if (spread < 22 && avg >= 150) return "Light grey";
+    if (b > r + 14 && b > 150) return "Light blue";
+    return "Other";
+  } catch { return ""; }
+}
+
+/** Fill the passport-photo stage form from the photo that was just attached. */
+async function autofillPhotoForm(form: HTMLFormElement | null, file: File) {
+  if (!form?.isConnected) return;
+  const background = await detectPhotoBackground(file);
+  const today = new Date().toISOString().slice(0, 10);
+  form.querySelectorAll<HTMLElement>("label").forEach((label) => {
+    const text = (label.firstElementChild?.textContent || label.textContent || "").trim().toLowerCase();
+    const control = label.querySelector<HTMLInputElement | HTMLSelectElement>("input:not([type=file]), select");
+    if (!control) return;
+    let value = "";
+    if (text.startsWith("photo size")) value = "35 × 45 mm";
+    else if (text.startsWith("background colour") || text.startsWith("background color")) value = background;
+    else if (text.startsWith("photo taken on")) value = today;
+    else if (text.startsWith("verification")) value = control.value || "Completed / Verified";
+    if (!value) return;
+    if (control instanceof HTMLSelectElement && ![...control.options].some((o) => o.value === value)) return;
+    control.value = value;
+  });
+}
+
 function FileUploadField({
   label,
   category,
@@ -487,6 +554,7 @@ function FileUploadField({
       await onFileSelect(file);
       selectedFile.current = file;
       if (!passportPhoto && form?.isConnected) await scan(file, form);
+      if (passportPhoto) await autofillPhotoForm(form, file);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Document upload failed. Please retry.");
     } finally { setUploading(false); onScanBusy(false); }
@@ -1247,7 +1315,7 @@ export function FileProcessingWorkspace({
   };
 
   const handleDeleteFileNote = async (noteId: string) => {
-    if (!confirm("Are you sure you want to delete this note?")) return;
+    if (!(await confirmAction({ title: "Delete?", message: "Are you sure you want to delete this note?", confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/files/${id}`, {
         method: "PATCH",
@@ -1844,7 +1912,7 @@ export function FileProcessingWorkspace({
 
   const handleCancelTransfer = async () => {
     if (!file?.activeTransfer?.id) return;
-    if (!confirm("Cancel this pending transfer? The candidate will remain on your desk.")) return;
+    if (!(await confirmAction({ title: "Cancel transfer?", message: "Cancel this pending transfer? The candidate will remain on your desk.", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "danger" }))) return;
     setCancellingTransfer(true);
     try {
       const res = await fetch(`/api/transfers/${file.activeTransfer.id}/cancel`, {
@@ -2468,7 +2536,7 @@ export function FileProcessingWorkspace({
   }
 
   async function handleReleaseHold() {
-    if (!confirm("Are you sure you want to release this file from HOLD and resume processing?")) return;
+    if (!(await confirmAction({ title: "Release from hold?", message: "Are you sure you want to release this file from HOLD and resume processing?", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "success" }))) return;
     setActionLoading(true);
     try {
       const res = await fetch(`/api/files/${id}/hold`, {
@@ -2722,7 +2790,6 @@ export function FileProcessingWorkspace({
             <tr><th>Destination</th><td>{file.country || "-"}</td><th>Profession</th><td>{file.profession || file.candidate.profession || "-"}</td></tr>
             <tr><th>Current Stage</th><td>{file.currentStage || "-"}</td><th>Status</th><td>{file.status || "-"}</td></tr>
             <tr><th>Agent / Referral</th><td>{file.agent || file.candidate.agentName || "Direct"}</td><th>Company / Sponsor</th><td>{file.company || file.companyRecord?.name || "-"}</td></tr>
-            <tr><th>Branch Office</th><td colSpan={3}>{file.office?.name || "-"}</td></tr>
           </tbody>
         </table>
 
@@ -3357,18 +3424,6 @@ export function FileProcessingWorkspace({
             </div>
           </div>
 
-          {/* Card 6: Branch Office */}
-          <div className="vital-card">
-            <div className="vital-icon-wrap slate">
-              <MapPin size={18} />
-            </div>
-            <div className="vital-body">
-              <span className="vital-label">Branch Office</span>
-              <span className="vital-value">
-                {typeof file.candidate.office === "object" ? (file.candidate.office?.name || "—") : (file.office?.name || "Dhaka Head Office")}
-              </span>
-            </div>
-          </div>
         </div>
 
 
@@ -3802,21 +3857,13 @@ export function FileProcessingWorkspace({
                             <div className="passport-label-header">
                               <span className="passport-field-title">Passport Status</span>
                             </div>
-                            <input
-                              type="text"
+                            <StatusSelect
                               name="passportStatus"
-                              placeholder="e.g. Available, Applied, Expired"
                               value={passportStatusVal}
                               onChange={(e) => setPassportStatusVal(e.target.value)}
-                              list="passport-status-options"
-                            />
-                            <datalist id="passport-status-options">
-                              <option value="Available" />
-                              <option value="Applied" />
-                              <option value="Not Available" />
-                              <option value="Expired" />
-                              <option value="Renewal Required" />
-                            </datalist>
+                            placeholder="Select status..."
+                            options={["Available", "Applied", "Not Available", "Expired", "Renewal Required"]}
+                          />
                           </label>
 
                           {/* Row 3: Given Name, Surname, Sex */}
@@ -4295,22 +4342,13 @@ export function FileProcessingWorkspace({
                           </label>
                           <label>
                             Fit Card Status *
-                            <input
-                              type="text"
+                            <StatusSelect
                               name="fitCardStatus"
-                              placeholder="e.g. FIT, Received, Issued"
                               defaultValue={String(medMeta.fitCardStatus || "FIT")}
-                              list="fit-card-status-options"
                               required
-                            />
-                            <datalist id="fit-card-status-options">
-                              <option value="FIT" />
-                              <option value="Fit Card Issued" />
-                              <option value="Received" />
-                              <option value="Delivered" />
-                              <option value="In Process" />
-                              <option value="Pending" />
-                            </datalist>
+                            placeholder="Select status..."
+                            options={["FIT", "Fit Card Issued", "Received", "Delivered", "In Process", "Pending"]}
+                          />
                           </label>
                           <label>
                             Medical Center Name
@@ -4476,17 +4514,12 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Verification Result
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="result"
-                            placeholder="e.g. Clear / Verified, Pending"
                             defaultValue={file.police?.[0]?.result || "Clear / Verified"}
-                            list="police-result-options"
+                            placeholder="Select status..."
+                            options={["Clear / Verified", "Pending"]}
                           />
-                          <datalist id="police-result-options">
-                            <option value="Clear / Verified" />
-                            <option value="Pending" />
-                          </datalist>
                         </label>
                         <FileUploadField
                           fileId={file.id}
@@ -4758,18 +4791,12 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Takamul Result Status
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="reportStatus"
-                            placeholder="e.g. Passed, Waiting for Result, Failed"
                             defaultValue={file.takamul?.[0]?.reportStatus || "Passed"}
-                            list="takamul-status-options"
+                            placeholder="Select status..."
+                            options={["Passed", "Waiting for Result", "Failed"]}
                           />
-                          <datalist id="takamul-status-options">
-                            <option value="Passed" />
-                            <option value="Waiting for Result" />
-                            <option value="Failed" />
-                          </datalist>
                         </label>
                         <div className="doc-upload-section" style={{ gridColumn: "1 / -1", marginTop: "16px" }}>
                           <FileUploadField
@@ -4901,21 +4928,13 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Application Status
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="status"
                             required
-                            placeholder="e.g. Submitted, Approved"
                             defaultValue={file.mofa?.[0]?.status || "Submitted"}
-                            list="mofa-status-options"
+                            placeholder="Select status..."
+                            options={["Submitted", "Processing", "Approved", "Hold", "Rejected"]}
                           />
-                          <datalist id="mofa-status-options">
-                            <option value="Submitted" />
-                            <option value="Processing" />
-                            <option value="Approved" />
-                            <option value="Hold" />
-                            <option value="Rejected" />
-                          </datalist>
                         </label>
                         <FileUploadField
                           fileId={file.id}
@@ -5019,34 +5038,21 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Labor Approval Status *
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="approvalStatus"
-                            placeholder="e.g. Approved, Under Process, Signed, Rejected"
                             defaultValue={file.visas?.[0]?.status || "Approved"}
-                            list="labor-approval-options"
+                            placeholder="Select status..."
+                            options={["Approved", "Under Process", "Signed", "Rejected"]}
                           />
-                          <datalist id="labor-approval-options">
-                            <option value="Approved" />
-                            <option value="Under Process" />
-                            <option value="Signed" />
-                            <option value="Rejected" />
-                          </datalist>
                         </label>
                         <label>
                           Offer Letter Status
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="offerLetterStatus"
-                            placeholder="e.g. Signed & Verified, Sent to Candidate, Awaiting Signature"
                             defaultValue="Signed & Verified"
-                            list="offer-letter-options"
+                            placeholder="Select status..."
+                            options={["Signed & Verified", "Sent to Candidate", "Awaiting Signature"]}
                           />
-                          <datalist id="offer-letter-options">
-                            <option value="Signed & Verified" />
-                            <option value="Sent to Candidate" />
-                            <option value="Awaiting Signature" />
-                          </datalist>
                         </label>
                         <label>
                           Company / Sponsor Name
@@ -5162,19 +5168,12 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           E-Visa Status *
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="visaStatus"
-                            placeholder="e.g. Visa Done, E-Visa Stamped, E-Visa Hold, Processing"
                             defaultValue={file.visas?.[0]?.status || "Visa Done"}
-                            list="visa-status-options"
+                            placeholder="Select status..."
+                            options={["Visa Done", "E-Visa Stamped", "E-Visa Hold", "Processing"]}
                           />
-                          <datalist id="visa-status-options">
-                            <option value="Visa Done" />
-                            <option value="E-Visa Stamped" />
-                            <option value="E-Visa Hold" />
-                            <option value="Processing" />
-                          </datalist>
                         </label>
                         <label>
                           Issue Date
@@ -5297,18 +5296,12 @@ export function FileProcessingWorkspace({
                         </label>
                         <label>
                           Clearing Status
-                          <input
-                            type="text"
+                          <StatusSelect
                             name="status"
-                            placeholder="e.g. Approved, Submitted, Pending"
                             defaultValue={file.manpower?.[0]?.status || "Approved"}
-                            list="manpower-status-options"
+                            placeholder="Select status..."
+                            options={["Approved", "Submitted", "Pending"]}
                           />
-                          <datalist id="manpower-status-options">
-                            <option value="Approved" />
-                            <option value="Submitted" />
-                            <option value="Pending" />
-                          </datalist>
                         </label>
                         <label>
                           Employer Company
@@ -5492,7 +5485,7 @@ export function FileProcessingWorkspace({
                   );
                   if (!currentCustomStage) return null;
                   const IconC = currentCustomStage.icon || FileText;
-                  const fields: any[] = (currentCustomStage as any).fields || [];
+                  const fields: any[] = ((currentCustomStage as any).fields || []).map((f: any) => withPresetOcrHints(f));
 
                   // Extract latest saved custom stage data from file.workflowEvents
                   const customStageEvents = (file?.workflowEvents || []).filter(
@@ -5549,48 +5542,10 @@ export function FileProcessingWorkspace({
                   return (
                     <div className="stage-card">
                       {/* Header */}
-                      <div className="stage-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "14px", minWidth: 0, flex: "1 1 auto" }}>
-                          <div
-                            style={{
-                              width: "44px",
-                              height: "44px",
-                              borderRadius: "12px",
-                              background: "linear-gradient(135deg, #f0edff 0%, #e0e7ff 100%)",
-                              color: "#7258e8",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              border: "1px solid #dcd5fb",
-                              boxShadow: "0 2px 8px rgba(114, 88, 232, 0.12)",
-                              flexShrink: 0,
-                            }}
-                          >
-                            <IconC size={22} />
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "3px" }}>
-                              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800, color: "#0f172a" }}>
-                                {currentCustomStage.stepNo}. {currentCustomStage.label}
-                              </h2>
-                              <span
-                                style={{
-                                  fontSize: "11px",
-                                  fontWeight: 800,
-                                  background: "#f0edff",
-                                  color: "#7258e8",
-                                  padding: "2px 8px",
-                                  borderRadius: "6px",
-                                  border: "1px solid #dcd5fb",
-                                }}
-                              >
-                                Custom Stage
-                              </span>
-                            </div>
-                            <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
-                              {currentCustomStage.subtitle || "Processing milestone and candidate requirements."}
-                            </p>
-                          </div>
+                      <div className="stage-card-header">
+                        <div style={{ minWidth: 0, flex: "1 1 auto" }}>
+                          <h2>{currentCustomStage.stepNo}. {currentCustomStage.label}</h2>
+                          <p>{currentCustomStage.subtitle || "Processing milestone and candidate requirements."}</p>
                         </div>
 
                         <div className="stage-card-header-actions" style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto", justifyContent: "flex-end" }}>
@@ -5604,9 +5559,6 @@ export function FileProcessingWorkspace({
                               <Plus size={14} /> New Record
                             </button>
                           )}
-                          <span style={{ fontSize: "11.5px", fontWeight: 700, background: "#f8fafc", color: "#475569", border: "1px solid #e2e8f0", padding: "4px 10px", borderRadius: "8px" }}>
-                            📌 Step #{currentCustomStage.stepNo} of {stages.length}
-                          </span>
                         </div>
                       </div>
 
@@ -5656,14 +5608,13 @@ export function FileProcessingWorkspace({
                           <>
                             {/* Regular Inputs (Text, Number, Date, Select) */}
                             {regularFields.length > 0 && (
-                              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px" }}>
+                              <div className="form-grid">
                                 {regularFields.map((fld: any) => {
                                   const savedVal = savedCustomData[`field_${fld.id}`] ?? savedCustomData[fld.id] ?? savedCustomData[fld.label] ?? "";
                                   return (
-                                    <label key={fld.id} style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                                    <label key={fld.id}>
                                       <span>
-                                        {fld.type === "date" ? "📅 " : fld.type === "number" ? "🔢 " : fld.type === "select" ? "📋 " : "🔤 "}
-                                        {fld.label} {fld.required && <span className="text-rose-500">*</span>}
+                                                                                {fld.label} {fld.required && <span className="text-rose-500">*</span>}
                                       </span>
                                       {fld.type === "select" ? (
                                         (() => {
@@ -5673,9 +5624,10 @@ export function FileProcessingWorkspace({
                                           return (
                                             <select
                                               name={`field_${fld.id}`}
+                                              data-ocr-aliases={(fld.ocrAliases || []).join("|") || undefined}
+                                        data-ocr-extractor={fld.ocrExtractor || undefined}
                                               defaultValue={current}
                                               required={fld.required}
-                                              style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
                                             >
                                               <option value="">{fld.placeholder || `Select ${fld.label}...`}</option>
                                               {opts.map((opt: string) => (
@@ -5688,10 +5640,12 @@ export function FileProcessingWorkspace({
                                         <input
                                           type={fld.type === "number" ? "number" : fld.type === "date" ? "date" : "text"}
                                           name={`field_${fld.id}`}
+                                          data-ocr-aliases={(fld.ocrAliases || []).join("|") || undefined}
+                                        data-ocr-extractor={fld.ocrExtractor || undefined}
+                                          data-ocr-nth={fld.ocrNth ?? undefined}
                                           defaultValue={savedVal}
                                           placeholder={fld.placeholder || `Enter ${fld.label}...`}
                                           required={fld.required}
-                                          style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
                                         />
                                       )}
                                     </label>
@@ -5699,43 +5653,38 @@ export function FileProcessingWorkspace({
                                 })}
 
                                 {/* Verification Status select */}
-                                <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
-                                  <span>⚖️ Verification &amp; Processing Status</span>
-                                  <input
-                                    type="text"
+                                <label>
+                                  <span>Verification &amp; Processing Status</span>
+                                  <select
                                     name="verificationStatus"
-                                    defaultValue={savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified"}
-                                    placeholder="e.g. Completed / Verified, In Progress, Pending"
-                                    list="custom-status-options"
-                                    style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px", fontWeight: 600 }}
-                                  />
-                                  <datalist id="custom-status-options">
-                                    <option value="Completed / Verified" />
-                                    <option value="In Progress" />
-                                    <option value="Pending" />
-                                    <option value="Rejected" />
-                                  </datalist>
+                                    defaultValue={String(savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified")}
+                                  >
+                                    {Array.from(new Set(["Completed / Verified", "Submitted", "Processing", "Approved", "In Progress", "Pending", "Hold", "Rejected", String(savedCustomData["verificationStatus"] || latestCustomEvent?.status || "")].filter(Boolean))).map((opt) => (
+                                      <option key={opt} value={opt}>{opt}</option>
+                                    ))}
+                                  </select>
                                 </label>
                               </div>
                             )}
 
                             {/* Textarea fields */}
                             {textareaFields.length > 0 && (
-                              <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                              <div className="form-grid">
                                 {textareaFields.map((fld: any) => {
                                   const savedVal = savedCustomData[`field_${fld.id}`] ?? savedCustomData[fld.id] ?? savedCustomData[fld.label] ?? "";
                                   return (
-                                    <label key={fld.id} style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                                    <label key={fld.id} className="full">
                                       <span>
-                                        📝 {fld.label} {fld.required && <span className="text-rose-500">*</span>}
+                                        {fld.label} {fld.required && <span className="text-rose-500">*</span>}
                                       </span>
                                       <textarea
                                         rows={3}
                                         name={`field_${fld.id}`}
+                                        data-ocr-aliases={(fld.ocrAliases || []).join("|") || undefined}
+                                        data-ocr-extractor={fld.ocrExtractor || undefined}
                                         defaultValue={savedVal}
                                         placeholder={fld.placeholder || `Enter ${fld.label} details...`}
                                         required={fld.required}
-                                        style={{ width: "100%", padding: "12px 14px", borderRadius: "10px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "13px" }}
                                       />
                                     </label>
                                   );
@@ -5781,22 +5730,16 @@ export function FileProcessingWorkspace({
                             {/* Fallback verification status if no regular fields */}
                             {regularFields.length === 0 && (
                               <div style={{ maxWidth: "320px" }}>
-                                <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, color: "#334155" }}>
-                                  <span>⚖️ Verification &amp; Processing Status</span>
-                                  <input
-                                    type="text"
+                                <label className="form-grid-label">
+                                  <span>Verification &amp; Processing Status</span>
+                                  <select
                                     name="verificationStatus"
-                                    defaultValue={savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified"}
-                                    placeholder="e.g. Completed / Verified, In Progress, Pending"
-                                    list="custom-status-options"
-                                    style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px", fontWeight: 600 }}
-                                  />
-                                  <datalist id="custom-status-options">
-                                    <option value="Completed / Verified" />
-                                    <option value="In Progress" />
-                                    <option value="Pending" />
-                                    <option value="Rejected" />
-                                  </datalist>
+                                    defaultValue={String(savedCustomData["verificationStatus"] || latestCustomEvent?.status || "Completed / Verified")}
+                                  >
+                                    {Array.from(new Set(["Completed / Verified", "Submitted", "Processing", "Approved", "In Progress", "Pending", "Hold", "Rejected", String(savedCustomData["verificationStatus"] || latestCustomEvent?.status || "")].filter(Boolean))).map((opt) => (
+                                      <option key={opt} value={opt}>{opt}</option>
+                                    ))}
+                                  </select>
                                 </label>
                               </div>
                             )}

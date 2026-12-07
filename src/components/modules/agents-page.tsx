@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type AgentItem = {
   id: string;
@@ -376,7 +377,7 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
 
   // Handle Delete Agent
   const handleDeleteAgent = async (agent: AgentItem) => {
-    if (!confirm(`Are you sure you want to permanently delete Agent "${agent.name}" (${agent.code})?`)) return;
+    if (!(await confirmAction({ title: "Delete?", message: `Are you sure you want to permanently delete Agent "${agent.name}" (${agent.code})?`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/agents/${agent.id}`, { method: "DELETE" });
       const json = await res.json();

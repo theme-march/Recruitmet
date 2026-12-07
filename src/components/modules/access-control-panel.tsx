@@ -37,6 +37,7 @@ import {
   Eye,
   EyeOff,
   Pause,
+  Power,
   Play,
   KeyRound,
   Activity,
@@ -48,6 +49,7 @@ import type { PermissionMap, PermissionModule } from "@/lib/permission-policy";
 import styles from "./access-control.module.css";
 import { roleLabel, toAppRole } from "@/lib/roles";
 import { ROLE_DEFINITIONS, ROLE_MODULE_COVERAGE, RoleModuleCoverage } from "@/lib/rbac";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type Role = {
   id: string;
@@ -494,7 +496,7 @@ function StaffManager({
   });
 
   const holdMutation = useMutation({
-    mutationFn: async ({ userId, status }: { userId: string; status: "HOLD" | "ACTIVE" }) => {
+    mutationFn: async ({ userId, status }: { userId: string; status: "HOLD" | "ACTIVE" | "INACTIVE" }) => {
       return api("/api/admin/users", {
         method: "PATCH",
         body: JSON.stringify({ userId, status }),
@@ -504,7 +506,9 @@ function StaffManager({
       toast.success(
         vars.status === "HOLD"
           ? "Account placed on HOLD. Active sessions terminated immediately."
-          : "Account resumed successfully."
+          : vars.status === "INACTIVE"
+            ? "Account deactivated. Active sessions terminated immediately."
+            : "Account activated successfully."
       );
       await query.refetch();
       await onChanged();
@@ -693,7 +697,7 @@ function StaffManager({
           onClose={() => setMonitoringStaffId(null)}
           onAccess={(id) => impersonateMutation.mutate(id)}
           onHoldToggle={(id, currentStatus) => {
-            const next = currentStatus === "HOLD" ? "ACTIVE" : "HOLD";
+            const next = currentStatus === "ACTIVE" ? "HOLD" : "ACTIVE";
             holdMutation.mutate({ userId: id, status: next });
           }}
           onManage={() => {
@@ -736,7 +740,6 @@ function StaffManager({
                 <tr>
                   <th>Staff Member</th>
                   <th>Role</th>
-                  <th>Office</th>
                   <th>Status</th>
                   <th>Actions & Access</th>
                 </tr>
@@ -744,7 +747,6 @@ function StaffManager({
               <tbody>
                 {query.data.data.map((user) => {
                   const isSuperAdminUser = toAppRole(user.role.name) === "SUPER_ADMIN";
-                  const isHold = user.status === "HOLD";
 
                   return (
                     <tr key={user.id}>
@@ -760,11 +762,6 @@ function StaffManager({
                       <td>
                         <span className={styles.rolePill}>
                           {roleLabel(user.role.name)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={styles.officePill}>
-                          {user.office?.name ?? "Not assigned"}
                         </span>
                       </td>
                       <td>
@@ -792,7 +789,7 @@ function StaffManager({
                               type="button"
                               className={`${styles.actionBtn} ${styles.accessBtn}`}
                               title={`Access and view workspace as ${user.name}`}
-                              disabled={isHold || impersonateMutation.isPending}
+                              disabled={user.status !== "ACTIVE" || impersonateMutation.isPending}
                               onClick={() => impersonateMutation.mutate(user.id)}
                             >
                               <KeyRound size={13} />
@@ -800,41 +797,53 @@ function StaffManager({
                             </button>
                           )}
 
-                          {/* Hold / Resume Button */}
+                          {/* Activate / Deactivate / Hold buttons */}
                           {!isSuperAdminUser && (
-                            isHold ? (
+                            user.status === "ACTIVE" ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`${styles.actionBtn} ${styles.holdBtn}`}
+                                  title="Put account on hold to immediately stop any work"
+                                  disabled={holdMutation.isPending}
+                                  onClick={async () => {
+                                    if (await confirmAction({ title: "Put account on hold?", message: `Put ${user.name} on HOLD?\n\nTheir active sessions will be terminated immediately, and they will not be able to work until resumed.`, confirmLabel: "Yes, hold", cancelLabel: "No", tone: "danger" })) {
+                                      holdMutation.mutate({ userId: user.id, status: "HOLD" });
+                                    }
+                                  }}
+                                >
+                                  <Pause size={13} />
+                                  <span>Hold</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.actionBtn} ${styles.deleteBtn}`}
+                                  title="Deactivate this account (can be activated again later)"
+                                  disabled={holdMutation.isPending}
+                                  onClick={async () => {
+                                    if (await confirmAction({ title: "Deactivate account?", message: `Deactivate ${user.name}?\n\nThey will be signed out and cannot log in until you activate the account again.`, confirmLabel: "Yes, deactivate", cancelLabel: "No", tone: "danger" })) {
+                                      holdMutation.mutate({ userId: user.id, status: "INACTIVE" });
+                                    }
+                                  }}
+                                >
+                                  <Power size={13} />
+                                  <span>Deactivate</span>
+                                </button>
+                              </>
+                            ) : (
                               <button
                                 type="button"
                                 className={`${styles.actionBtn} ${styles.resumeBtn}`}
-                                title="Resume staff account so they can log in and work"
+                                title="Activate this staff account so they can log in and work"
                                 disabled={holdMutation.isPending}
-                                onClick={() => {
-                                  if (confirm(`Resume ${user.name}'s account? They will be able to log in and work again.`)) {
+                                onClick={async () => {
+                                  if (await confirmAction({ title: "Activate account?", message: `Activate ${user.name}'s account? They will be able to log in and work again.`, confirmLabel: "Yes, activate", cancelLabel: "No", tone: "success" })) {
                                     holdMutation.mutate({ userId: user.id, status: "ACTIVE" });
                                   }
                                 }}
                               >
                                 <Play size={13} />
-                                <span>Resume</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className={`${styles.actionBtn} ${styles.holdBtn}`}
-                                title="Put account on hold to immediately stop any work"
-                                disabled={holdMutation.isPending}
-                                onClick={() => {
-                                  if (
-                                    confirm(
-                                      `Put ${user.name} on HOLD?\n\nTheir active sessions will be terminated immediately, and they will not be able to log in or do any work until resumed.`
-                                    )
-                                  ) {
-                                    holdMutation.mutate({ userId: user.id, status: "HOLD" });
-                                  }
-                                }}
-                              >
-                                <Pause size={13} />
-                                <span>Hold</span>
+                                <span>Activate</span>
                               </button>
                             )
                           )}
@@ -975,7 +984,6 @@ function StaffEditor({
   const emailId = useId();
   const usernameId = useId();
   const roleSelectId = useId();
-  const officeSelectId = useId();
   const statusSelectId = useId();
   const passwordId = useId();
 
@@ -1032,10 +1040,8 @@ function StaffEditor({
             mutation.mutate({
               ...values,
               userId: user.id,
-              officeId: values.officeId || null,
             });
           } else {
-            if (!values.officeId) delete values.officeId;
             mutation.mutate(values);
           }
         }}
@@ -1135,23 +1141,6 @@ function StaffEditor({
             <p className={styles.metricDesc}>Staff can perform only the actions enabled for their assigned role. Edit permissions in Roles & Permissions.</p>
           </div>
 
-          <div className={styles.field}>
-            <label htmlFor={officeSelectId}>Branch office</label>
-            <select
-              id={officeSelectId}
-              name="officeId"
-              defaultValue={user?.office?.id ?? ""}
-              className={styles.modalSelect}
-            >
-              <option value="">Not assigned</option>
-              {offices.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {user && (
             <div className={styles.field}>
               <label htmlFor={statusSelectId}>Account status</label>
@@ -1199,8 +1188,7 @@ function StaffEditor({
               </button>
               <button
                 type="button"
-                className={styles.passwordToggle}
-                style={{ width: "auto", padding: "0 10px", fontSize: 12, fontWeight: 600 }}
+                className={styles.passwordGenerate}
                 onClick={() => {
                   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
                   const bytes = crypto.getRandomValues(new Uint32Array(16));
@@ -1318,7 +1306,7 @@ function StaffMonitorModal({
   });
 
   const data = query.data?.data;
-  const isHold = data?.status === "HOLD";
+  const isHold = !!data?.status && data.status !== "ACTIVE";
   const isSuperAdmin = data?.role && toAppRole(data.role) === "SUPER_ADMIN";
 
   function getInitials(name: string) {
@@ -1362,7 +1350,7 @@ function StaffMonitorModal({
                   </span>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>
-                  <span>{roleLabel(data.role)}</span> · <span>{data.office}</span> · <span>{data.email}</span>
+                  <span>{roleLabel(data.role)}</span> · <span>{data.email}</span>
                 </div>
               </div>
             </div>
@@ -1647,7 +1635,7 @@ function StaffMonitorModal({
                   onClick={() => onHoldToggle(userId, data?.status || "ACTIVE")}
                 >
                   {isHold ? <Play size={13} /> : <Pause size={13} />}
-                  <span>{isHold ? "Resume Account" : "Put on Hold"}</span>
+                  <span>{isHold ? "Activate Account" : "Put on Hold"}</span>
                 </button>
               </>
             )}
@@ -1715,7 +1703,7 @@ function DeleteConfirmModal({
             <ul style={{ margin: 0, paddingLeft: "16px" }}>
               <li>Assigned candidate files and work calls will be safely unassigned.</li>
               <li>Active sessions will be terminated immediately.</li>
-              <li>Audit trail and historical logs will be safely retained.</li>
+              <li>Login history and audit logs are kept, but no longer linked to this account.</li>
             </ul>
           </div>
           <p style={{ margin: "12px 0 0", color: "#64748b", fontSize: "12px" }}>

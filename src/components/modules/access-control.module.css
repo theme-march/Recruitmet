@@ -1685,6 +1685,33 @@
   cursor: pointer;
 }
 
+.passwordGenerate {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  border: 1px dashed #b9c4d6;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #0071e3;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.passwordGenerate:hover {
+  background: #eaf2ff;
+  border-color: #0071e3;
+}
+
+.passwordGenerate:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
 .passwordToggle:focus-visible {
   outline: 2px solid #0071e3;
   outline-offset: 2px;
@@ -1728,6 +1755,12 @@
   gap: 10px;
   padding-top: 14px;
   border-top: 1px solid #f2f2f7;
+}
+
+/* Monitor modal: footer sits outside the padded body, so it needs its own inset. */
+.monitorModalCard > .modalFooter {
+  padding: 14px 24px 16px;
+  flex-wrap: wrap;
 }
 
 .cancelBtn {

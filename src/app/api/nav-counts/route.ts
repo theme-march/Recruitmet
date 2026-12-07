@@ -245,7 +245,7 @@ async function GETHandler() {
       },
       {
         headers: {
-          "Cache-Control": "private, max-age=15, stale-while-revalidate=45",
+          "Cache-Control": "private, no-cache",
         },
       }
     );

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
 import { htmlElementToPdfBlob } from "@/lib/html-to-pdf";
+import { StampedVisaReport } from "@/components/modules/stamped-visa-report";
 import { toast } from "sonner";
 import { useAccess } from "@/hooks/use-access";
 import {
@@ -31,6 +32,7 @@ import {
   Lock,
   History,
 } from "lucide-react";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type CandidateItem = {
   fileId: string;
@@ -54,6 +56,7 @@ type CandidateItem = {
   fitCardNumber?: string;
   mofaNumber?: string;
   isMofaDone: boolean;
+  mofaRequired?: boolean;
   mofaStatus: "Allocated" | "Missing";
   policeStatus?: string;
   takamulStatus?: string;
@@ -89,6 +92,7 @@ type BatchItem = {
   candidateName: string;
   passportNumber: string;
   mofaNumber?: string;
+  challan?: { refs: Array<{ label: string; value: string }>; docs: string[] };
   profession?: string;
   status: string;
   visaNumber?: string;
@@ -156,6 +160,7 @@ export function EmbassySubmissionPage() {
   // Modals
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
   const [printBatch, setPrintBatch] = useState<EmbassyBatch | null>(null);
+  const [showStampedReport, setShowStampedReport] = useState(false);
   const [manifestBatch, setManifestBatch] = useState<EmbassyBatch | null>(null);
   const [historyModalCandidate, setHistoryModalCandidate] = useState<CandidateItem | null>(null);
 
@@ -300,6 +305,7 @@ export function EmbassySubmissionPage() {
     if (lower.includes("oman")) return "Embassy of the Sultanate of Oman, Dhaka";
     if (lower.includes("qatar")) return "Qatar Visa Center (QVC), Dhaka";
     if (lower.includes("kuwait")) return "Embassy of the State of Kuwait, Dhaka";
+    if (lower.includes("russia")) return "Embassy of the Russian Federation, Dhaka";
     if (lower.includes("malaysia")) return "One Stop Centre (OSC) Malaysia, Dhaka";
     if (lower.includes("malta") || lower.includes("italy") || lower.includes("schengen") || lower.includes("poland") || lower.includes("romania")) return "VFS Global Center, Dhaka";
     if (lower.includes("egypt")) return "Embassy of Egypt, Dhaka";
@@ -368,6 +374,11 @@ export function EmbassySubmissionPage() {
     setPage(1);
   };
 
+  const getDocsForCountry = (countryName: string) =>
+    /saudi|ksa/i.test(countryName || "")
+      ? "Original Passports, GAMCA Medical FIT Slips, MOFA Slips, Photos"
+      : "Original Passports, Medical Reports, Visa Application Forms, Invitation Letters, Photos";
+
   // Open modal with dynamic country resolution
   const handleOpenCreateModal = () => {
     if (selectedCandidatesList.length > 0) {
@@ -387,6 +398,7 @@ export function EmbassySubmissionPage() {
         ...prev,
         country: countryName,
         centerName,
+        docsSummary: getDocsForCountry(countryName),
       }));
     } else if (destinationCountries.length > 0 && !destinationCountries.some((c) => c.name === formData.country)) {
       setFormData((prev) => ({ ...prev, country: destinationCountries[0].name }));
@@ -488,7 +500,7 @@ export function EmbassySubmissionPage() {
   };
 
   const handleDeleteBatch = async (batchId: string) => {
-    if (!confirm("Are you sure you want to permanently delete this embassy submission batch? Candidates will be returned to the ready pool.")) {
+    if (!(await confirmAction({ title: "Delete?", message: "Are you sure you want to permanently delete this embassy submission batch? Candidates will be returned to the ready pool.", confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) {
       return;
     }
     try {
@@ -655,6 +667,13 @@ export function EmbassySubmissionPage() {
           </div>
           <b>{metrics.totalStamped}</b>
           <p>Completed visa stamps</p>
+          <button
+            type="button"
+            onClick={() => setShowStampedReport(true)}
+            style={{ marginTop: 6, height: 26, padding: "0 10px", borderRadius: 7, border: "1px solid #fed7aa", background: "#fff8ee", color: "#b45309", fontSize: 11.5, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}
+          >
+            🖨 Print Report
+          </button>
         </div>
       </div>
 
@@ -698,7 +717,7 @@ export function EmbassySubmissionPage() {
                     color: activeTab === "history" ? "#248a3d" : activeTab === "rejected" ? "#d70015" : "#007aff",
                   }}
                 >
-                  <option value="ready">Ready to Submit ({candidates.filter((c) => c.submissionStatus === "READY").length})</option>
+                  <option value="ready">Candidates ({candidates.filter((c) => c.submissionStatus === "READY").length})</option>
                   <option value="active">At Embassy ({activeBatches.length})</option>
                   <option value="history">Stamped History ({stampedBatches.length})</option>
                   <option value="rejected">Reject History ({rejectedBatches.length})</option>
@@ -723,9 +742,6 @@ export function EmbassySubmissionPage() {
                       style={{ minWidth: 150 }}
                     >
                       <option value="all">All Active</option>
-                      <option value="ready">Ready for Embassy</option>
-                      <option value="missing">Missing Docs</option>
-                      <option value="expired">Expired Docs</option>
                       <option value="rejected">Embassy Rejected</option>
                     </select>
                     <span className="directory-select-arrow" aria-hidden="true">⌄</span>
@@ -946,7 +962,7 @@ export function EmbassySubmissionPage() {
                         alignItems: "center",
                       }}
                     >
-                      Select Next 10 Ready Candidates
+                      Select Next 10 Candidates
                     </button>
                     <span className="embassy-selection-hint"
                       style={{
@@ -974,7 +990,7 @@ export function EmbassySubmissionPage() {
         {/* Count Header */}
         <div className="country-design-count">
           {activeTab === "ready"
-            ? `Showing ${sortedCandidates.length ? (page - 1) * pageSize + 1 : 0}–${Math.min(page * pageSize, sortedCandidates.length)} of ${sortedCandidates.length} Total Candidates (${candidates.filter(c => c.isReadyForEmbassy).length} Ready, ${candidates.filter(c => c.docStatus === "MISSING_DOCS").length} Missing Docs, ${candidates.filter(c => c.docStatus === "EXPIRED").length} Expired, ${candidates.filter(c => c.wasPreviouslyRejected || c.docStatus === "RETURNED" || c.submissionStatus === "RETURNED").length} Embassy Rejected)`
+            ? `Showing ${sortedCandidates.length ? (page - 1) * pageSize + 1 : 0}–${Math.min(page * pageSize, sortedCandidates.length)} of ${sortedCandidates.length} Total Candidates`
             : activeTab === "active"
               ? `Showing 1–${activeBatches.length} of ${activeBatches.length} Active Embassy Lots`
               : activeTab === "history"
@@ -1016,9 +1032,7 @@ export function EmbassySubmissionPage() {
                     </th>
                     <th scope="col" style={{ minWidth: "260px" }}>Candidate &amp; File</th>
                     <th scope="col" style={{ width: "180px" }}>Passport Info</th>
-                    <th scope="col" style={{ width: "140px" }}>Medical (FIT)</th>
-                    <th scope="col" style={{ width: "160px" }}>Saudi MOFA No.</th>
-                    <th scope="col" style={{ width: "210px" }}>Readiness Checklist</th>
+                    <th scope="col" style={{ width: "170px" }}>Current Stage</th>
                     <th scope="col" style={{ width: "160px" }}>Status</th>
                     <th scope="col" style={{ width: "120px", whiteSpace: "nowrap" }}>Actions</th>
                   </tr>
@@ -1026,11 +1040,11 @@ export function EmbassySubmissionPage() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={9} className="channel-partner-empty">Loading candidate readiness...</td>
+                      <td colSpan={6} className="channel-partner-empty">Loading candidates...</td>
                     </tr>
                   ) : candidates.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="channel-partner-empty">No candidate dossiers found matching your filter criteria.</td>
+                      <td colSpan={6} className="channel-partner-empty">No candidate dossiers found matching your filter criteria.</td>
                     </tr>
                   ) : (
                     paginatedCandidates.map((c, index) => {
@@ -1204,55 +1218,7 @@ export function EmbassySubmissionPage() {
                             </div>
                           </td>
                           <td>
-                            {c.isMedicalExpired ? (
-                              <span className="channel-partner-status inactive" style={{ background: "#fff0f0", color: "#ff3b30" }}>
-                                ⚠️ Expired
-                              </span>
-                            ) : c.isMedicalFit ? (
-                              <span className="channel-partner-status active">
-                                ✓ FIT
-                              </span>
-                            ) : /unfit/i.test(c.medicalStatus) ? (
-                              <span className="channel-partner-status inactive" style={{ background: "#fff0f0", color: "#ff3b30" }}>
-                                ✕ UNFIT
-                              </span>
-                            ) : c.medicalStatus === "Missing" ? (
-                              <span className="channel-partner-status inactive" style={{ background: "#f2f2f7", color: "#8e8e93" }}>
-                                Missing
-                              </span>
-                            ) : (
-                              <span className="channel-partner-status" style={{ background: "#fff4df", color: "#b45309" }}>
-                                ⏳ {c.medicalStatus}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {c.mofaNumber ? (
-                              <span className="channel-partner-code">MOFA: {c.mofaNumber}</span>
-                            ) : (
-                              <span style={{ fontSize: "11px", color: "#b45309", background: "#fff8ee", border: "1px solid #fed7aa", padding: "2px 8px", borderRadius: "6px", fontWeight: 600 }}>
-                                Missing MOFA
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {c.isReSubmission ? (
-                              <span className="channel-partner-referrals has-candidates" style={{ background: "#ecfdf5", color: "#047857", border: "1px solid #a7f3d0" }}>
-                                🔄 Re-submission Ready (All Docs)
-                              </span>
-                            ) : c.isReadyForEmbassy ? (
-                              <span className="channel-partner-referrals has-candidates">
-                                ✓ 100% Ready (All Docs)
-                              </span>
-                            ) : c.docStatus === "EXPIRED" ? (
-                              <span className="channel-partner-referrals" style={{ background: "#fff0f0", color: "#ff3b30", border: "1px solid #fecaca" }} title={c.missingRequirements.join(", ")}>
-                                ⚠️ {c.missingRequirements[0] || "Expired"}
-                              </span>
-                            ) : (
-                              <span className="channel-partner-referrals" style={{ background: "#fff8ee", color: "#b45309", border: "1px solid #fed7aa" }} title={c.missingRequirements.join(", ")}>
-                                Missing: {c.missingRequirements.join(", ")}
-                              </span>
-                            )}
+                            <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#334155" }}>{c.currentStage || "—"}</span>
                           </td>
                           <td>
                             {isAtEmbassy ? (
@@ -1271,17 +1237,9 @@ export function EmbassySubmissionPage() {
                               <span className="channel-partner-status inactive" style={{ background: "#fee2e2", color: "#dc2626", border: "1px solid #fecaca", fontWeight: 700 }}>
                                 ✕ Embassy : Reject ({c.embassyRejectionCount || 1}x)
                               </span>
-                            ) : c.docStatus === "READY" ? (
+                            ) : (
                               <span className="channel-partner-status active">
                                 ● Ready to Bundle
-                              </span>
-                            ) : c.docStatus === "EXPIRED" ? (
-                              <span className="channel-partner-status inactive" style={{ background: "#fff0f0", color: "#ff3b30" }}>
-                                ● Expired
-                              </span>
-                            ) : (
-                              <span className="channel-partner-status" style={{ background: "#fff4df", color: "#b45309" }}>
-                                ● Missing Docs
                               </span>
                             )}
                           </td>
@@ -1766,6 +1724,7 @@ export function EmbassySubmissionPage() {
                     <option value="Tasheer VFS Center, Dhaka" />
                     <option value="Royal Embassy of Saudi Arabia, Dhaka" />
                     <option value="Dubai / UAE Visa Center, Dhaka" />
+                    <option value="Embassy of the Russian Federation, Dhaka" />
                     <option value="Embassy of the Sultanate of Oman, Dhaka" />
                     <option value="Qatar Visa Center (QVC), Dhaka" />
                     <option value="VFS Global Center, Dhaka" />
@@ -1775,31 +1734,48 @@ export function EmbassySubmissionPage() {
                 <div>
                   <label style={{ fontSize: "12px", fontWeight: 700, color: "#334155", display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
                     <span>Destination Country *</span>
-                    <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                      <Lock size={11} /> Auto-locked from dossier
-                    </span>
+                    {selectedCandidatesList.length > 0 && (
+                      <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                        <Lock size={11} /> Auto-locked from dossier
+                      </span>
+                    )}
                   </label>
-                  <div
-                    style={{
-                      width: "100%",
-                      height: "38px",
-                      padding: "0 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      background: "#f1f5f9",
-                      fontSize: "13px",
-                      fontWeight: 700,
-                      color: "#0f172a",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      cursor: "not-allowed",
-                    }}
-                    title="Destination country is auto-locked from the selected candidate files and cannot be changed."
-                  >
-                    <span>{formData.country || "Not specified"}</span>
-                    <Lock size={14} color="#64748b" />
-                  </div>
+                  {selectedCandidatesList.length > 0 ? (
+                    <div
+                      style={{
+                        width: "100%",
+                        height: "38px",
+                        padding: "0 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        background: "#f1f5f9",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        color: "#0f172a",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        cursor: "not-allowed",
+                      }}
+                      title="Destination country is auto-locked from the selected candidate files and cannot be changed."
+                    >
+                      <span>{formData.country || "Not specified"}</span>
+                      <Lock size={14} color="#64748b" />
+                    </div>
+                  ) : (
+                    <select
+                      value={formData.country}
+                      onChange={(e) => {
+                        const name = e.target.value;
+                        setFormData({ ...formData, country: name, centerName: getCenterForCountry(name), docsSummary: getDocsForCountry(name) });
+                      }}
+                      style={{ width: "100%", height: "38px", padding: "0 10px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px", fontWeight: 600 }}
+                    >
+                      {Array.from(new Set([formData.country, ...destinationCountries.map((c) => c.name)].filter(Boolean))).map((name) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </select>
+                  )}
                   <input type="hidden" name="country" value={formData.country} />
                 </div>
 
@@ -1916,6 +1892,8 @@ export function EmbassySubmissionPage() {
       )}
 
       {/* 8. Official Printable Delivery Challan Modal */}
+      {showStampedReport && <StampedVisaReport batches={Array.from(new Map([...stampedBatches, ...rejectedBatches].map((b) => [b.id, b])).values())} onClose={() => setShowStampedReport(false)} />}
+
       {printBatch && (
         <div
           style={{
@@ -2070,7 +2048,7 @@ export function EmbassySubmissionPage() {
                     <th style={{ padding: "8px 10px", width: "35px" }}>SL</th>
                     <th style={{ padding: "8px 10px" }}>Candidate Name</th>
                     <th style={{ padding: "8px 10px" }}>Passport Number</th>
-                    <th style={{ padding: "8px 10px" }}>MOFA Number</th>
+                    <th style={{ padding: "8px 10px" }}>{/saudi|ksa/i.test(printBatch.country || "") ? "MOFA Number" : "References"}</th>
                     <th style={{ padding: "8px 10px" }}>Profession</th>
                     <th style={{ padding: "8px 10px", textAlign: "center" }}>Enclosed Documents</th>
                   </tr>
@@ -2081,20 +2059,21 @@ export function EmbassySubmissionPage() {
                       <td style={{ padding: "8px 10px", fontWeight: 700 }}>{idx + 1}</td>
                       <td style={{ padding: "8px 10px", fontWeight: 700 }}>{item.candidateName}</td>
                       <td style={{ padding: "8px 10px", fontFamily: "monospace", fontWeight: 700 }}>{item.passportNumber}</td>
-                      <td style={{ padding: "8px 10px" }}>{item.mofaNumber || "Allocated"}</td>
+                      <td style={{ padding: "8px 10px", fontSize: "11px" }}>
+                        {item.challan?.refs?.length
+                          ? item.challan.refs.map((ref) => <div key={ref.label}>{ref.label}: <b>{ref.value}</b></div>)
+                          : item.mofaNumber || "—"}
+                      </td>
                       <td style={{ padding: "8px 10px" }}>{item.profession || "Labor"}</td>
                       <td style={{ padding: "8px 10px", textAlign: "center", fontSize: "11px" }}>
-                        [✓] Passport [✓] Medical [✓] MOFA
+                        {item.challan?.docs?.length
+                          ? item.challan.docs.map((doc) => `[✓] ${doc}`).join(" ")
+                          : "[✓] Passport"}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-
-              {/* Enclosed Documents Checklist */}
-              <div style={{ border: "1px dashed #94a3b8", padding: "10px 14px", borderRadius: "6px", marginBottom: "36px", fontSize: "11.5px" }}>
-                <b>Enclosed Summary:</b> {printBatch.docsSummary || "Original Passports, GAMCA Medical FIT Slips, MOFA Slips, Photographs"}
-              </div>
 
               {/* Signature Blocks */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "40px", paddingTop: "40px" }}>
@@ -2257,7 +2236,7 @@ export function EmbassySubmissionPage() {
                       <th style={{ padding: "10px 12px", width: "45px" }}>SL</th>
                       <th style={{ padding: "10px 12px", minWidth: "220px" }}>Candidate Name</th>
                       <th style={{ padding: "10px 12px", width: "160px" }}>Passport Number</th>
-                      <th style={{ padding: "10px 12px", width: "150px" }}>MOFA Number</th>
+                      <th style={{ padding: "10px 12px", width: "150px" }}>{/saudi|ksa/i.test(manifestBatch.country || "") ? "MOFA Number" : "References"}</th>
                       <th style={{ padding: "10px 12px", minWidth: "160px" }}>Profession</th>
                       <th style={{ padding: "10px 12px", width: "130px" }}>Status</th>
                       <th style={{ padding: "10px 12px", width: "230px", textAlign: "right" }}>Action</th>
@@ -2284,7 +2263,7 @@ export function EmbassySubmissionPage() {
                           </span>
                         </td>
                         <td style={{ padding: "12px 12px", color: "#334155", whiteSpace: "nowrap" }}>
-                          {item.mofaNumber || "N/A"}
+                          {item.challan?.refs?.length ? item.challan.refs.map((ref) => ref.value).join(" · ") : item.mofaNumber || "N/A"}
                         </td>
                         <td style={{ padding: "12px 12px", color: "#334155", whiteSpace: "nowrap" }}>
                           {item.profession || "General"}

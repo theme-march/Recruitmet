@@ -77,6 +77,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     refetchInterval: 60_000,
   });
   const { data: dbCountries = [] } = useQuery(countriesQueryOptions());
+
+  // Any successful create/update/delete call refreshes the sidebar counts right away.
+  useEffect(() => {
+    const originalFetch = window.fetch;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      const response = await originalFetch(...args);
+      try {
+        const [input, init] = args;
+        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        const url = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
+        if (response.ok && method !== "GET" && method !== "HEAD" && /\/api\//.test(url) && !/\/api\/(auth|nav-counts|me|notifications)/.test(url)) {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            void queryClient.invalidateQueries({ queryKey: ["nav-counts"] });
+            void queryClient.invalidateQueries({ queryKey: countriesQueryOptions().queryKey });
+          }, 200);
+        }
+      } catch {
+        // never let the refresh hook break a request
+      }
+      return response;
+    };
+    return () => {
+      clearTimeout(timer);
+      window.fetch = originalFetch;
+    };
+  }, [queryClient]);
   const path = usePathname();
   const isDesignDashboard = path === "/dashboard";
   const dashboardNavIcons: Record<string, DashboardIconName> = {

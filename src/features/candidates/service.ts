@@ -327,8 +327,8 @@ export async function assignCandidate(
 
 /**
  * Permanently deletes a candidate with everything that hangs off them (files and their stage records, documents, interviews, calls).
- * Super Administrator only. Refused while payments exist: money records and receipts must never disappear silently.
- * Everything runs in one transaction, so a failure leaves the data exactly as it was.
+ * Super Administrator only. Payments, receipts and refunds linked to the candidate are deleted too;
+ * the audit log entry records how many were removed. Everything runs in one transaction, so a failure leaves the data exactly as it was.
  */
 export async function deleteCandidatePermanently(
   candidateId: string,
@@ -345,21 +345,21 @@ export async function deleteCandidatePermanently(
   if (!candidate) throw new AppError("NOT_FOUND", "Candidate not found.", 404);
   const fileIds = candidate.files.map((f) => f.id);
 
-  const paymentCount = await prisma.payment.count({
-    where: { OR: [{ candidateId }, ...(fileIds.length ? [{ fileId: { in: fileIds } }] : [])] },
-  });
-  if (paymentCount > 0) {
-    throw new AppError(
-      "CANDIDATE_HAS_PAYMENTS",
-      `${candidate.fullName} has ${paymentCount} payment record(s). Payments and receipts cannot be deleted, so this candidate cannot be removed.`,
-      409,
-    );
-  }
-
   const storedKeys: string[] = [];
   try {
     await db.$transaction(async (tx) => {
       const fileScope = fileIds.length ? [{ fileId: { in: fileIds } }] : [];
+      const payments = await tx.payment.findMany({
+        where: { OR: [{ candidateId }, ...fileScope] },
+        select: { id: true },
+      });
+      const paymentIds = payments.map((p) => p.id);
+      if (paymentIds.length) {
+        await tx.refund.deleteMany({ where: { paymentId: { in: paymentIds } } });
+        await tx.paymentReceipt.deleteMany({ where: { paymentId: { in: paymentIds } } });
+        await tx.paymentItem.deleteMany({ where: { paymentId: { in: paymentIds } } });
+        await tx.payment.deleteMany({ where: { id: { in: paymentIds } } });
+      }
       const docs = await tx.document.findMany({
         where: { OR: [{ candidateId }, ...fileScope] },
         select: { id: true, versions: { select: { storedObjectId: true, storedObject: { select: { objectKey: true } } } } },
@@ -400,7 +400,7 @@ export async function deleteCandidatePermanently(
           module: "Candidate",
           recordId: candidateId,
           action: "DELETE",
-          oldValue: { candidateNo: candidate.candidateNo, fullName: candidate.fullName, files: fileIds.length, documents: docIds.length },
+          oldValue: { candidateNo: candidate.candidateNo, fullName: candidate.fullName, files: fileIds.length, documents: docIds.length, payments: paymentIds.length },
           correlationId: crypto.randomUUID(),
         },
       });

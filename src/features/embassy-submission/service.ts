@@ -1,3 +1,4 @@
+import { buildChallanProfile } from "./challan";
 import { prisma } from "@/lib/prisma";
 
 export type EmbassyCandidateItem = {
@@ -22,6 +23,7 @@ export type EmbassyCandidateItem = {
   fitCardNumber?: string;
   mofaNumber?: string;
   isMofaDone: boolean;
+  mofaRequired: boolean;
   mofaStatus: "Allocated" | "Missing";
   policeStatus?: string;
   takamulStatus?: string;
@@ -101,28 +103,7 @@ export async function getEmbassyCandidates(params: {
       ],
     });
   } else {
-    // Both active files and rejected files (which can be re-bundled once docs are ready)
-    // are eligible candidates for embassy processing. Terminal statuses like Flight, Return File, Cancelled are excluded.
-    andClauses.push({
-      OR: [
-        {
-          status: "ACTIVE",
-          currentStage: {
-            notIn: ["Flight", "Return File", "Cancelled"],
-          },
-        },
-        {
-          status: "REJECTED",
-          currentStage: { contains: "Reject" },
-        },
-        {
-          embassyBatchItems: { some: { status: { in: ["RETURNED", "REJECTED"] } } },
-          currentStage: {
-            notIn: ["Flight", "Return File", "Cancelled"],
-          },
-        },
-      ],
-    });
+    // Every candidate file is eligible; no document requirements apply.
   }
 
   if (country && country !== "All") {
@@ -224,9 +205,11 @@ export async function getEmbassyCandidates(params: {
     else if (isMedicalUnfit) missing.push("Medical UNFIT");
     else if (!isMedicalFit) missing.push("Medical Pending");
 
-    if (!isMofaDone) missing.push("Missing MOFA");
+    // MOFA is a Saudi-only requirement; other destinations clear on passport + medical.
+    const mofaRequired = /saudi|ksa/i.test(f.country || "");
+    if (mofaRequired && !isMofaDone) missing.push("Missing MOFA");
 
-    const isReady = missing.length === 0;
+    const isReady = true; // No document requirements: every candidate can be bundled.
 
     const batchItems = (f.embassyBatchItems as any[]) || [];
     const latestBatchItem = batchItems[0];
@@ -300,6 +283,7 @@ export async function getEmbassyCandidates(params: {
       fitCardNumber: fitCardNumber ? String(fitCardNumber) : undefined,
       mofaNumber: mofaNo || undefined,
       isMofaDone,
+      mofaRequired,
       mofaStatus,
       policeStatus: policeStatus || undefined,
       takamulStatus: takamulStatus || undefined,
@@ -417,6 +401,12 @@ export async function listEmbassyBatches(params?: {
               assignedTo: { select: { id: true, name: true } },
               passport: true,
               mofa: true,
+              medical: { take: 1 },
+              workflowEvents: {
+                where: { OR: [{ stage: { startsWith: "CUSTOM_" } }, { stage: "__STAGE_RECORD__" }] },
+                orderBy: { createdAt: "desc" },
+                take: 60,
+              },
             },
           },
         },
@@ -425,6 +415,13 @@ export async function listEmbassyBatches(params?: {
     orderBy: { submissionDate: "desc" },
     take: 50,
   });
+  // Country- and candidate-specific challan content (references + enclosed documents).
+  for (const batch of batches as any[]) {
+    for (const item of batch.items as any[]) {
+      item.challan = buildChallanProfile(item.file || {});
+      if (item.file) delete item.file.workflowEvents;
+    }
+  }
 
   // Calculate desk-scoped metrics
   const batchDeskClause = deskClause || undefined;

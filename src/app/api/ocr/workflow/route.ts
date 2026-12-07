@@ -16,6 +16,9 @@ const schema = z.array(z.object({
   label: z.string().min(1).max(200),
   type: z.enum(["text", "number", "date", "datetime-local", "select"]),
   options: z.array(z.string().max(200)).max(100).optional(),
+  aliases: z.array(z.string().min(1).max(200)).max(12).optional(),
+  nth: z.number().int().min(0).max(5).optional(),
+  extractor: z.string().regex(/^(?:ruInvitation\.[A-Za-z]{1,30}|multiline)$/).optional(),
 })).min(1).max(80);
 
 export const POST = withApiAccess("ocr/workflow", POSTHandler);

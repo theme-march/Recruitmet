@@ -50,6 +50,7 @@ import {
   resolveCountryFlagEmoji,
 } from "@/lib/country-data";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 export { getCountryFlagEmoji } from "@/lib/country-pipeline";
 
 export function CountryManagementPage() {
@@ -184,7 +185,7 @@ export function CountryManagementPage() {
   };
 
   const handleDeletePackage = async (pkgId: string) => {
-    if (!confirm("Are you sure you want to delete this package?")) return;
+    if (!(await confirmAction({ title: "Delete?", message: "Are you sure you want to delete this package?", confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/country-packages?id=${pkgId}`, { method: "DELETE" });
       const data = await res.json();

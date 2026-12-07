@@ -46,6 +46,7 @@ import {
   type DatabaseStats,
 } from "@/lib/queries/settings";
 import { DashboardBrandMark } from "@/components/layout/dashboard-icon";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 const COLOR_PRESETS = [
   { name: "Orbit Blue", hex: "#007aff" },
@@ -151,7 +152,7 @@ export function GeneralSettingsPage() {
   };
 
   const handleReset = async () => {
-    if (!confirm("Are you sure you want to reset all settings to the original system defaults?")) {
+    if (!(await confirmAction({ title: "Reset settings?", message: "Are you sure you want to reset all settings to the original system defaults?", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "danger" }))) {
       return;
     }
 
@@ -215,7 +216,7 @@ export function GeneralSettingsPage() {
   };
 
   const handleDeleteBackup = async (filename: string) => {
-    if (!confirm(`Are you sure you want to permanently delete backup "${filename}"? This action cannot be undone.`)) {
+    if (!(await confirmAction({ title: "Delete?", message: `Are you sure you want to permanently delete backup "${filename}"? This action cannot be undone.`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) {
       return;
     }
 

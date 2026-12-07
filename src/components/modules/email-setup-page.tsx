@@ -4,6 +4,7 @@ import { Save, Send, Trash2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import "./invoice-setup-page.css";
 import "./email-setup-page.css";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type Form = { status: "ACTIVE" | "INACTIVE"; host: string; port: number; secure: boolean; username: string; password: string; fromName: string; fromEmail: string; replyTo: string };
 const defaults: Form = {
@@ -42,7 +43,7 @@ export function EmailSetupPage({ userName }: { userName: string }) {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Save failed."); } finally { setBusy(false); }
   }
   async function remove() {
-    if (busy || !window.confirm("Remove your email setup from this system?")) return; setBusy(true);
+    if (busy || !(await confirmAction({ title: "Remove?", message: "Remove your email setup from this system?", confirmLabel: "Yes, remove", cancelLabel: "No", tone: "danger" }))) return; setBusy(true);
     try { await api("/api/email/settings", { method: "DELETE" }); setSaved(false); setHasPassword(false); setForm({ ...defaults, fromName: userName }); toast.success("Email setup removed."); }
     catch (error) { toast.error(error instanceof Error ? error.message : "Could not remove."); } finally { setBusy(false); }
   }

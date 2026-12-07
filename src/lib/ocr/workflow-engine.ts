@@ -63,9 +63,9 @@ export async function readWorkflowDocument(buffer: Buffer, mime: string, options
     const loading = getDocument({ data: new Uint8Array(buffer), useSystemFonts: true });
     try {
       const pdf = await timed(loading.promise);
-      if (pdf.numPages > 5) throw new Error("Please upload a PDF with at most 5 pages for OCR.");
+      // Long documents (e.g. an invitation with attachments) are read from their first 5 pages only.
       const texts: string[] = [];
-      for (let number = 1; number <= pdf.numPages; number++) {
+      for (let number = 1; number <= Math.min(pdf.numPages, 5); number++) {
         const page = await pdf.getPage(number);
         // Digital PDFs (saved from a browser or portal) carry exact text: use it, and only OCR pages that have none.
         const layerText = pageTextFromLayer((await page.getTextContent()).items);

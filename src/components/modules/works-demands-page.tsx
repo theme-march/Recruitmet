@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { RemoteScanViewer } from "@/components/modals/scan-viewer-dialog";
 import { ALL_WORLD_COUNTRIES, resolveCountryFlagEmoji } from "@/lib/country-data";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type Office = { id: string; code: string; name: string; country: string | null };
 type Company = { id: string; code: string; name: string; country: string; officeId: string | null };
@@ -145,7 +146,7 @@ export function WorksDemandsPage() {
   };
 
   async function deleteRow(row: Row) {
-    if (!window.confirm(`Delete "${row.profession}" (${row.demandNo}) for ${row.company.name}? This cannot be undone.`)) return;
+    if (!(await confirmAction({ title: "Delete?", message: `Delete "${row.profession}" (${row.demandNo}) for ${row.company.name}? This cannot be undone.`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/demands/${row.id}`, { method: "DELETE" });
       const json = await res.json().catch(() => ({}));

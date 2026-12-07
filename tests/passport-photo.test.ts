@@ -18,6 +18,8 @@ test("only passport photo stages use the sizing prompt", () => {
   assert.equal(isPassportPhotoStage({ label: "Passport Size Photo" }), true);
   assert.equal(isPassportPhotoStage({ code: "PASSPORT_PHOTO" }), true);
   assert.equal(isPassportPhotoStage({ label: "Passport Entry" }), false);
+  assert.equal(isPassportPhotoStage({ label: "Photo", subtitle: "Passport Photo" }), true);
+  assert.equal(isPassportPhotoStage({ label: "Photo" }), true);
   assert.equal(isPassportPhotoStage({ label: "Medical" }), false);
 });
 

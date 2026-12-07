@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { moduleItemPath } from "@/lib/modules";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 export type CountryRecord = {
   id: string;
@@ -409,7 +410,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
   }
 
   async function handleDeleteSchedule(id: string, name: string) {
-    if (!confirm(`Are you sure you want to delete "${name}"? This cannot be undone.`)) return;
+    if (!(await confirmAction({ title: "Delete interview drive?", message: `"${name}" and all its candidate registrations will be permanently deleted. The candidates themselves stay in the system. This cannot be undone.`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/interview-schedules/${id}`, {
         method: "DELETE",
@@ -837,7 +838,8 @@ function ScheduleSection({ rows, allCountries = [], canManage = false, onEdit, o
           return <tr key={row.id}>
             <td className="country-design-serial">{offset + index + 1}</td>
             <td><div className="interview-design-row-actions"><Link data-action-ui="secondary" data-action-size="compact" prefetch={true} href={`/module/registration/interview/${row.id}`} className="country-design-dossier">View details →</Link>
-              {canManage && <button data-action-ui="secondary" data-action-size="compact" type="button" className="country-design-dossier interview-design-edit" title="Edit or Reschedule Interview Drive" aria-label={`Edit ${row.title}`} onClick={() => onEdit(row)}><Edit size={12} /> Edit</button>}</div></td>
+              {canManage && <button data-action-ui="secondary" data-action-size="compact" type="button" className="country-design-dossier interview-design-edit" title="Edit or Reschedule Interview Drive" aria-label={`Edit ${row.title}`} onClick={() => onEdit(row)}><Edit size={12} /> Edit</button>}
+              {canManage && <button data-action-ui="danger" data-action-size="compact" type="button" className="country-design-dossier interview-design-edit" title="Delete this interview drive" aria-label={`Delete ${row.title}`} onClick={() => onDelete(row.id, row.title)}><Trash2 size={12} /> Delete</button>}</div></td>
             <td><div className="country-design-cell client"><b>{row.title}</b><span className="country-design-candidate-id">DRV-{row.id.slice(-6).toUpperCase()}</span></div></td>
             <td><div className="country-design-cell"><b>{readableDate(row.scheduledAt)}</b></div></td>
             <td><span className="interview-design-country">{country.flag} {country.name}</span></td>

@@ -167,7 +167,7 @@ test("Embassy Submission module is integrated in navigation, permissions, and ma
   assert.ok(serviceContent.includes("isReady"));
 
   // Verify UI supports batch selection, print manifest, and 10-candidate quick pick
-  assert.ok(uiContent.includes("Select Next 10 Ready Candidates"));
+  assert.ok(uiContent.includes("Select Next 10 Candidates"));
   assert.ok(uiContent.includes("Print Challan"));
   assert.ok(uiContent.includes("EMBASSY SUBMISSION MANIFEST / DELIVERY CHALLAN"));
 
@@ -186,14 +186,15 @@ test("Embassy Submission module is integrated in navigation, permissions, and ma
   assert.ok(serviceContent.includes("isPassportExpired"));
   assert.ok(serviceContent.includes("isMedicalExpired"));
   assert.ok(serviceContent.includes("docStatus"));
-  assert.ok(uiContent.includes("Missing Docs"));
+  // No document requirements: every candidate is selectable, so the UI has no Missing Docs state.
+  assert.ok(!uiContent.includes("● Missing Docs"));
   assert.ok(uiContent.includes("Ready to Bundle"));
 
   // Verify batch target country prioritization & sorting to top
   assert.ok(uiContent.includes("sortedCandidates"));
   assert.ok(uiContent.includes("activeBatchCountry"));
   assert.ok(uiContent.includes("Auto-locked from dossier"));
-  assert.ok(uiContent.includes("Missing MOFA"));
+  assert.ok(!uiContent.includes("Missing MOFA"));
 
   // Verify manifest modal supports individual candidate outcomes (Stamp vs. Reject/Return)
   assert.ok(serviceContent.includes("stampedItemIds"));

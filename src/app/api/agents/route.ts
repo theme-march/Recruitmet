@@ -120,7 +120,14 @@ async function POSTHandler(request: Request) {
       const rawPassword = providedPassword || generateStrongPassword();
       if (!providedPassword) generatedPortalPassword = rawPassword;
       const passwordHash = await bcrypt.hash(rawPassword, 10);
-      const username = `${agentCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_agent`;
+      // A leftover portal user of a deleted agent can still own "<code>_agent": never reuse a taken username.
+      const baseUsername = `${agentCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_agent`;
+      let username = baseUsername;
+      for (let attempt = 2; attempt < 50; attempt++) {
+        const owner = await prisma.user.findUnique({ where: { username }, select: { email: true } });
+        if (!owner || owner.email.toLowerCase() === loginEmail) break;
+        username = `${baseUsername}${attempt}`;
+      }
 
       let agentRole = await prisma.role.findFirst({
         where: { OR: [{ name: "Agent Partner" }, { name: "Agent Portal" }, { name: "Agent" }] },
@@ -134,6 +141,7 @@ async function POSTHandler(request: Request) {
         });
       }
 
+      try {
       await prisma.user.upsert({
         where: { email: loginEmail },
         update: {
@@ -154,6 +162,11 @@ async function POSTHandler(request: Request) {
           agentId: agent.id,
         },
       });
+      } catch (portalError) {
+        // Do not leave an agent without the login the form asked for.
+        await prisma.agent.delete({ where: { id: agent.id } }).catch(() => {});
+        throw portalError;
+      }
       portalUserCreated = true;
     }
 

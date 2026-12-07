@@ -8,6 +8,7 @@ import type { AwaitedSession } from "@/lib/types";
 import { privateStorage } from "@/server/storage";
 import { validateStageRecord } from "./validate";
 import { readWorkflowHistory } from "./read";
+import { syncMedicalValidity } from "./medical-validity";
 import { RECORD_STAGE, REVISION_STAGE, MANAGED_STAGE, stageKeyFor, stageLabels, recordCompleted, canReplaceCurrent, type StageRecord, type StageRevision } from "@/lib/workflow-history";
 
 type DB = Prisma.TransactionClient;
@@ -103,13 +104,15 @@ export async function mutateWorkflowHistory(input: {
       if (stageKey === "MEDICAL") await db.medicalProcess.updateMany({ where: { fileId: file.id }, data: { result: "Pending", metadata: { fitCardStatus: "Pending" } } });
       if (stageKey === "PCC") await db.policeClearance.updateMany({ where: { fileId: file.id }, data: { status: "Pending", result: "Pending" } });
       if (stageKey === "TAKAMUL") await db.takamulProcess.updateMany({ where: { fileId: file.id }, data: { status: "Pending", reportStatus: "Pending" } });
-      if (stageKey === "MOFA") await db.mofaProcess.updateMany({ where: { fileId: file.id }, data: { status: "Pending" } });
+      if (stageKey === "MOFA") await db.mofaProcess.updateMany({ where: { fileId: file.id }, data: { status: "Pending", doneDate: null } });
       if (stageKey === "VISA_STAMPING") await db.visaProcess.updateMany({ where: { fileId: file.id }, data: { status: "Pending" } });
       if (stageKey === "MANPOWER") await db.manpowerProcess.updateMany({ where: { fileId: file.id }, data: { status: "Pending" } });
       if (stageKey === "PASSPORT") await db.passportProcess.updateMany({ where: { fileId: file.id }, data: { verificationStatus: "Pending" } });
       await db.workflowEvent.updateMany({ where: { fileId: file.id, stage: { in: [stageKey, stageName] } }, data: { status: "Pending" } });
       await db.processingFile.update({ where: { id: file.id }, data: { currentStage: stageName, status: "ACTIVE" } });
     };
+
+    const syncMedical = () => syncMedicalValidity(db, file.id);
 
     if (action.endsWith("-stage-document")) {
       const documentId = String(body.documentId || "");
@@ -184,6 +187,7 @@ export async function mutateWorkflowHistory(input: {
           const revisionRows = await db.workflowEvent.findMany({ where: { fileId: file.id, stage: REVISION_STAGE } });
           for (const event of revisionRows) if ((event.data as unknown as StageRevision).recordId === target.id) await db.workflowEvent.delete({ where: { id: event.id } });
           await db.workflowEvent.delete({ where: { id: target.id } });
+          if (target.stageKey === "MOFA") await syncMedical();
           await audit(target.id, "RECORD_PURGED");
           return { ok: true, message: "Record permanently deleted. Shared documents used by other records were retained." };
         }
@@ -193,6 +197,7 @@ export async function mutateWorkflowHistory(input: {
       }
       target.revision++; target.updatedAt = now; target.actorName = session.user.name;
       await persist(target); await audit(target.id, action, before);
+      if (target.stageKey === "MOFA") await syncMedical();
       return { ok: true, message: action === "restore-stage-record" ? "Record restored to History. You can make it current when ready." : action === "set-current-stage-record" ? "Record set as current." : "Record moved to Trash." };
     }
 

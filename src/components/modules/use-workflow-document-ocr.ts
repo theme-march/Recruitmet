@@ -5,6 +5,18 @@ import type { WorkflowOCRField } from "@/lib/ocr/workflow-fields";
 
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
+/** Custom stage fields carry printed-label hints in data-ocr-aliases ("A|B") and data-ocr-nth. */
+function readOcrHints(element: Control): Pick<WorkflowOCRField, "aliases" | "nth" | "extractor"> {
+  const aliases = (element.dataset.ocrAliases || "").split("|").map(a => a.trim()).filter(Boolean).slice(0, 12);
+  const nth = element.dataset.ocrNth === undefined ? NaN : Number(element.dataset.ocrNth);
+  const extractor = element.dataset.ocrExtractor;
+  return {
+    ...(aliases.length ? { aliases } : {}),
+    ...(Number.isInteger(nth) && nth >= 0 && nth <= 5 ? { nth } : {}),
+    ...(extractor && /^ruInvitation\.[A-Za-z]{1,30}$/.test(extractor) ? { extractor } : {}),
+  };
+}
+
 export function useWorkflowDocumentOCR(fileId: string, onBusy: (busy: boolean) => void) {
   const [scanning, setScanning] = useState(false);
   const [notice, setNotice] = useState("");
@@ -25,6 +37,7 @@ export function useWorkflowDocumentOCR(fileId: string, onBusy: (busy: boolean) =
         label: (label?.textContent?.trim() || element.name).replace(/\s+/g, " ").slice(0, 200),
         type: element instanceof HTMLSelectElement ? "select" : element instanceof HTMLInputElement ? element.type as WorkflowOCRField["type"] : "text",
         ...(element instanceof HTMLSelectElement ? { options: Array.from(element.options).map(option => option.value).filter(Boolean) } : {}),
+        ...readOcrHints(element),
       };
     });
     if (!fields.length) { setNotice("No text fields to fill in this stage."); return; }

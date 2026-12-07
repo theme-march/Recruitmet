@@ -35,6 +35,7 @@ import { buildPaymentReceipts } from "@/lib/payment-receipts";
 import type { RefundAmount } from "@/lib/payment-calculations";
 import { getCollectorDetails } from "@/lib/collector-info";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type PaymentEntry = {
   currency?: string;
@@ -160,10 +161,10 @@ export function PaymentCollectionPage() {
   const [reviewingDiscountId, setReviewingDiscountId] = useState<string | null>(null);
 
   const handleReviewDiscountFromPayment = async (fileId: string, requestId: string, decision: "APPROVE" | "REJECT", amount?: number) => {
-    if (decision === "APPROVE" && !window.confirm(`Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`)) {
+    if (decision === "APPROVE" && !(await confirmAction({ title: "Approve discount?", message: `Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`, confirmLabel: "Yes, continue", cancelLabel: "No", tone: "success" }))) {
       return;
     }
-    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
+    if (decision === "REJECT" && !(await confirmAction({ title: "Decline request?", message: "Are you sure you want to decline this discount request?", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "danger" }))) {
       return;
     }
 

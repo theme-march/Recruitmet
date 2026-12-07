@@ -21,6 +21,7 @@ import { requireFilePermission, isSuperAdmin, officeScope } from "@/lib/authoriz
 import { getWorkflow, transitionFile } from "@/features/workflow/service";
 import { HOLD_TYPE, HOLD_STATUS_ACTIVE, activeHoldWhere } from "@/features/exceptions/constants";
 import { getActivePendingTransfersMap, getTransferHistory } from "@/features/transfers/service";
+import { syncMedicalValidity } from "@/features/workflow-history/medical-validity";
 
 function parseSafeDate(d?: string | null): Date | undefined {
   if (!d || typeof d !== "string") return undefined;
@@ -1197,7 +1198,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const parsedTestDate = parseSafeDate(testDate) || null;
       // Medical validity: 60 days from the examination, 90 days once the MOFA is completed.
       const mofaRows = await db.mofaProcess.findMany({ where: { fileId }, select: { status: true, doneDate: true } });
-      const medicalValidityDays = mofaRows.some((m) => m.doneDate || /approved|done|complete|valid/i.test(m.status || "")) ? 90 : 60;
+      const medicalValidityDays = mofaRows.some((m) => /approved|done|complete|valid/i.test(m.status || "")) ? 90 : 60;
       const existingMed = await db.medicalProcess.findFirst({ where: { fileId } });
 
       if (existingMed) {
@@ -1619,11 +1620,8 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           });
         }
 
-        // A completed MOFA extends the medical validity from 60 to 90 days after the examination.
-        if (/approved|done|complete|valid/i.test(resolvedStatus)) {
-          const med = await db.medicalProcess.findFirst({ where: { fileId }, orderBy: { createdAt: "desc" }, select: { id: true, testDate: true } });
-          if (med?.testDate) await db.medicalProcess.update({ where: { id: med.id }, data: { expiryDate: new Date(med.testDate.getTime() + 90 * 86400000) } });
-        }
+        // Medical validity follows the MOFA: 90 days once approved, otherwise 60.
+        await syncMedicalValidity(db, fileId);
       }
 
       if (!isMofa) {

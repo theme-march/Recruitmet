@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type ActionKey = "create" | "read" | "edit" | "delete" | "export" | "assign";
 
@@ -367,7 +368,7 @@ export function PermissionsMatrix() {
 
   // Delete User Handler
   const handleDeleteUser = async (user: OfficerUser) => {
-    if (!confirm(`Are you sure you want to permanently delete Office Operations staff account "${user.name}"?`)) return;
+    if (!(await confirmAction({ title: "Delete?", message: `Are you sure you want to permanently delete Office Operations staff account "${user.name}"?`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/admin/users?userId=${user.id}`, { method: "DELETE" });
       const json = await res.json();
@@ -937,9 +938,6 @@ export function PermissionsMatrix() {
                     Role
                   </th>
                   <th style={{ padding: "12px 14px", fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", fontSize: "11px" }}>
-                    Branch Office
-                  </th>
-                  <th style={{ padding: "12px 14px", fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", fontSize: "11px" }}>
                     Account Status
                   </th>
                   <th style={{ padding: "12px 16px", fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", fontSize: "11px", textAlign: "right" }}>
@@ -1003,9 +1001,6 @@ export function PermissionsMatrix() {
                           >
                             {roleLabel(user.role?.name ?? "CALL_CENTER")}
                           </span>
-                        </td>
-                        <td style={{ padding: "14px", color: "#475569" }}>
-                          {user.office?.name || "Dhaka Head Office"}
                         </td>
                         <td style={{ padding: "14px" }}>
                           {isSuper ? (

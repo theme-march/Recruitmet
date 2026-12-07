@@ -10,6 +10,7 @@ import { CountryDesignIcon } from "@/components/layout/country-design-icon";
 import { useEffect, useState, useTransition } from "react";
 import { getCountryFlagEmoji } from "@/components/modules/country-management-page";
 import { toast } from "sonner";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 export function CountryCandidatesListPage({
   country = "Saudi Arabia",
@@ -433,9 +434,9 @@ export function CountryCandidatesListPage({
                           <button
                             type="button"
                             disabled={isApproving}
-                            onClick={() => {
+                            onClick={async () => {
                               if (isProcessingManager) {
-                                if (window.confirm(`Approve candidate "${row.name}" and assign file to your desk?`)) {
+                                if ((await confirmAction({ title: "Approve?", message: `Approve candidate "${row.name}" and assign file to your desk?`, confirmLabel: "Yes, continue", cancelLabel: "No", tone: "success" }))) {
                                   void handleApprove(row);
                                 }
                               } else {

@@ -88,7 +88,7 @@ export function ControlPlanePage({ superAdmin, currentOfficeId, initialTab, user
     } catch {}
   }
 
-  const tabs = [{ id: "users", label: "Users", icon: Users }, ...(superAdmin ? [{ id: "permissions", label: "Roles & permissions", icon: ShieldCheck }, { id: "offices", label: "Offices", icon: Building2 }, { id: "settings", label: "Settings", icon: Database }, { id: "audit", label: "Audit activity", icon: Activity }] : [])] as const;
+  const tabs = [{ id: "users", label: "Users", icon: Users }, ...(superAdmin ? [{ id: "permissions", label: "Roles & permissions", icon: ShieldCheck }, { id: "settings", label: "Settings", icon: Database }, { id: "audit", label: "Audit activity", icon: Activity }] : [])] as const;
 
   return <div className="control-plane">
     <div className="admin-page-head"><div><span>{superAdmin ? "GLOBAL SYSTEM CONTROL" : "OFFICE OPERATIONS MANAGEMENT"}</span><h1>{superAdmin ? "Super Admin Control Plane" : "Admin Control Plane"}</h1><p>One secure workspace for users, roles, offices, settings and audited database changes.</p></div></div>

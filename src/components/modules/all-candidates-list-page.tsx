@@ -51,6 +51,7 @@ import { TransferHistoryModal } from "@/components/modules/transfer-history-moda
 import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
 import { usePaymentRequest } from "@/hooks/use-payment-request";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type CandidateItem = {
   id: string;
@@ -539,7 +540,14 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   // Super Administrator only: permanently removes the candidate and everything linked to them.
   async function handleDeleteCandidate(row: { id: string; fullName: string; candidateNo?: string }) {
     const label = `${row.fullName}${row.candidateNo ? ` (${row.candidateNo})` : ""}`;
-    if (!window.confirm(`Permanently delete ${label}?\n\nThis also deletes their file, passport and stage records, uploaded documents, interviews and calls. This cannot be undone.`)) return;
+    const ok = await confirmAction({
+      title: "Delete candidate?",
+      message: `${label} and everything linked to them (file, passport and stage records, documents, interviews, calls, payments and receipts) will be permanently deleted. This cannot be undone.`,
+      confirmLabel: "Yes, delete",
+      cancelLabel: "No",
+      tone: "danger",
+    });
+    if (!ok) return;
     setDeletingCandidateId(row.id);
     try {
       const res = await fetch(`/api/candidates/${row.id}`, { method: "DELETE" });
@@ -568,10 +576,10 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   const [reviewingDiscountId, setReviewingDiscountId] = useState<string | null>(null);
 
   const handleReviewDiscountFromDirectory = async (fileId: string, requestId: string, decision: "APPROVE" | "REJECT", amount?: number) => {
-    if (decision === "APPROVE" && !window.confirm(`Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`)) {
+    if (decision === "APPROVE" && !(await confirmAction({ title: "Approve discount?", message: `Approve discount of ৳${(amount || 0).toLocaleString()} BDT and apply to candidate contract package?`, confirmLabel: "Yes, continue", cancelLabel: "No", tone: "success" }))) {
       return;
     }
-    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
+    if (decision === "REJECT" && !(await confirmAction({ title: "Decline request?", message: "Are you sure you want to decline this discount request?", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "danger" }))) {
       return;
     }
 
@@ -671,7 +679,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   };
 
   const handleCancelTransfer = async (transferId: string, candidateName: string) => {
-    if (!confirm(`Cancel pending transfer for ${candidateName}? The candidate will remain on your desk.`)) return;
+    if (!(await confirmAction({ title: "Cancel transfer?", message: `Cancel pending transfer for ${candidateName}? The candidate will remain on your desk.`, confirmLabel: "Yes, continue", cancelLabel: "No", tone: "danger" }))) return;
     try {
       setCancellingTransferId(transferId);
       const res = await fetch(`/api/transfers/${transferId}/cancel`, {

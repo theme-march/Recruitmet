@@ -1,12 +1,19 @@
 import { extractFlightItinerary } from "./flight-itinerary.ts";
 import { extractMedicalReport } from "./medical-report.ts";
 import { normalizeDate, isValidISODate } from "./viz.ts";
+import { extractRussianInvitation, type RuInvitationKey } from "./russian-invitation.ts";
 
 export type WorkflowOCRField = {
   name: string;
   label: string;
   type: "text" | "number" | "date" | "datetime-local" | "select";
   options?: string[];
+  /** Extra printed labels this field may carry on a document (custom stage fields). */
+  aliases?: string[];
+  /** When one printed value holds several dates ("03/03/2026 - 09/05/2026"), which one belongs to this field (0-based). */
+  nth?: number;
+  /** Fixed-layout reader key, e.g. "ruInvitation.entryFrom" (Russian electronic invitation). */
+  extractor?: string;
 };
 
 const aliases: Record<string, string[]> = {
@@ -68,6 +75,13 @@ const canonical = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, 
 
 export function normalizeWorkflowValue(value: string, field: WorkflowOCRField): string | undefined {
   value = value.trim().replace(/^[\s:：=|–—-]+/, "").trim();
+  if (field.type === "text" || field.type === undefined) {
+    // Scan noise: stray underscores/quotes before a value, and a lone ")" or "." after it ("MD ENAMUL HOQUE ) .").
+    value = value.replace(/^[_"“”'‘’`~*)(]+\s*/, "").replace(/\s+[)\]|_.,;:\-–—]+$/, "").replace(/\s*[|_;:\-–—]+$/, "").trim();
+    if (!value.includes("(")) value = value.replace(/\s*\)+$/, "");
+    if (/itinerary/i.test(field.label)) value = value.replace(/^\(?\s*places?\s+of\s+visi[a-z]*\)?[\s_:.-]*/i, "");
+    if (/^N\s*[/\\]?\s*V?\s*A$/i.test(value)) value = "N/A";
+  }
   if (!value || value.length > (field.name === "flightSegments" ? 20000 : field.name === "connections" ? 5000 : 500)) return;
   if (field.name === "pnr" && !/^[A-Z0-9]{5,8}$/i.test(value)) return;
   if (field.name === "baggage" && !/\b(?:\d+\s*(?:kg|kgs|lb|lbs|pc|pcs|piece)|no baggage|not included|included)\b/i.test(value)) return;
@@ -78,8 +92,13 @@ export function normalizeWorkflowValue(value: string, field: WorkflowOCRField): 
   if (field.type === "date" || field.type === "datetime-local") {
     const datePart = value.match(/\d{4}[/-]\d{2}[/-]\d{2}|\d{1,2}[/. -](?:\d{1,2}|[A-Za-z]{3,9})[/. ,-]+\d{4}/)?.[0];
     if (!datePart) return;
-    const date = normalizeDate(datePart.replace(/[A-Za-z]{4,9}/g, month => month.slice(0, 3)));
-    if (!date || !isValidISODate(date)) return;
+    let date = normalizeDate(datePart.replace(/[A-Za-z]{4,9}/g, month => month.slice(0, 3)));
+    if (!date || !isValidISODate(date)) {
+      // Month-first dates ("1/31/2026") are only accepted when day-first is impossible.
+      const mdy = datePart.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+      date = mdy ? normalizeDate(`${mdy[2]}/${mdy[1]}/${mdy[3]}`) : "";
+      if (!date || !isValidISODate(date)) return;
+    }
     if (field.type === "date") return date;
     const time = value.match(/(?:^|[T\s])([01]?\d|2[0-3]):([0-5]\d)\b\s*(AM|PM)?/i);
     if (!time) return; // Do not invent a departure time.
@@ -137,6 +156,7 @@ export function parseWorkflowText(text: string, fields: WorkflowOCRField[]): Rec
   const result: Record<string, string> = {};
   const labelsFor = (field: WorkflowOCRField) => [...new Set([
     field.label.replace(/\s*\([^)]*\)/g, "").replace(/[*🔤🔢📅📋]/gu, "").trim(),
+    ...(field.aliases || []),
     ...(aliases[field.name] || []),
     field.name.startsWith("field_") ? "" : field.name.replace(/([a-z])([A-Z])/g, "$1 $2"),
   ])].filter(Boolean).sort((a, b) => b.length - a.length);
@@ -174,7 +194,7 @@ export function parseWorkflowText(text: string, fields: WorkflowOCRField[]): Rec
     if (result[field.name] !== undefined) continue;
     const consumed = new Set<number>(); // a longer label already claimed this line ("Sponsor Name 0"), so a shorter alias must not re-read it
     for (const label of labelsFor(field)) {
-      const pattern = new RegExp(`^(?:[^\\sA-Za-z0-9]{1,2}\\s*|[A-Za-z]{1,2}\\s+)?${escapeRegex(label).replace(/\s+/g, "\\s+")}(?:\\s*[:：=|]\\s*|\\s+|$)(.*)$`, "i");
+      const pattern = new RegExp(`^(?:\\d{1,2}[.)]\\s*)?(?:[^\\sA-Za-z0-9]{1,2}\\s*|[A-Za-z]{1,2}\\s+)?${escapeRegex(label).replace(/\s+/g, "\\s+")}\\.?(?:\\s*[:：=|]\\s*|\\s+|$)(.*)$`, "i");
       for (let i = 0; i < lines.length; i++) {
         if (consumed.has(i)) continue;
         const match = lines[i].match(pattern);
@@ -184,10 +204,31 @@ export function parseWorkflowText(text: string, fields: WorkflowOCRField[]): Rec
         if (!value && lines[i + 1] && !allLabels.some(l => canonical(lines[i + 1]).startsWith(canonical(l)))) value = lines[i + 1];
         // Stop before another labelled column on the same line.
         value = value.split(/\s{2,}|\t|\s+\|\s+/)[0];
+        if (field.extractor === "multiline") {
+          // Values that wrap onto the next line(s), up to the next numbered question or label.
+          for (let k = i + 1; k <= i + 2 && k < lines.length; k++) {
+            const next = lines[k];
+            if (next.length < 6 || /^\W*\d{1,2}\s*[.,)]/.test(next) || allLabels.some(l => canonical(next).startsWith(canonical(l)))) break;
+            value = `${value} ${next}`.trim();
+          }
+        }
+        if (field.nth !== undefined && (field.type === "date" || field.type === "datetime-local")) {
+          value = (value.match(DATE_TOKEN) || [])[field.nth] ?? "";
+        }
         const normalized = normalizeWorkflowValue(value, field);
         if (normalized !== undefined) { result[field.name] = normalized; break; }
       }
       if (result[field.name] !== undefined) break;
+    }
+  }
+  // Fixed-layout readers (fields opt in with extractor = "ruInvitation.<key>").
+  if (fields.some(field => field.extractor?.startsWith("ruInvitation."))) {
+    const invitation = extractRussianInvitation(text);
+    for (const field of fields) {
+      const key = field.extractor?.startsWith("ruInvitation.") ? field.extractor.slice("ruInvitation.".length) as RuInvitationKey : undefined;
+      const raw = key ? invitation[key] : undefined;
+      const value = raw !== undefined ? normalizeWorkflowValue(raw, field) : undefined;
+      if (value !== undefined) result[field.name] = value;
     }
   }
   // Police clearance certificates state the station and district inside a sentence, not as labelled rows.

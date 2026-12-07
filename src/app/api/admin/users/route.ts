@@ -217,6 +217,15 @@ async function DELETEHandler(request: Request) {
       throw new AppError("PROTECTED_ACCOUNT", "You cannot delete your own account.", 409);
     }
 
+    const verifications = await prisma.documentVerification.count({ where: { verifierId: userId } });
+    if (verifications > 0) {
+      throw new AppError(
+        "STAFF_HAS_VERIFICATIONS",
+        `${existing.name} verified ${verifications} document(s), so the account cannot be permanently deleted without falsifying that record. Use Deactivate instead.`,
+        409,
+      );
+    }
+
     await prisma.$transaction(async (tx) => {
       // 1. Delete sessions and tokens
       await tx.session.deleteMany({ where: { userId } });
@@ -256,8 +265,13 @@ async function DELETEHandler(request: Request) {
         data: { officerId: null },
       });
 
-      // 6. History (verifications, login/activity/audit logs) is kept intact; the account is deactivated, not deleted.
-      await tx.user.update({ where: { id: userId }, data: { status: "INACTIVE" } });
+      // 6. Keep the history rows but detach them from the deleted account.
+      await tx.loginHistory.updateMany({ where: { userId }, data: { userId: null } });
+      await tx.activityLog.updateMany({ where: { userId }, data: { userId: null } });
+      await tx.auditLog.updateMany({ where: { userId }, data: { userId: null } });
+
+      // 7. Permanently remove the account.
+      await tx.user.delete({ where: { id: userId } });
 
       // 8. Record audit log for staff deletion
       await tx.auditLog.create({
@@ -266,7 +280,7 @@ async function DELETEHandler(request: Request) {
           role: session.user.role.name,
           module: "Administration",
           recordId: userId,
-          action: "DEACTIVATE_STAFF",
+          action: "DELETE_STAFF",
           oldValue: {
             name: existing.name,
             email: existing.email,
@@ -281,7 +295,7 @@ async function DELETEHandler(request: Request) {
 
     return Response.json({
       ok: true,
-      message: `Staff account "${existing.name}" has been deactivated.`,
+      message: `Staff account "${existing.name}" has been permanently deleted.`,
     });
   } catch (error) {
     return errorResponse(error);

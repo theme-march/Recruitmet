@@ -543,7 +543,7 @@ model CountryWorkflowStage {
   code         String
   name         String
   subtitle     String?
-  description  String?
+  description  String?              @db.Text
   icon         String?
   isCustom     Boolean              @default(false)
   sortOrder    Int

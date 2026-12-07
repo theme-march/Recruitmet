@@ -155,7 +155,7 @@ function matchesCountryName(countryName: string, countryCode: string, targetName
       { success: true, data: enriched },
       {
         headers: {
-          "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+          "Cache-Control": "private, no-cache",
         },
       }
     );

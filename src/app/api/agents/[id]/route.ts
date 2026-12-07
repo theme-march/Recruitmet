@@ -1719,6 +1719,32 @@ async function DELETEHandler(_: Request, { params }: { params: Promise<{ id: str
     }
     if (!existing) throw new AppError("NOT_FOUND", "Agent not found.", 404);
 
+    // The agent's portal login(s) go with the agent: no orphan account may keep a username or email.
+    const portalUsers = await prisma.user.findMany({ where: { agentId: existing.id }, select: { id: true } });
+    let portalLoginsRemoved = 0;
+    let portalLoginsDeactivated = 0;
+    for (const { id: userId } of portalUsers) {
+      const verifications = await prisma.documentVerification.count({ where: { verifierId: userId } });
+      if (verifications > 0) {
+        // A verifier name cannot be erased from verification records: lock the login instead.
+        await prisma.$transaction([
+          prisma.session.deleteMany({ where: { userId } }),
+          prisma.user.update({ where: { id: userId }, data: { status: "INACTIVE", agentId: null } }),
+        ]);
+        portalLoginsDeactivated++;
+        continue;
+      }
+      await prisma.$transaction([
+        prisma.session.deleteMany({ where: { userId } }),
+        prisma.passwordResetToken.deleteMany({ where: { userId } }),
+        prisma.loginHistory.updateMany({ where: { userId }, data: { userId: null } }),
+        prisma.activityLog.updateMany({ where: { userId }, data: { userId: null } }),
+        prisma.auditLog.updateMany({ where: { userId }, data: { userId: null } }),
+        prisma.user.delete({ where: { id: userId } }),
+      ]);
+      portalLoginsRemoved++;
+    }
+
     await prisma.agent.delete({ where: { id: existing.id } });
 
     if (existing.profileImage) {
@@ -1728,7 +1754,7 @@ async function DELETEHandler(_: Request, { params }: { params: Promise<{ id: str
 
     return NextResponse.json({
       ok: true,
-      message: `Agent "${existing.name}" removed successfully.`,
+      message: `Agent "${existing.name}" removed successfully.${portalLoginsRemoved ? " Portal login deleted." : ""}${portalLoginsDeactivated ? " Portal login deactivated (it verified documents)." : ""}`,
     });
   } catch (error) {
     return errorResponse(error);

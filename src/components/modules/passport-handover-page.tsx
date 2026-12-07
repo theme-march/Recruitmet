@@ -27,6 +27,7 @@ import {
 import Link from "next/link";
 import { toast } from "sonner";
 import { useAccess } from "@/hooks/use-access";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 type HandoverItem = {
   id: string;
@@ -170,7 +171,7 @@ export function PassportHandoverPage() {
 
   // Handle delete
   const handleDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this handover record?")) return;
+    if (!(await confirmAction({ title: "Delete?", message: "Are you sure you want to delete this handover record?", confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     try {
       setDeletingId(id);
       const res = await fetch(`/api/passport-handover/${id}`, { method: "DELETE" });

@@ -10,6 +10,7 @@ import { Search } from "lucide-react";
 import { toast } from "sonner";
 import "./workflow-record-history.css";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 export type HistoryPayment = {
   id: string;
@@ -50,7 +51,7 @@ export function PaymentTransactionHistory({
 
   async function review(paymentId: string, refundId: string, status: string) {
     if (busy) return;
-    if (status === "Completed" && !window.confirm("Mark this refund completed only after the money has actually been returned. Continue?")) return;
+    if (status === "Completed" && !(await confirmAction({ title: "Please confirm", message: "Mark this refund completed only after the money has actually been returned. Continue?", confirmLabel: "Yes, continue", cancelLabel: "No", tone: "success" }))) return;
     setBusy(true);
     try {
       const response = await fetch(`/api/payments/${paymentId}/refunds`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refundId, status }) });

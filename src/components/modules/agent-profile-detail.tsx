@@ -56,6 +56,7 @@ import { DocumentViewerModal, type DocumentViewerData } from "@/components/modal
 import { AgentProfileImageField } from "@/components/modules/agent-profile-image-field";
 import { getCollectorDetails } from "@/lib/collector-info";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 export type MissingDocItem = {
   id: string;
@@ -784,7 +785,7 @@ export function AgentProfileDetail({
   };
 
   const handleUnlinkCandidate = async (fileId: string, candName: string) => {
-    if (!confirm(`Are you sure you want to remove candidate "${candName}" from this agent?`)) return;
+    if (!(await confirmAction({ title: "Remove?", message: `Are you sure you want to remove candidate "${candName}" from this agent?`, confirmLabel: "Yes, remove", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/agents/${agentId}`, {
         method: "PATCH",
@@ -961,7 +962,7 @@ export function AgentProfileDetail({
   };
 
   const handleDeleteCandidateNote = async (noteId: string) => {
-    if (!confirm("Are you sure you want to remove this candidate note?")) return;
+    if (!(await confirmAction({ title: "Remove?", message: "Are you sure you want to remove this candidate note?", confirmLabel: "Yes, remove", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/agents/${agentId}`, {
         method: "PATCH",
@@ -1012,7 +1013,7 @@ export function AgentProfileDetail({
   };
 
   const handleDeleteAgentNote = async (noteId: string) => {
-    if (!confirm("Are you sure you want to remove this agent note?")) return;
+    if (!(await confirmAction({ title: "Remove?", message: "Are you sure you want to remove this agent note?", confirmLabel: "Yes, remove", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/agents/${agentId}`, {
         method: "PATCH",
@@ -1060,7 +1061,7 @@ export function AgentProfileDetail({
   };
 
   const handleDeleteDocument = async (docId: string, docName: string) => {
-    if (!confirm(`Are you sure you want to remove document "${docName}"?`)) return;
+    if (!(await confirmAction({ title: "Remove?", message: `Are you sure you want to remove document "${docName}"?`, confirmLabel: "Yes, remove", cancelLabel: "No", tone: "danger" }))) return;
     try {
       const res = await fetch(`/api/agents/${agentId}`, {
         method: "PATCH",

@@ -50,9 +50,11 @@ import { toast } from "sonner";
 import {
   MASTER_STAGES,
   PIPELINE_TEMPLATES,
+  STAGE_PRESETS,
   getStageIcon,
 } from "@/lib/country-pipeline";
 import { getCountryFlagEmoji, type CountryRecord } from "@/components/modules/country-management-page";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 export type CustomStageField = {
   id: string;
@@ -61,6 +63,9 @@ export type CustomStageField = {
   placeholder?: string;
   required?: boolean;
   options?: string; // Comma-separated options for select dropdown
+  ocrAliases?: string[]; // Printed labels on source documents, used by OCR auto-fill
+  ocrNth?: number; // Which date of a "from - to" value belongs to this field
+  ocrExtractor?: string; // Fixed-layout document reader, e.g. "ruInvitation.entryFrom"
 };
 
 export function parseStageDescription(raw: string | null | undefined): {
@@ -561,8 +566,8 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     setModalOpen(false);
   };
 
-  const handleDeleteStage = (code: string, label: string) => {
-    if (!confirm(`Are you sure you want to delete stage "${label}"?`)) return;
+  const handleDeleteStage = async (code: string, label: string) => {
+    if (!(await confirmAction({ title: "Delete?", message: `Are you sure you want to delete stage "${label}"?`, confirmLabel: "Yes, delete", cancelLabel: "No", tone: "danger" }))) return;
     const nextStages = stagesState.filter((s) => s.code !== code);
     setStagesState(nextStages);
     persistStagesDirectly(nextStages, true);
@@ -880,7 +885,8 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
             <form onSubmit={handleSaveStageForm} style={{ padding: "22px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "18px" }}>
               {modalMode === "ADD" && (() => {
                 const available = MASTER_STAGES.filter((m) => !stagesState.some((s) => s.code === m.code));
-                if (available.length === 0) return null;
+                const presets = STAGE_PRESETS.filter((p) => !stagesState.some((s) => s.label.trim().toLowerCase() === p.label.toLowerCase()));
+                if (available.length === 0 && presets.length === 0) return null;
                 return (
                   <div>
                     <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "6px" }}>
@@ -889,15 +895,49 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
                     <select
                       value={stageForm.libraryCode || ""}
                       onChange={(e) => {
-                        const m = MASTER_STAGES.find((x) => x.code === e.target.value);
-                        setStageForm(m
-                          ? { ...stageForm, documents: undefined, libraryCode: m.code, label: m.label, subtitle: m.subtitle, description: m.description, iconName: m.iconName }
-                          : { ...stageForm, documents: undefined, libraryCode: undefined });
+                        const value = e.target.value;
+                        const m = MASTER_STAGES.find((x) => x.code === value);
+                        const preset = STAGE_PRESETS.find((x) => `PRESET_${x.key}` === value);
+                        if (m) {
+                          setStageForm({ ...stageForm, documents: undefined, libraryCode: m.code, label: m.label, subtitle: m.subtitle, description: m.description, iconName: m.iconName });
+                        } else if (preset) {
+                          setStageForm({
+                            ...stageForm,
+                            documents: undefined,
+                            libraryCode: value,
+                            label: preset.label,
+                            subtitle: preset.subtitle,
+                            description: preset.description,
+                            iconName: preset.iconName,
+                            fields: preset.fields.map((f, i) => ({
+                              id: `field_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+                              label: f.label,
+                              type: f.type,
+                              placeholder: f.placeholder ?? "",
+                              required: Boolean(f.required),
+                              options: f.options ?? "",
+                              ...(f.ocrAliases ? { ocrAliases: f.ocrAliases } : {}),
+                              ...(f.ocrNth !== undefined ? { ocrNth: f.ocrNth } : {}),
+                              ...(f.ocrExtractor ? { ocrExtractor: f.ocrExtractor } : {}),
+                            })),
+                          });
+                        } else {
+                          setStageForm({ ...stageForm, documents: undefined, libraryCode: undefined, fields: stageForm.libraryCode?.startsWith("PRESET_") ? [] : stageForm.fields });
+                        }
                       }}
                       style={{ width: "100%", height: "40px", padding: "0 14px", borderRadius: "10px", border: "1px solid var(--line)", background: "#fafafd", fontSize: "13px" }}
                     >
                       <option value="">Custom stage (write your own)</option>
-                      {available.map((m) => <option key={m.code} value={m.code}>{m.label} — {m.subtitle}</option>)}
+                      {available.length > 0 && (
+                        <optgroup label="Standard stages">
+                          {available.map((m) => <option key={m.code} value={m.code}>{m.label} — {m.subtitle}</option>)}
+                        </optgroup>
+                      )}
+                      {presets.length > 0 && (
+                        <optgroup label="Document folders">
+                          {presets.map((p) => <option key={p.key} value={`PRESET_${p.key}`}>{p.label} — {p.subtitle}</option>)}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
                 );
