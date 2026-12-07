@@ -62,16 +62,17 @@ test("call center exposes the candidate workflow pages", () => {
   assert.deepEqual(callCenter?.items.map((item) => item.label), [
     "Create Candidate",
     "Candidate List",
+    "Works & Categories",
+    "Work Category List",
     "Registration & interviews",
-    "Works & Demands",
   ]);
   assert.equal(
     moduleItemPath("call-center", "Registration & interviews"),
     "/module/call-center/registration-and-interviews"
   );
   assert.equal(
-    moduleItemPath("call-center", "Works & Demands"),
-    "/module/call-center/works-and-demands"
+    moduleItemPath("call-center", "Works & Categories"),
+    "/module/call-center/works-and-categories"
   );
 });
 
@@ -81,7 +82,7 @@ test("legacy registration routes stay available without a duplicate sidebar grou
   assert.equal(getModuleItemBySlug("registration", "interview-schedule")?.label, "Interview Schedule");
   const officeVendor = modules.find((item) => item.id === "office-vendor");
   assert.equal(officeVendor?.hidden, true);
-  assert.equal(getModuleItemBySlug("office-vendor", "works-and-demands")?.label, "Works & Demands");
+  assert.equal(getModuleItemBySlug("office-vendor", "works-and-categories")?.label, "Works & Categories");
 });
 
 test("sidebar keeps all operational groups for Recruitment OS", () => {
@@ -96,7 +97,9 @@ test("sidebar keeps all operational groups for Recruitment OS", () => {
       "agents",
       "payment-collection",
       "document",
+      "expiry-tracker",
       "passport-handover",
+      "embassy-submission",
       "country-setup",
       "tutorials",
     ]

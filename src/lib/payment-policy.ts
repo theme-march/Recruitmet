@@ -5,10 +5,11 @@ export const moneySchema = z.coerce.number().finite().positive().max(100000000).
 export const depositSchema = z.object({
   fileId: z.string().min(1), candidateId: z.string().optional(),
   type: z.string().trim().min(1).max(100), amount: moneySchema,
-  currency: z.string().regex(/^[A-Z]{3}$/).default("BDT"),
+  // No FX rate source exists, so non-BDT money would be silently excluded from every ledger: reject it.
+  currency: z.string().trim().toUpperCase().default("BDT").refine(value => value === "BDT", { message: "Only BDT payments are supported; no exchange rate is configured." }),
   method: z.string().trim().min(1).max(50), reference: z.string().max(100).optional(),
   collectedAt: z.coerce.date().optional(), dueDate: z.coerce.date().optional(), note: z.string().max(1000).optional(),
-  voucher: z.string().max(11_000_000).regex(/^data:(application\/pdf|image\/(png|jpeg));base64,[A-Za-z0-9+/=]+$/).optional(),
+  voucher: z.string().max(11_000_000).regex(/^data:(application\/pdf|image\/(png|jpeg|webp));base64,[A-Za-z0-9+/=]+$/).optional(),
   fileName: z.string().max(150).optional(), nextStage: z.string().max(80).optional(),
   items: z.array(z.object({ category: z.string().min(1).max(100), description: z.string().max(300).optional(), amount: moneySchema })).optional(),
 }).superRefine((input, context) => {

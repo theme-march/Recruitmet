@@ -30,7 +30,7 @@ export const can = cache(async (session: AwaitedSession, module: string, action 
 });
 export async function requirePermission(session: AwaitedSession, module: string, action = "read") {
   if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-  if (!await can(session, module, action)) throw new AppError("FORBIDDEN", `You do not have ${action} access to ${module}.`, 403);
+  if (!await can(session, module, action)) throw new AppError("FORBIDDEN", `You do not have ${action} access to ${module === "call-center" ? "Office Operations" : module}.`, 403);
 }
 export function requireSuperAdmin(session: AwaitedSession): asserts session is NonNullable<AwaitedSession> {
   if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
@@ -68,7 +68,9 @@ export function assertCanModifyRecord(
 
 export function officeScope(session: AwaitedSession) {
   if (!session) return { id: { in: [] as string[] } };
-  if (!session.user.officeId || toAppRole(session.user.role.name) === "SUPER_ADMIN") return {};
+  if (toAppRole(session.user.role.name) === "SUPER_ADMIN") return {};
+  // Fail closed: a non-super-admin without an office only sees shared (office-less) records.
+  if (!session.user.officeId) return { AND: [{ officeId: null }] };
   // AND survives caller-supplied OR search/country filters.
   return { AND: [{ OR: [{ officeId: session.user.officeId }, { officeId: null }] }] };
 }
@@ -160,4 +162,28 @@ export function processingFileDeskScope(session: AwaitedSession, desk?: "my" | "
     return { AND: [baseOffice, { assignedToId: null }] };
   }
   return baseOffice;
+}
+
+/**
+ * Candidate-level read/write scope: office scope for everyone, plus own-desk restriction for Processing Officers.
+ */
+export function candidateAccessScope(session: AwaitedSession) {
+  if (!session) return { id: { in: [] as string[] } };
+  if (toAppRole(session.user?.role?.name || "") === "PROCESSING_OFFICER") return candidateDeskScope(session);
+  return officeScope(session);
+}
+
+/**
+ * Lead (WorkCall) visibility. WorkCall has no officeId, so the office is inferred from the linked candidate:
+ * own assigned leads, plus the unassigned pool limited to leads with no candidate or a candidate in the user's office scope.
+ */
+export function workCallScope(session: AwaitedSession) {
+  if (!session) return { id: { in: [] as string[] } };
+  if (toAppRole(session.user.role.name) === "SUPER_ADMIN") return {};
+  return {
+    OR: [
+      { assignedToId: session.userId },
+      { assignedToId: null, OR: [{ candidateId: null }, { candidate: officeScope(session) }] },
+    ],
+  };
 }

@@ -248,6 +248,7 @@ export function StaffPerformancePanel() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success("Performance report downloaded as CSV.");
   }
 
@@ -335,7 +336,7 @@ export function StaffPerformancePanel() {
       : activeTab === "accounts"
       ? "Accounts & Cashier"
       : activeTab === "frontdesk"
-      ? "Front Desk & Call Center"
+      ? "Office Operations"
       : "Live Operational Activity Stream";
 
   return (
@@ -507,7 +508,7 @@ export function StaffPerformancePanel() {
                 >
                   <option value="processing">Processing Officers ({data?.processingOfficers.length || 0})</option>
                   <option value="accounts">Accounts &amp; Cashier ({data?.accountsStaff.length || 0})</option>
-                  <option value="frontdesk">Front Desk &amp; Call Center ({data?.frontDeskStaff.length || 0})</option>
+                  <option value="frontdesk">Office Operations ({data?.frontDeskStaff.length || 0})</option>
                   <option value="feed">Live Stream (Real-Time)</option>
                 </select>
                 <CountryDesignIcon name="ChevronDown" />

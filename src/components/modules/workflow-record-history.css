@@ -770,3 +770,68 @@
     flex-wrap: wrap;
   }
 }
+
+/* Edit loads a table row into the (otherwise clean) form above. */
+.history-actions .history-edit {
+  color: #7258e8;
+  background: #f0edff;
+}
+.history-editing-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.history-editing-notice > button {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #007aff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.history-file-table tr.history-row-editing > * { background: #f2f7ff; }
+
+.passport-photo-choice { width: min(620px, calc(100vw - 32px)); max-height: 90vh; overflow: auto; padding: 24px; border: 1px solid var(--line); border-radius: 18px; color: var(--ink); background: #fff; box-shadow: 0 20px 60px #0003; }
+.passport-photo-choice::backdrop { background: #0f172a99; backdrop-filter: blur(4px); }
+.passport-photo-choice h3 { margin: 0 0 10px; font-size: 21px; }
+.passport-photo-choice p { line-height: 1.5; color: var(--muted); }
+.passport-photo-choice-previews { display: flex; justify-content: center; gap: 24px; flex-wrap: wrap; margin: 20px 0; }
+.passport-photo-choice-previews figure { margin: 0; flex: 1; min-width: 150px; text-align: center; }
+.passport-photo-choice-previews figure > div { height: 225px; display: flex; align-items: center; justify-content: center; background: #f2f2f7; border-radius: 10px; overflow: hidden; }
+.passport-photo-choice-previews img { width: 100%; height: 100%; object-fit: contain; }
+.passport-photo-choice-previews .passport-photo-choice-crop { width: 175px; height: 225px; margin: auto; background: white; border-radius: 0; outline: 2px solid #007aff; }
+.passport-photo-choice-crop img { object-fit: cover; }
+.passport-photo-choice-previews figcaption { font-size: 12px; margin-top: 10px; color: var(--muted); }
+.passport-photo-choice-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
+.passport-photo-choice-actions button { padding: 10px 14px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; background: #f2f2f7; font-weight: 600; }
+.passport-photo-choice-actions button[data-action-ui="primary"] { background: #007aff; color: white; border-color: #007aff; }
+.passport-photo-choice-actions button:disabled { opacity: .6; cursor: wait; }
+.passport-photo-choice-previews .passport-photo-choice-crop { position: relative; display: block; touch-action: none; cursor: grab; user-select: none; }
+.passport-photo-choice-crop.is-dragging { cursor: grabbing; }
+.passport-photo-choice-crop:focus-visible { outline: 3px solid #7258e8; outline-offset: 3px; }
+.passport-photo-choice-crop img { pointer-events: none; user-select: none; }
+.passport-photo-crop-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.passport-photo-crop-controls label { font-size: 13px; white-space: nowrap; }
+.passport-photo-crop-controls input { flex: 1; min-width: 100px; accent-color: #007aff; }
+.passport-photo-crop-controls button { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: #f2f2f7; cursor: pointer; }
+.passport-photo-background-controls { margin: 18px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 12px; }
+.passport-photo-background-controls legend { font-weight: 700; font-size: 14px; }
+.passport-photo-background-colors { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.passport-photo-background-controls button { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f2f2f7; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.passport-photo-background-colors button[aria-pressed="true"] { outline: 2px solid #007aff; }
+.passport-photo-background-colors button span { width: 14px; height: 14px; border: 1px solid #999; border-radius: 50%; }
+.passport-photo-background-colors label { display: flex; align-items: center; gap: 6px; }
+.passport-photo-background-controls p { margin: 0; font-size: 12px; }
+.passport-photo-background-controls small { color: var(--muted); }
+
+/* Keep every connecting flight aligned across the route and schedule columns. */
+.history-file-table .history-flight-segments { display: grid; min-width: max-content; }
+.history-file-table .history-flight-segment { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-height: 58px; padding: 8px 0; box-sizing: border-box; white-space: nowrap; }
+.history-file-table .history-flight-segment + .history-flight-segment { border-top: 1px solid #e5e5ea; }
+.history-file-table .history-flight-segment small { margin: 0; color: #8e8e93; font-size: 10px; line-height: 14px; }
+.history-file-table .history-flight-segment span { font-variant-numeric: tabular-nums; }

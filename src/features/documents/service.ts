@@ -1,5 +1,7 @@
 import "server-only";
 
+import { toAppRole } from "@/lib/roles";
+import { randomUUID } from "node:crypto";
 import { documentTrashedAt } from "@/lib/workflow-history";
 import { can, officeScope } from "@/lib/authorization";
 import { AppError } from "@/lib/errors";
@@ -47,6 +49,10 @@ export async function uploadDocument(
     throw new AppError("FILE_SIZE_INVALID", "File size must be between 1 byte and 10 MB.", 422);
   }
 
+  if (input.expiryDate && Number.isNaN(input.expiryDate.getTime())) {
+    throw new AppError("INVALID_EXPIRY", "Expiry date is invalid.", 422);
+  }
+
   const stored = await privateStorage().put({
     bytes: new Uint8Array(await input.file.arrayBuffer()),
     originalName: input.file.name,
@@ -54,10 +60,11 @@ export async function uploadDocument(
   });
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    for (let attempt = 0; ; attempt++) try {
+      return await prisma.$transaction(async (tx) => {
       const document = await tx.document.create({
         data: {
-          documentNo: `DOC-${Date.now().toString().slice(-8)}`,
+          documentNo: `DOC-${randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
           candidateId: processingFile.candidateId,
           fileId: processingFile.id,
           type: input.type,
@@ -99,7 +106,7 @@ export async function uploadDocument(
           where: { fileId: processingFile.id },
           data: {
             documentId: document.id,
-            verificationStatus: "Verified",
+            verificationStatus: "Pending",
           },
         });
       }
@@ -131,7 +138,11 @@ export async function uploadDocument(
         stored,
         downloadUrl,
       });
-    });
+      });
+    } catch (e) {
+      if (attempt < 3 && (e as { code?: string })?.code === "P2002") continue;
+      throw e;
+    }
   } catch (error) {
     await privateStorage().remove(stored.objectKey).catch(() => {});
     throw error;
@@ -139,25 +150,35 @@ export async function uploadDocument(
 }
 
 export async function getPrivateDocument(versionId: string, session: Session) {
-  if (!(await can(session, "documents", "View"))) {
-    throw new AppError("FORBIDDEN", "Document view permission is required.", 403);
-  }
+  const canViewDocuments = await can(session, "documents", "View");
 
   const version = await prisma.documentVersion.findUnique({
     where: { id: versionId },
-    include: { storedObject: true, document: { include: { file: true, history: { where: { action: { in: ["TRASH", "RESTORE"] } }, orderBy: { createdAt: "desc" }, take: 1 } } } },
+    include: { storedObject: true, document: { include: { file: { include: { candidate: { select: { createdById: true } } } }, history: { where: { action: { in: ["TRASH", "RESTORE"] } }, orderBy: { createdAt: "desc" }, take: 1 } } } },
   });
   if (!version) {
     throw new AppError("NOT_FOUND", "Document version not found.", 404);
+  }
+
+  // Office Operations have no Documents module, but must be able to open the scans of candidates they registered themselves.
+  const isOwnCandidateDocument =
+    toAppRole(session.user?.role?.name || "") === "CALL_CENTER" &&
+    version.document.file?.candidate?.createdById === session.userId;
+  if (!canViewDocuments && !isOwnCandidateDocument) {
+    throw new AppError("FORBIDDEN", "Document view permission is required.", 403);
   }
 
   if (documentTrashedAt(version.document.history)) {
     throw new AppError("DOCUMENT_TRASHED", "This document is in Trash. Restore it before viewing or downloading.", 410);
   }
 
-  const scope = officeScope(session);
-  if ("officeId" in scope && version.document.file?.officeId !== scope.officeId) {
-    throw new AppError("FORBIDDEN", "The document is outside your data scope.", 403);
+  // officeScope() returns {} (Super Admin) or an AND/OR filter, never a flat officeId: enforce the same rule directly.
+  if (toAppRole(session.user?.role?.name || "") !== "SUPER_ADMIN") {
+    const fileOffice = version.document.file?.officeId ?? null;
+    const userOffice = session.user?.officeId ?? null;
+    if (fileOffice !== null && fileOffice !== userOffice) {
+      throw new AppError("FORBIDDEN", "The document is outside your data scope.", 403);
+    }
   }
 
   if (version.storedObject.scanStatus === "Infected") {

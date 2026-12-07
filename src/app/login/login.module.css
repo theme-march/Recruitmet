@@ -8,7 +8,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
+  background: radial-gradient(900px 480px at 15% -10%, rgba(0, 113, 227, 0.10), transparent 60%), radial-gradient(800px 460px at 100% 110%, rgba(88, 86, 214, 0.09), transparent 60%), #f5f7fb;
   padding: 32px 20px;
   padding-top: max(32px, env(safe-area-inset-top));
   padding-bottom: max(32px, env(safe-area-inset-bottom));
@@ -23,10 +23,17 @@
 
 .container {
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
   margin: auto;
   box-sizing: border-box;
+  padding: 36px 40px 28px;
+  background: #ffffff;
+  border: 1px solid #e3e6ee;
+  border-radius: 20px;
 }
+
+.brand { display: flex; justify-content: center; margin-bottom: 16px; }
+.logo { width: 48px; height: 48px; object-fit: contain; }
 
 .form {
   width: 100%;
@@ -35,7 +42,8 @@
 }
 
 .welcome {
-  display: inline-block;
+  display: block;
+  text-align: center;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -51,13 +59,16 @@
   letter-spacing: -0.03em;
   color: #1d1d1f;
   margin: 0 0 10px 0;
+  text-align: center;
 }
 
 .subtitle {
+  text-align: center;
+  text-wrap: balance;
   font-size: 14px;
   line-height: 20px;
   color: #6e6e73;
-  margin: 0 0 32px 0;
+  margin: 0 0 28px 0;
 }
 
 .errorBox {
@@ -126,7 +137,7 @@
 
 .inputWrap:focus-within {
   border-color: #0071e3 !important;
-  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15) !important;
+  box-shadow: none;
 }
 
 .inputIcon {
@@ -150,7 +161,7 @@
   background-color: transparent !important;
   padding: 0 !important;
   margin: 0 !important;
-  box-shadow: none !important;
+  box-shadow: none;
   color: #1d1d1f !important;
   font-size: 15px !important;
   font-family: inherit !important;
@@ -165,7 +176,7 @@
   outline: none !important;
   background: transparent !important;
   background-color: transparent !important;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 
 .input::placeholder,
@@ -181,7 +192,7 @@
 .inputWrap input:-webkit-autofill,
 .inputWrap input:-webkit-autofill:hover,
 .inputWrap input:-webkit-autofill:focus {
-  -webkit-box-shadow: 0 0 0 1000px #ffffff inset !important;
+  -webkit-box-shadow: none;
   -webkit-text-fill-color: #1d1d1f !important;
   transition: background-color 5000s ease-in-out 0s !important;
 }
@@ -193,7 +204,7 @@
   border: 0 !important;
   background: transparent !important;
   background-color: transparent !important;
-  box-shadow: none !important;
+  box-shadow: none;
   width: 36px !important;
   height: 36px !important;
   padding: 0 !important;
@@ -265,7 +276,7 @@
   font-weight: 600 !important;
   letter-spacing: -0.01em !important;
   cursor: pointer !important;
-  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.28) !important;
+  box-shadow: none;
   transition: all 0.15s ease !important;
   display: flex !important;
   align-items: center !important;
@@ -275,19 +286,19 @@
 
 .submitBtn:hover:not(:disabled) {
   background: #0077ed !important;
-  box-shadow: 0 6px 20px rgba(0, 113, 227, 0.38) !important;
+  box-shadow: none;
   transform: translateY(-1px) !important;
 }
 
 .submitBtn:active:not(:disabled) {
   transform: translateY(0.5px) !important;
-  box-shadow: 0 2px 8px rgba(0, 113, 227, 0.25) !important;
+  box-shadow: none;
 }
 
 .submitBtn:disabled {
   opacity: 0.5 !important;
   cursor: not-allowed !important;
-  box-shadow: none !important;
+  box-shadow: none;
   transform: none !important;
 }
 
@@ -296,7 +307,9 @@
   color: #8e8e93;
   font-size: 12px;
   line-height: 18px;
-  margin-top: 32px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid #f0f1f5;
 }
 
 .helpText b {
@@ -306,6 +319,7 @@
 
 /* Seamless Mobile Responsiveness - Aligned 1:1 with Desktop Reference */
 @media (max-width: 640px) {
+  .container { padding: 28px 20px 24px; border-radius: 20px; }
   .page {
     align-items: center;
     justify-content: center;
@@ -335,7 +349,7 @@
     background: transparent !important;
     background-color: transparent !important;
     border: 0 !important;
-    box-shadow: none !important;
+    box-shadow: none;
     padding: 0 !important;
   }
 

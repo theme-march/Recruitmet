@@ -3,21 +3,24 @@ import { Search } from "lucide-react";
 import type { StageDocument, StageRecord } from "@/lib/workflow-history";
 
 export type HistoryField = { id: string; label: string; type: string };
-type Column = { label: string; keys: string[]; date?: boolean; documentKey?: "issueDate" | "expiryDate" | "documentNo" };
+type Column = { label: string; keys: string[]; date?: boolean; dateTime?: boolean; documentKey?: "issueDate" | "expiryDate" | "documentNo" };
 const field = (label: string, ...keys: string[]): Column => ({ label, keys });
 const day = (label: string, ...keys: string[]): Column => ({ label, keys, date: true });
+const time = (label: string, ...keys: string[]): Column => ({ label, keys, dateTime: true });
 const issued: Column = { ...day("Issue Date", "issueDate"), documentKey: "issueDate" };
 const expires: Column = { ...day("Expiry Date", "expiryDate"), documentKey: "expiryDate" };
+/** Stages whose table mirrors its form exactly: no automatic expiry / validity columns. */
+const formOnlyStages = new Set(["PCC", "MOFA"]);
 const stageColumns: Record<string, Column[]> = {
   PASSPORT: [field("Passport No.", "passportNumber"), issued, expires],
-  MEDICAL: [field("Result", "result"), day("Test Date", "testDate"), expires],
-  PCC: [field("Application No.", "applicationNumber"), issued, expires],
+  MEDICAL: [field("Center", "centerName", "medicalCenter"), field("Report No.", "reportNumber"), field("Result", "result"), day("Test Date", "testDate"), expires],
+  PCC: [field("Reference No.", "applicationNumber"), field("Police Station", "policeStation"), field("Police District", "policeDistrict"), issued, field("Result", "result")],
   TAKAMUL: [field("Certificate No.", "certificateNumber"), day("Exam Date", "examDate"), expires, field("Result", "reportStatus")],
-  MOFA: [field("MOFA No.", "mofaNumber"), day("Submission Date", "submitDate", "issueDate"), expires],
+  MOFA: [field("Application No.", "mofaNumber"), day("Application Date", "issueDate", "submitDate"), field("Saudi Mission", "embassy"), field("Visa Type", "visaType"), field("Occupation", "occupation"), field("Status", "status")],
   VISA_STAMPING: [field("Visa No.", "visaNumber"), issued, expires],
   LABOR_APPROVAL: [field("Application No.", "applicationNo"), field("Approval Status", "approvalStatus")],
   MANPOWER: [field("BMET Reference", "reference"), day("Approval Date", "approvedAt"), field("Status", "status")],
-  FLIGHT: [field("Flight No.", "flightNumber"), field("PNR", "pnr"), day("Departure Date", "departureDate")],
+  FLIGHT: [field("Flight No.", "flightNumber"), field("PNR", "pnr"), field("From", "departureAirport"), field("To", "destination"), time("Departure Date & Time", "departureDate"), time("Arrival Date & Time", "arrivalDate")],
   PAYMENT: [{ label: "Voucher Document No.", keys: [], documentKey: "documentNo" }],
 };
 
@@ -27,6 +30,39 @@ function displayDate(value: string, upload = false) {
   // Form dates are calendar dates. Upload timestamps use the viewer's local date.
   if (!upload && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10).split("-").reverse().join("/");
   return parsed.toLocaleDateString("en-GB");
+}
+
+const flightKeys: Record<string, string> = { flightNumber: "flight", departureAirport: "from", destination: "to", departureDate: "departure", arrivalDate: "arrival" };
+function flightRows(record?: StageRecord): Record<string, string>[] {
+  const data = { ...record?.data, ...(record?.data.formData as Record<string, unknown> || {}) };
+  try {
+    const segments = typeof data.flightSegments === "string" ? JSON.parse(data.flightSegments) : data.flightSegments;
+    if (Array.isArray(segments) && segments.length) return segments.filter(segment => segment && typeof segment === "object");
+  } catch { /* Earlier flight records only have connection text. */ }
+  if (typeof data.connections === "string") {
+    const rows = data.connections.split("\n").filter(line => line.includes(" | ") && line.includes("→")).map(line => {
+      const [flight, route, departure, arrival] = line.split(" | ");
+      const [from, to] = route.split("→").map(value => value.trim());
+      return { flight, from, to, departure, arrival };
+    });
+    if (rows.length) return rows;
+  }
+  return [];
+}
+function displayFlightTime(value: string) {
+  if (!value) return "—";
+  // Ticket times are local to the airport. Preserve the printed clock time.
+  const clock = value.match(/T(\d{2}:\d{2})/)?.[1];
+  const date = displayDate(value);
+  return date === "—" ? date : `${date}${clock ? ` · ${clock}` : ""}`;
+}
+function flightColumnValues(column: Column, record?: StageRecord) {
+  const key = flightKeys[column.keys[0]];
+  if (!key) return [];
+  return flightRows(record).map(segment => {
+    const raw = typeof segment[key] === "string" ? segment[key] : "";
+    return column.dateTime ? displayFlightTime(raw) : raw || "—";
+  });
 }
 
 function cell(column: Column, record?: StageRecord, document?: StageDocument) {
@@ -55,7 +91,7 @@ function cell(column: Column, record?: StageRecord, document?: StageDocument) {
   const value = (document && column.documentKey && document[column.documentKey]) ||
     column.keys.flatMap(key => [form?.[key], record?.data[key]]).find(v => v !== "" && v != null);
   if (typeof value !== "string" && typeof value !== "number") return "—";
-  return column.date ? displayDate(String(value)) : String(value);
+  return column.dateTime ? displayFlightTime(String(value)) : column.date ? displayDate(String(value)) : String(value);
 }
 
 export function getValidityStatus(row: HistoryRow): { label: string; tone: "active" | "inactive" | "warning" | "neutral" } {
@@ -137,11 +173,15 @@ export type HistoryRow = {
 type Props = {
   stageKey: string; stageName: string; fields: HistoryField[]; documents: StageDocument[];
   records: StageRecord[]; snapshots: StageRecord[]; canDelete: boolean; busy: boolean;
+  canEdit?: boolean; editingId?: string;
   onView: (row: HistoryRow) => void;
+  onEdit?: (record: StageRecord) => void;
+  /** A scan with no saved record yet: Edit opens the stage form so its details can be entered. */
+  onEditDocument?: (doc: StageDocument) => void;
   onDelete: (row: HistoryRow) => void;
 };
 
-export function WorkflowFileHistoryTable({ stageKey, stageName, fields, documents, records, snapshots, canDelete, busy, onView, onDelete }: Props) {
+export function WorkflowFileHistoryTable({ stageKey, stageName, fields, documents, records, snapshots, canDelete, busy, canEdit, editingId, onView, onEdit, onEditDocument, onDelete }: Props) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -159,8 +199,9 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
       : [field("Status", "verificationStatus")];
   }
   const columns = [...configuredColumns];
-  if (!columns.some(c => c.documentKey === "issueDate") && documents.some(d => d.issueDate)) columns.push(issued);
-  if (!columns.some(c => c.documentKey === "expiryDate") && documents.some(d => d.expiryDate)) columns.push(expires);
+  const showValidity = !formOnlyStages.has(stageKey);
+  if (showValidity && !columns.some(c => c.documentKey === "issueDate") && documents.some(d => d.issueDate)) columns.push(issued);
+  if (showValidity && !columns.some(c => c.documentKey === "expiryDate") && documents.some(d => d.expiryDate)) columns.push(expires);
 
   const rows: HistoryRow[] = [];
   const legacyAttempts = records.filter(r => r.id.startsWith("legacy:"));
@@ -207,7 +248,8 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
         const validity = getValidityStatus(row);
         if (validity.label.toLowerCase().includes(query)) return true;
         return columns.some(column => {
-          const val = cell(column, row.record, row.latest ? row.doc : undefined);
+          const values = stageKey === "FLIGHT" ? flightColumnValues(column, row.record) : [];
+          const val = values.length ? values.join(" ") : cell(column, row.record, row.latest ? row.doc : undefined);
           return typeof val === "string" && val.toLowerCase().includes(query);
         });
       })
@@ -249,7 +291,7 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
           <caption className="sr-only">{stageName} records</caption>
           <thead>
             <tr>
-              {["File Name", "Upload Date", ...columns.map(c => c.label), "Validity Status", "Actions"].map((title, i) => (
+              {["File Name", "Upload Date", ...columns.map(c => c.label), ...(showValidity ? ["Validity Status"] : []), "Actions"].map((title, i) => (
                 <th scope="col" key={i}>{title}</th>
               ))}
             </tr>
@@ -257,8 +299,10 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
           <tbody>
             {paginatedRows.map(row => {
               const validity = getValidityStatus(row);
+              // Only the live revision of a record can be edited (archived snapshots are read-only).
+              const liveRecord = row.record && records.find(r => r.id === row.record!.id && r.revision === row.record!.revision);
               return (
-              <tr key={row.key}>
+              <tr key={row.key} className={liveRecord && liveRecord.id === editingId ? "history-row-editing" : undefined}>
                 <th scope="row">
                   {row.name}
                   {row.version && <small>Version {row.version}</small>}
@@ -267,13 +311,21 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
                 <td>{row.at ? displayDate(row.at, true) : "—"}</td>
                 {columns.map((column, i) => {
                   const value = cell(column, row.record, row.latest ? row.doc : undefined);
+                  const flightValues = stageKey === "FLIGHT" ? flightColumnValues(column, row.record) : [];
                   const isStatus = /result|status|fit|clear|done|document|slip/i.test(column.label) || /result|status|reportStatus|biometric|hasDocument/i.test(column.keys.join(" "));
                   const isPositive = typeof value === "string" && /^(fit|passed|done|clear|verified|approved|active|completed|yes|has document)/i.test(value.trim());
                   const isNegative = typeof value === "string" && /^(unfit|failed|rejected|cancelled|inactive|no$|pending)/i.test(value.trim());
 
                   return (
                     <td key={i}>
-                      {isStatus && value !== "—" ? (
+                      {flightValues.length ? (
+                        <div className="history-flight-segments">
+                          {flightValues.map((text, index) => <div className="history-flight-segment" key={index}>
+                            {column.keys[0] === "flightNumber" && <small>Flight {index + 1}</small>}
+                            <span>{text}</span>
+                          </div>)}
+                        </div>
+                      ) : isStatus && value !== "—" ? (
                         <span className={`channel-partner-status ${isPositive ? "active" : isNegative ? "inactive" : ""}`}>
                           {value}
                         </span>
@@ -283,7 +335,7 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
                     </td>
                   );
                 })}
-                <td>
+                {showValidity && <td>
                   {validity.label !== "—" ? (
                     <span className={`channel-partner-status ${validity.tone}`}>
                       {validity.label}
@@ -291,10 +343,12 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
                   ) : (
                     "—"
                   )}
-                </td>
+                </td>}
                 <td>
                   <div className="history-actions">
                     <button type="button" onClick={() => onView(row)}>View</button>
+                    {canEdit && onEdit && liveRecord && <button type="button" className="history-edit" disabled={busy} onClick={() => onEdit(liveRecord)}>Edit</button>}
+                    {canEdit && onEditDocument && !row.record && row.doc && <button type="button" className="history-edit" disabled={busy} onClick={() => onEditDocument(row.doc!)}>Edit</button>}
                     {row.url && <a href={row.url.replace(/\?inline=1$/, "")} download={row.name}>Download</a>}
                     {canDelete && <button type="button" className="history-danger" disabled={busy} onClick={() => onDelete(row)}>Delete</button>}
                   </div>
@@ -303,7 +357,7 @@ export function WorkflowFileHistoryTable({ stageKey, stageName, fields, document
             );})}
             {!filteredRows.length && (
               <tr>
-                <td colSpan={columns.length + 4} className="history-table-empty">
+                <td colSpan={columns.length + (showValidity ? 4 : 3)} className="history-table-empty">
                   {search ? `No records found matching "${search}".` : "No records or files for this step yet."}
                 </td>
               </tr>

@@ -115,3 +115,97 @@ test("Takamul skill verification form contains Occupation, Passing Date, and Exp
   assert.ok(fileContent.includes("Expire Date (Certificate Validity)"));
   assert.ok(fileContent.includes('name="expiryDate"'));
 });
+
+test("Document Expiry Tracker adopts Agents and Channel Partners typography and workspace design", async () => {
+  const fs = await import("node:fs");
+  const expiryContent = fs.readFileSync("src/components/modules/expiry-tracker-page.tsx", "utf-8");
+
+  // Verify unified design system classes
+  assert.ok(expiryContent.includes("agents-page country-design-page channel-partners-design"));
+  assert.ok(expiryContent.includes("country-design-breadcrumb"));
+  assert.ok(expiryContent.includes("country-design-heading"));
+  assert.ok(expiryContent.includes("country-design-metrics channel-partner-metrics"));
+  assert.ok(expiryContent.includes("channel-partner-toolbar"));
+  assert.ok(expiryContent.includes("channel-partner-table"));
+  assert.ok(expiryContent.includes("channel-partner-row"));
+  assert.ok(expiryContent.includes("channel-partner-identity"));
+  assert.ok(expiryContent.includes("country-design-pagination"));
+});
+
+test("Documents Collect uses dynamic Country select option instead of horizontal tabs", async () => {
+  const fs = await import("node:fs");
+  const docPageContent = fs.readFileSync("src/components/modules/document-collection-page.tsx", "utf-8");
+
+  // Verify country tabs are replaced
+  assert.ok(!docPageContent.includes("document-country-tabs"), "document-country-tabs should be removed");
+
+  // Country select is populated from the workflow API filters
+  assert.ok(docPageContent.includes('aria-label="Destination country"'));
+  assert.ok(docPageContent.includes("/api/dubai-documents"));
+  assert.ok(docPageContent.includes("data?.filters.countries.map"));
+  assert.ok(docPageContent.includes("All countries"));
+});
+
+test("Embassy Submission module is integrated in navigation, permissions, and manifest generator", async () => {
+  const fs = await import("node:fs");
+  const modulesContent = fs.readFileSync("src/lib/modules.ts", "utf-8");
+  const shellContent = fs.readFileSync("src/components/layout/app-shell.tsx", "utf-8");
+  const uiContent = fs.readFileSync("src/components/modules/embassy-submission-page.tsx", "utf-8");
+  const serviceContent = fs.readFileSync("src/features/embassy-submission/service.ts", "utf-8");
+
+  // Verify module definition
+  assert.ok(modulesContent.includes('id: "embassy-submission"'));
+  assert.ok(modulesContent.includes('label: "Embassy Submission"'));
+
+  // Verify app shell sidebar navigation
+  assert.ok(shellContent.includes('"embassy-submission"'));
+  assert.ok(shellContent.includes('"/embassy-submission"'));
+
+  // Verify readiness checker and batch generator in service
+  assert.ok(serviceContent.includes("getEmbassyCandidates"));
+  assert.ok(serviceContent.includes("createEmbassyBatch"));
+  assert.ok(serviceContent.includes("isReady"));
+
+  // Verify UI supports batch selection, print manifest, and 10-candidate quick pick
+  assert.ok(uiContent.includes("Select Next 10 Ready Candidates"));
+  assert.ok(uiContent.includes("Print Challan"));
+  assert.ok(uiContent.includes("EMBASSY SUBMISSION MANIFEST / DELIVERY CHALLAN"));
+
+  // Verify dynamic destination countries query from Country Setup / Destination Country Management
+  assert.ok(uiContent.includes('fetch("/api/countries")'));
+  assert.ok(uiContent.includes("destinationCountries.map"));
+
+  // Verify full-width scroll-x container, clean action buttons, and pagination controls
+  assert.ok(uiContent.includes('overflowX: "auto"'));
+  assert.ok(uiContent.includes("country-design-pagination"));
+  assert.ok(uiContent.includes("country-design-page-indicator"));
+  assert.ok(uiContent.includes("← Previous"));
+  assert.ok(uiContent.includes("Next →"));
+
+  // Verify candidate document status computation (Ready, Missing, Expired)
+  assert.ok(serviceContent.includes("isPassportExpired"));
+  assert.ok(serviceContent.includes("isMedicalExpired"));
+  assert.ok(serviceContent.includes("docStatus"));
+  assert.ok(uiContent.includes("Missing Docs"));
+  assert.ok(uiContent.includes("Ready to Bundle"));
+
+  // Verify batch target country prioritization & sorting to top
+  assert.ok(uiContent.includes("sortedCandidates"));
+  assert.ok(uiContent.includes("activeBatchCountry"));
+  assert.ok(uiContent.includes("Auto-locked from dossier"));
+  assert.ok(uiContent.includes("Missing MOFA"));
+
+  // Verify manifest modal supports individual candidate outcomes (Stamp vs. Reject/Return)
+  assert.ok(serviceContent.includes("stampedItemIds"));
+  assert.ok(serviceContent.includes("returnedItemIds"));
+  assert.ok(uiContent.includes("handleUpdateItemStatus"));
+  assert.ok(uiContent.includes("Stamp"));
+  assert.ok(uiContent.includes("Reject"));
+
+  // Verify country-locked embassy batching and multi-country smart splitter
+  assert.ok(uiContent.includes("activeBatchCountry"));
+  assert.ok(uiContent.includes("uniqueSelectedCountries"));
+  assert.ok(uiContent.includes("getCenterForCountry"));
+  assert.ok(uiContent.includes("Batch Target"));
+});
+

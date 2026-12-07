@@ -1,22 +1,25 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import { readWorkflowHistory } from "@/features/workflow-history/read";
 import { mutateWorkflowHistory, historyActions } from "@/features/workflow-history/mutate";
 import { stageKeyFor } from "@/lib/workflow-history";
 import { projectWorkflowHistory } from "@/features/workflow-history/project";
 import { workflowDocumentCategories } from "@/lib/workflow-document-category";
 import { recordDeposit } from "@/features/payments/service";
-import { withApiAccess } from "@/lib/api-access";
+import { withApiAccess, agentReferralWhere } from "@/lib/api-access";
 export const GET = withApiAccess("files/[id]", GETHandler);
 export const PATCH = withApiAccess("files/[id]", PATCHHandler);
 import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { countryPackagePrice } from "@/lib/country-package-price";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { getSession } from "@/lib/session";
 import { z } from "zod";
 import { AppError, errorResponse } from "@/lib/errors";
 import { toAppRole } from "@/lib/roles";
-import { requireFilePermission, isSuperAdmin } from "@/lib/authorization";
+import { requireFilePermission, isSuperAdmin, officeScope } from "@/lib/authorization";
 import { getWorkflow, transitionFile } from "@/features/workflow/service";
+import { HOLD_TYPE, HOLD_STATUS_ACTIVE, activeHoldWhere } from "@/features/exceptions/constants";
 import { getActivePendingTransfersMap, getTransferHistory } from "@/features/transfers/service";
 
 function parseSafeDate(d?: string | null): Date | undefined {
@@ -40,12 +43,86 @@ function parseSafeDate(d?: string | null): Date | undefined {
   return undefined;
 }
 
+type FileDb = Prisma.TransactionClient | typeof prisma;
+async function inTx<T>(db: FileDb, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  if ("$transaction" in db && typeof (db as typeof prisma).$transaction === "function") {
+    return (db as typeof prisma).$transaction((tx) => fn(tx));
+  }
+  return fn(db as Prisma.TransactionClient);
+}
+
+const MAX_NOTE_FILE_BYTES = 2 * 1024 * 1024;
+const STAGE_ORDER = ["Passport Entry", "Medical", "Police Clearance", "Payment", "Takamul", "Mofa", "Biometrics", "Visa", "E-Visa Stamping", "Manpower", "Flight"];
+function isLaterStage(current: string | null | undefined, next: string) {
+  const a = STAGE_ORDER.indexOf(current || "");
+  const b = STAGE_ORDER.indexOf(next);
+  return b >= 0 && (a < 0 || b > a);
+}
+
+function rethrowUnique(error: unknown, message: string): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    throw new AppError("CONFLICT", message, 409);
+  }
+  throw error;
+}
+
+const OPEN_FILE_STATUSES = ["ACTIVE", "PENDING", "DRAFT"];
+function assertFileOpen(file: { status: string }) {
+  if (!OPEN_FILE_STATUSES.includes(String(file.status))) {
+    throw new AppError("FILE_NOT_ACTIVE", `This file is ${String(file.status).toLowerCase()}; stage details cannot be changed until it is active again.`, 409);
+  }
+}
+/** Validate a free-text status against an allowlist (case-insensitive); returns the canonical spelling. */
+function allowedStatus(value: string | null | undefined, allowed: string[], label: string): string {
+  const v = (value ?? "").trim();
+  if (!v) throw new AppError("UNPROCESSABLE", `${label} is required.`, 422);
+  const hit = allowed.find((a) => a.toLowerCase() === v.toLowerCase());
+  if (!hit) throw new AppError("UNPROCESSABLE", `${label} must be one of: ${allowed.join(", ")}.`, 422);
+  return hit;
+}
+const APPROVAL_STATUSES = ["Pending", "Submitted", "In Progress", "Approved", "Rejected"];
+const VISA_STATUSES = ["Pending", "Submitted", "Approved", "Issued", "Stamped", "Done", "Rejected", "Expired", "Cancelled"];
+const MOFA_STATUSES = ["Pending", "Submitted", "Approved", "Done", "Completed", "Valid", "Rejected", "Cancelled"];
+const MANPOWER_STATUSES = ["Pending", "Submitted", "Approved", "Rejected"];
+const FLIGHT_STATUSES = ["Scheduled", "Confirmed", "Delayed", "Departed", "Cancelled"];
+const NOTE_FILE_MIME_ALLOWLIST = ["application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain"];
+
+/** Advance only forward and only for files that are still actively being processed. */
+async function advanceFile(db: FileDb, file: { id: string; status: string; currentStage: string }, nextStage: string) {
+  if (!["ACTIVE", "PENDING", "DRAFT"].includes(String(file.status))) return false;
+  if (!isLaterStage(file.currentStage, nextStage)) {
+    if (file.status !== "ACTIVE") await db.processingFile.update({ where: { id: file.id }, data: { status: "ACTIVE" } });
+    return false;
+  }
+  await db.processingFile.update({ where: { id: file.id }, data: { currentStage: nextStage, status: "ACTIVE" } });
+  return true;
+}
+
 async function GETHandler(_: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
 
     const { id } = await params;
+
+    // Agent portal: strictly whitelisted, agent-scoped projection. Never the internal include below
+    // (staff, notes, discounts, finance, payments, pricing, transfers, other agents).
+    if (toAppRole(session.user.role.name) === "AGENT") {
+      if (!session.user.agentId) throw new AppError("FORBIDDEN", "Agent portal access is limited to your own profile.", 403);
+      const agent = await prisma.agent.findUnique({ where: { id: session.user.agentId }, select: { id: true, name: true, code: true, commissionRule: true } });
+      if (!agent) throw new AppError("FORBIDDEN", "Agent portal access is limited to your own profile.", 403);
+      const own = await prisma.processingFile.findFirst({
+        where: { AND: [{ OR: [{ id }, { fileNo: id }] }, await agentReferralWhere(agent)] },
+        select: {
+          id: true, fileNo: true, country: true, currentStage: true, status: true, profession: true, updatedAt: true,
+          candidate: { select: { id: true, candidateNo: true, fullName: true, profession: true, preferredCountry: true } },
+          visas: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, visaType: true, issueDate: true, stampingDate: true, expiryDate: true } },
+        },
+      });
+      if (!own) throw new AppError("NOT_FOUND", "Candidate processing file not found.", 404);
+      return NextResponse.json({ data: { ...own, visaStatus: own.visas[0]?.status ?? null, agent: { code: agent.code, name: agent.name, commission: agent.commissionRule ?? null } } });
+    }
+
     const fileInclude = {
       candidate: {
         include: {
@@ -87,6 +164,10 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       holds: { orderBy: { createdAt: "desc" as const } },
       flights: { include: { flight: true } },
       statusHistory: { orderBy: { createdAt: "desc" as const } },
+      embassyBatchItems: {
+        include: { batch: true },
+        orderBy: { createdAt: "desc" as const },
+      },
       documents: {
         orderBy: { createdAt: "desc" as const },
         include: {
@@ -100,14 +181,15 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       workflowEvents: { orderBy: { createdAt: "desc" as const } },
     };
 
-    let file = await prisma.processingFile.findUnique({
-      where: { id },
+    const scope = officeScope(session);
+    let file = await prisma.processingFile.findFirst({
+      where: { id, ...scope },
       include: fileInclude,
     });
 
     if (!file) {
       file = await prisma.processingFile.findFirst({
-        where: { fileNo: id },
+        where: { fileNo: id, ...scope },
         include: fileInclude,
       });
     }
@@ -116,8 +198,9 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     // create a candidate or open a processing file as a side effect.
     if (!file) {
       file = await prisma.processingFile.findFirst({
-        where: { candidate: { OR: [{ id }, { candidateNo: id }, { calls: { some: { OR: [{ id }, { leadNo: id }] } } }, { interviews: { some: { id } } }] } },
+        where: { candidate: { OR: [{ id }, { candidateNo: id }, { calls: { some: { OR: [{ id }, { leadNo: id }] } } }, { interviews: { some: { id } } }] }, ...scope },
         include: fileInclude,
+        orderBy: { createdAt: "desc" },
       });
     }
     if (!file) throw new AppError("NOT_FOUND", "Candidate processing file not found.", 404);
@@ -155,51 +238,34 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     let agentRecord = null;
     try {
       if (resolvedAgentName && resolvedAgentName !== "Direct" && resolvedAgentName !== "Direct Office") {
-        agentRecord = await prisma.agent.findFirst({
-          where: {
-            OR: [
-              { name: { contains: resolvedAgentName } },
-              { code: { contains: resolvedAgentName } },
-            ],
-          },
-          select: { id: true, name: true, code: true, phone: true, district: true },
-        });
+        // Exact code match first; name only when it identifies exactly one agent (names are not unique).
+        const agentSelect = { id: true, name: true, code: true, phone: true, district: true } as const;
+        agentRecord = await prisma.agent.findUnique({ where: { code: resolvedAgentName }, select: agentSelect });
+        if (!agentRecord) {
+          const byName = await prisma.agent.findMany({ where: { name: resolvedAgentName }, select: agentSelect, take: 2 });
+          if (byName.length === 1) agentRecord = byName[0];
+        }
       }
     } catch {}
 
     const paymentsList = (file.payments || []).map((p) => ({ ...p, amount: Number(p.amount), refunds: p.refunds.map(r => ({ ...r, amount: Number(r.amount) })) }));
-    const totalPaid = paymentsList.reduce((sum, p) => sum + (["PAID", "PARTIAL"].includes(p.status) ? Math.max(0, p.amount - p.refunds.filter(r => ["Refunded", "Completed"].includes(r.status)).reduce((total, r) => total + r.amount, 0)) : 0), 0);
+    const totalPaid = ledgerTotals(paymentsList).netPaid;
     const isDubai = /dubai|uae/i.test(file.country || "");
 
-    // Default country package lookup if candidate package is not yet specified
-    let defaultCountryPrice = isDubai ? 300000 : 350000;
-    try {
-      const dbCountry = await prisma.country.findFirst({
-        where: {
-          OR: [
-            { name: { contains: file.country || "" } },
-            { code: { contains: file.country || "" } },
-          ],
-        },
-        include: {
-          packages: {
-            where: { active: true },
-            orderBy: [{ isDefault: "desc" }, { price: "asc" }],
-          },
-        },
-      });
-      if (dbCountry?.packages?.[0]?.price) {
-        defaultCountryPrice = Number(dbCountry.packages[0].price);
-      }
-    } catch {}
+    // Prefer this country's work-category rate before its general default.
+    const countriesWithPackages = await prisma.country.findMany({
+      where: { active: true },
+      include: { packages: { where: { active: true }, orderBy: [{ isDefault: "desc" }, { price: "asc" }] } },
+    });
+    const defaultCountryPrice = countryPackagePrice(countriesWithPackages, file.country, file.profession || file.candidate.profession);
 
     const grossPackage = file.contractPackage !== null && file.contractPackage !== undefined
       ? Number(file.contractPackage)
       : defaultCountryPrice;
     const discount = Number(file.discount || 0);
-    const packageCost = Math.max(0, grossPackage - discount); // Net agreed package for candidate ledger
-    const dueAmount = Math.max(0, packageCost - totalPaid);
-    const advanceAmount = Math.max(0, totalPaid - packageCost);
+    const packageCost = ledgerTotals(paymentsList, grossPackage, discount).packageCost; // Net agreed package for candidate ledger
+    const dueAmount = roundMoney(Math.max(0, packageCost - totalPaid));
+    const advanceAmount = roundMoney(Math.max(0, totalPaid - packageCost));
 
     // Reference only: Works & Demands quota visa rate / package price (NOT used for candidate ledger)
     const demandQuotaRate = Number((file.demandRecord as any)?.visaRate || (file.demandRecord as any)?.packagePrice || 0);
@@ -420,15 +486,16 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     const body = await request.json();
     const action = body.action || "stage-transition";
 
-    // Dynamically resolve target processing file
-    let file = await db.processingFile.findUnique({
-      where: { id },
+    // Dynamically resolve target processing file (office-scoped, newest first)
+    const scope = officeScope(session);
+    let file = await db.processingFile.findFirst({
+      where: { id, ...scope },
       include: { candidate: true },
     });
 
     if (!file) {
       file = await db.processingFile.findFirst({
-        where: { fileNo: id },
+        where: { fileNo: id, ...scope },
         include: { candidate: true },
       });
     }
@@ -440,15 +507,17 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             { candidateId: id },
             { candidate: { candidateNo: id } },
           ],
+          ...scope,
         },
         include: { candidate: true },
+        orderBy: { createdAt: "desc" },
       });
     }
 
     if (!file) {
       const workCall = await db.workCall.findFirst({
         where: { OR: [{ id }, { leadNo: id }] },
-        include: { candidate: { include: { files: { take: 1 } } } },
+        include: { candidate: { include: { files: { where: scope, orderBy: { createdAt: "desc" }, take: 1 } } } },
       });
       if (workCall?.candidate?.files?.[0]) {
         file = await db.processingFile.findUnique({
@@ -532,54 +601,55 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       });
       const parsed = packageSchema.parse(body);
 
-      const updated = await db.processingFile.update({
-        where: { id: file.id },
-        data: {
-          ...(parsed.contractPackage !== undefined ? { contractPackage: parsed.contractPackage } : {}),
-          ...(parsed.discount !== undefined ? { discount: parsed.discount } : {}),
-          ...(parsed.packageTitle !== undefined ? { packageTitle: parsed.packageTitle ? parsed.packageTitle.trim() : null } : {}),
-        },
-      });
-
-      // Synchronize with candidate's lead record if available
-      if (file.candidateId && parsed.contractPackage !== undefined) {
-        await db.workCall.updateMany({
-          where: { candidateId: file.candidateId },
-          data: { proposedRate: String(parsed.contractPackage) },
-        }).catch(() => {});
+      const effectivePackage = parsed.contractPackage !== undefined ? parsed.contractPackage : Number(file.contractPackage ?? 0);
+      const effectiveDiscount = parsed.discount !== undefined ? parsed.discount : Number(file.discount ?? 0);
+      if (effectivePackage > 0 && effectiveDiscount > effectivePackage) {
+        throw new AppError("UNPROCESSABLE", `Discount (${effectiveDiscount}) cannot exceed the contract package (${effectivePackage}).`, 422);
       }
 
-      // If Super Admin updated the discount, auto-resolve any pending discount requests
-      if (parsed.discount !== undefined) {
-        await db.workflowEvent.updateMany({
-          where: {
+      const updated = await inTx(db, async (tx) => {
+        const row = await tx.processingFile.update({
+          where: { id: file.id },
+          data: {
+            ...(parsed.contractPackage !== undefined ? { contractPackage: parsed.contractPackage } : {}),
+            ...(parsed.discount !== undefined ? { discount: parsed.discount } : {}),
+            ...(parsed.packageTitle !== undefined ? { packageTitle: parsed.packageTitle ? parsed.packageTitle.trim() : null } : {}),
+          },
+        });
+
+        // Synchronize with candidate's lead record if available
+        if (file.candidateId && parsed.contractPackage !== undefined) {
+          await tx.workCall.updateMany({
+            where: { candidateId: file.candidateId },
+            data: { proposedRate: String(parsed.contractPackage) },
+          });
+        }
+
+        // If Super Admin updated the discount, auto-resolve any pending discount requests
+        if (parsed.discount !== undefined) {
+          await tx.workflowEvent.updateMany({
+            where: { fileId: file.id, stage: "DISCOUNT_REQUEST", status: "PENDING" },
+            data: { status: "APPROVED", completedBy: session.user.name, completedAt: new Date() },
+          });
+        }
+
+        // Record WorkflowEvent for complete audit trail
+        await tx.workflowEvent.create({
+          data: {
             fileId: file.id,
-            stage: "DISCOUNT_REQUEST",
-            status: "PENDING",
-          },
-          data: {
-            status: "APPROVED",
+            stage: "FINANCIAL_PACKAGE",
+            status: parsed.packageTitle || "Package Rate Updated",
             completedBy: session.user.name,
-            completedAt: new Date(),
+            data: {
+              contractPackage: parsed.contractPackage,
+              discount: parsed.discount,
+              packageTitle: parsed.packageTitle,
+              updatedAt: new Date().toISOString(),
+            },
           },
-        }).catch(() => {});
-      }
-
-      // Record WorkflowEvent for complete audit trail
-      await db.workflowEvent.create({
-        data: {
-          fileId: file.id,
-          stage: "FINANCIAL_PACKAGE",
-          status: parsed.packageTitle || "Package Rate Updated",
-          completedBy: session.user.name,
-          data: {
-            contractPackage: parsed.contractPackage,
-            discount: parsed.discount,
-            packageTitle: parsed.packageTitle,
-            updatedAt: new Date().toISOString(),
-          },
-        },
-      }).catch(() => {});
+        });
+        return row;
+      });
 
       revalidatePath(`/file/${id}`);
       revalidatePath("/candidates");
@@ -682,20 +752,31 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         throw new AppError("NOT_FOUND", "Discount request record not found.", 404);
       }
 
+      if (requestEvent.status !== "PENDING") {
+        throw new AppError("CONFLICT", `This discount request has already been ${String(requestEvent.status).toLowerCase()}.`, 409);
+      }
+
       const eventData = (requestEvent.data as any) || {};
       const discountToApply = parsed.approvedDiscount !== undefined 
         ? parsed.approvedDiscount 
         : Number(eventData.requestedDiscount || 0);
+      const packageAmount = Number(file.contractPackage ?? 0);
+      if (parsed.decision === "APPROVE" && packageAmount > 0 && discountToApply > packageAmount) {
+        throw new AppError("UNPROCESSABLE", `Approved discount (${discountToApply}) cannot exceed the contract package (${packageAmount}).`, 422);
+      }
 
       if (parsed.decision === "APPROVE") {
-        await db.processingFile.update({
-          where: { id: file.id },
-          data: {
-            discount: discountToApply,
-          },
-        });
-
-        await db.workflowEvent.update({
+        await inTx(db, async (tx) => {
+          const claimed = await tx.workflowEvent.updateMany({
+            where: { id: requestEvent.id, status: "PENDING" },
+            data: { status: "APPROVED" },
+          });
+          if (claimed.count !== 1) throw new AppError("CONFLICT", "This discount request has already been reviewed.", 409);
+          await tx.processingFile.update({
+            where: { id: file.id },
+            data: { discount: discountToApply },
+          });
+          await tx.workflowEvent.update({
           where: { id: requestEvent.id },
           data: {
             status: "APPROVED",
@@ -711,6 +792,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
               reviewedAt: new Date().toISOString(),
             },
           },
+          });
         });
 
         if (eventData.requestedById) {
@@ -788,6 +870,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
       if (!requestEvent || requestEvent.fileId !== file.id || requestEvent.stage !== "DISCOUNT_REQUEST") {
         throw new AppError("NOT_FOUND", "Discount request record not found.", 404);
+      }
+      if (requestEvent.status !== "PENDING") {
+        throw new AppError("CONFLICT", "Only a pending discount request can be cancelled.", 409);
+      }
+      const cancelEventData = (requestEvent.data as any) || {};
+      if (!isSuper && cancelEventData.requestedById !== session.user.id) {
+        throw new AppError("FORBIDDEN", "Only the requesting officer or a Super Administrator can cancel this discount request.", 403);
       }
 
       await db.workflowEvent.update({
@@ -942,9 +1031,51 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       }).parse(body);
 
       const cleanPassport = passportNumber.trim();
-      const parsedIssue = parseSafeDate(issueDate) || new Date("2022-01-01");
-      const parsedExpiry = parseSafeDate(expiryDate) || new Date("2032-01-01");
-      const status = verificationStatus || "Verified";
+      const existingPassport = await db.passportProcess.findFirst({ where: { fileId } });
+      const parsedIssue = parseSafeDate(issueDate) || existingPassport?.issueDate;
+      const parsedExpiry = parseSafeDate(expiryDate) || existingPassport?.expiryDate;
+      if (!parsedIssue || !parsedExpiry) {
+        throw new AppError("UNPROCESSABLE", "Passport issue date and expiry date are required.", 422);
+      }
+      const status = verificationStatus?.trim() || existingPassport?.verificationStatus || "Pending";
+
+      // Conflict checks BEFORE any write.
+      const conflictingPassport = await db.passportProcess.findFirst({
+        where: {
+          passportNumber: cleanPassport,
+          fileId: { not: fileId },
+        },
+        select: { fileId: true, file: { select: { fileNo: true } } },
+      });
+      if (conflictingPassport) {
+        throw new AppError(
+          "CONFLICT",
+          `Passport number "${cleanPassport}" is already registered to file ${conflictingPassport.file?.fileNo || conflictingPassport.fileId}.`,
+          409
+        );
+      }
+      const conflictingCandidate = await db.candidate.findFirst({
+        where: { passportNo: cleanPassport, id: { not: file.candidateId } },
+        select: { candidateNo: true },
+      });
+      if (conflictingCandidate) {
+        throw new AppError("CONFLICT", `Passport number "${cleanPassport}" is already registered to candidate ${conflictingCandidate.candidateNo}.`, 409);
+      }
+
+      // Linked document must belong to this file.
+      let docId = documentId || undefined;
+      if (docId) {
+        const ownDoc = await db.document.findFirst({ where: { id: docId, fileId }, select: { id: true } });
+        if (!ownDoc) throw new AppError("UNPROCESSABLE", "The selected document does not belong to this file.", 422);
+      }
+      if (!docId && !historyHandled) {
+        const latestDoc = await db.document.findFirst({
+          where: { fileId, type: { contains: "Passport" } },
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        });
+        if (latestDoc) docId = latestDoc.id;
+      }
 
       const metaPayload = {
         givenName: givenName || "",
@@ -963,7 +1094,6 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       };
       const remarksJson = JSON.stringify(metaPayload);
 
-      // 1. Update Candidate passportNo & bio data if provided
       const candidateUpdate: Prisma.CandidateUpdateInput = {
         passportNo: cleanPassport,
       };
@@ -977,95 +1107,76 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       if (nid && nid.trim()) candidateUpdate.nationalId = nid.trim();
       if (address && address.trim()) candidateUpdate.address = address.trim();
 
-      await db.candidate.update({
-        where: { id: file.candidateId },
-        data: candidateUpdate,
-      }).catch(() => {});
-
-      if (resolvedName) {
-        await db.workCall.updateMany({
-          where: { candidateId: file.candidateId },
-          data: { fullName: resolvedName },
-        }).catch(() => {});
-      }
-
-      // 2. Link Document if provided or found
-      let docId = documentId || undefined;
-      if (!docId && !historyHandled) {
-        const latestDoc = await db.document.findFirst({
-          where: { fileId, type: { contains: "Passport" } },
-          orderBy: { createdAt: "desc" },
-          select: { id: true },
+      try {
+        await db.candidate.update({
+          where: { id: file.candidateId },
+          data: candidateUpdate,
         });
-        if (latestDoc) docId = latestDoc.id;
+
+        if (resolvedName) {
+          await db.workCall.updateMany({
+            where: { candidateId: file.candidateId },
+            data: { fullName: resolvedName },
+          });
+        }
+
+        await db.passportProcess.upsert({
+          where: { fileId },
+          create: {
+            fileId,
+            passportNumber: cleanPassport,
+            passportType: "Ordinary",
+            issueDate: parsedIssue,
+            expiryDate: parsedExpiry,
+            issuePlace: placeOfBirth || null,
+            nationality: nationality || "BANGLADESHI",
+            verificationStatus: status,
+            remarks: remarksJson,
+            documentId: docId || null,
+          },
+          update: {
+            passportNumber: cleanPassport,
+            expiryDate: parsedExpiry,
+            issueDate: parsedIssue,
+            issuePlace: placeOfBirth || undefined,
+            nationality: nationality || undefined,
+            verificationStatus: status,
+            remarks: remarksJson,
+            documentId: docId || (historyHandled ? null : undefined),
+          },
+        });
+      } catch (error) {
+        rethrowUnique(error, `Passport number "${cleanPassport}" is already registered to another record.`);
       }
 
-      // 3. Check for conflicting passport on another file
-      const conflictingPassport = await db.passportProcess.findFirst({
-        where: {
-          passportNumber: cleanPassport,
-          fileId: { not: fileId },
-        },
-        select: { fileId: true, file: { select: { fileNo: true } } },
-      });
-      if (conflictingPassport) {
-        throw new AppError(
-          "CONFLICT",
-          `Passport number "${cleanPassport}" is already registered to file ${conflictingPassport.file?.fileNo || conflictingPassport.fileId}.`,
-          409
-        );
-      }
-
-      // Upsert Passport Process with full remarks metadata
-      await db.passportProcess.upsert({
-        where: { fileId },
-        create: {
-          fileId,
-          passportNumber: cleanPassport,
-          passportType: "Ordinary",
-          issueDate: parsedIssue,
-          expiryDate: parsedExpiry,
-          issuePlace: placeOfBirth || null,
-          nationality: nationality || "BANGLADESHI",
-          verificationStatus: status,
-          remarks: remarksJson,
-          documentId: docId || null,
-        },
-        update: {
-          passportNumber: cleanPassport,
-          expiryDate: parsedExpiry,
-          issueDate: parsedIssue,
-          issuePlace: placeOfBirth || undefined,
-          nationality: nationality || undefined,
-          verificationStatus: status,
-          remarks: remarksJson,
-          documentId: docId || (historyHandled ? null : undefined),
-        },
-      });
-
-      if (docId) {
+      const isVerified = /^verified$|verified/i.test(status) && !/un-?verified|not verified/i.test(status);
+      if (docId && isVerified) {
         await db.document.update({
           where: { id: docId },
           data: { status: "VERIFIED", number: cleanPassport },
-        }).catch(() => {});
+        });
+      } else if (docId) {
+        await db.document.update({ where: { id: docId }, data: { number: cleanPassport } });
       }
 
-      // 4. Move File to Medical Stage
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Medical", status: "ACTIVE" },
-      });
+      // Advance to Medical only when the passport is verified and the file is still being processed.
+      const advanced = isVerified ? await advanceFile(db, file, "Medical") : false;
 
       revalidatePath(`/file/${id}`);
       revalidatePath("/candidates");
       revalidatePath("/dashboard");
 
-      return NextResponse.json({ ok: true, message: "Passport details saved and candidate advanced to Medical stage!" });
+      return NextResponse.json({ ok: true, message: advanced ? "Passport details saved and candidate advanced to Medical stage!" : "Passport details saved." });
     }
 
     // 3. Update Medical
     if (action === "update-medical") {
-      const { result, medicalCenter, centerName, testDate, expiryDate, tenFingerDone, pictureCollected, medicalSlip, remarks } = z.object({
+      const { result, medicalCenter, centerName, nationality, testCountry, centerCode, reportNumber, reportDate, testDate, expiryDate, tenFingerDone, pictureCollected, medicalSlip, remarks } = z.object({
+        nationality: z.string().trim().max(100).nullish(),
+        testCountry: z.string().nullish(),
+        centerCode: z.string().nullish(),
+        reportNumber: z.string().max(200).nullish(),
+        reportDate: z.string().nullish(),
         result: z.string().nullish(),
         medicalCenter: z.string().nullish(),
         centerName: z.string().nullish(),
@@ -1077,22 +1188,34 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         remarks: z.string().nullish(),
       }).parse(body);
 
-      const resolvedResult = result || "FIT";
+      if (!result || !result.trim()) {
+        throw new AppError("UNPROCESSABLE", "Medical result is required.", 422);
+      }
+      const resolvedResult = result.trim();
       const normResult = /unfit|failed/i.test(resolvedResult) ? "Unfit" : /^(fit|passed)$/i.test(resolvedResult) ? "Fit" : resolvedResult;
 
-      const parsedTestDate = parseSafeDate(testDate) || new Date();
+      const parsedTestDate = parseSafeDate(testDate) || null;
+      // Medical validity: 60 days from the examination, 90 days once the MOFA is completed.
+      const mofaRows = await db.mofaProcess.findMany({ where: { fileId }, select: { status: true, doneDate: true } });
+      const medicalValidityDays = mofaRows.some((m) => m.doneDate || /approved|done|complete|valid/i.test(m.status || "")) ? 90 : 60;
       const existingMed = await db.medicalProcess.findFirst({ where: { fileId } });
 
       if (existingMed) {
         await db.medicalProcess.update({
           where: { id: existingMed.id },
           data: {
-            center: centerName || medicalCenter || "Ibn Sina GCC Medical Center, Dhaka",
+            center: centerName || medicalCenter || null,
             result: normResult,
             testDate: parsedTestDate,
-            expiryDate: parseSafeDate(expiryDate) || new Date(parsedTestDate.getTime() + 90 * 86400000),
+            reportDate: parseSafeDate(reportDate) || null,
+            expiryDate: parseSafeDate(expiryDate) || (parsedTestDate && /saudi|ksa/i.test(file.country) ? new Date(parsedTestDate.getTime() + medicalValidityDays * 86400000) : null),
             isReMedical: Number(body._historyAttemptCount || 1) > 1,
             metadata: {
+              nationality: nationality || "",
+              testCountry: testCountry || "",
+              centerCode: centerCode || "",
+              reportNumber: reportNumber || "",
+              reportDate: reportDate || "",
               tenFingerDone: Boolean(tenFingerDone),
               pictureCollected: Boolean(pictureCollected),
               medicalSlip: Boolean(medicalSlip),
@@ -1105,12 +1228,18 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         await db.medicalProcess.create({
           data: {
             fileId,
-            center: centerName || medicalCenter || "Ibn Sina GCC Medical Center, Dhaka",
+            center: centerName || medicalCenter || null,
             result: normResult,
             testDate: parsedTestDate,
-            expiryDate: parseSafeDate(expiryDate) || new Date(parsedTestDate.getTime() + 90 * 86400000),
+            reportDate: parseSafeDate(reportDate) || null,
+            expiryDate: parseSafeDate(expiryDate) || (parsedTestDate && /saudi|ksa/i.test(file.country) ? new Date(parsedTestDate.getTime() + medicalValidityDays * 86400000) : null),
             isReMedical: Number(body._historyAttemptCount || 1) > 1,
             metadata: {
+              nationality: nationality || "",
+              testCountry: testCountry || "",
+              centerCode: centerCode || "",
+              reportNumber: reportNumber || "",
+              reportDate: reportDate || "",
               tenFingerDone: Boolean(tenFingerDone),
               pictureCollected: Boolean(pictureCollected),
               medicalSlip: Boolean(medicalSlip),
@@ -1121,17 +1250,43 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         });
       }
 
-      // Next stage
-      const nextStage = /saudi/i.test(file.country)
-        ? (normResult === "Fit" ? "Police Clearance" : "Hold File")
-        : (normResult === "Fit" ? "Payment" : "Hold File");
+      // Next stage: only Fit advances; Unfit places a proper hold; anything else just records the result.
+      let message = `Medical examination recorded as ${normResult}.`;
+      if (normResult === "Fit") {
+        const nextStage = /saudi/i.test(file.country) ? "Police Clearance" : "Payment";
+        const moved = await advanceFile(db, file, nextStage);
+        if (moved) message = `Medical examination recorded as Fit and moved to ${nextStage}!`;
+      } else if (normResult === "Unfit" && ["ACTIVE", "PENDING", "DRAFT"].includes(String(file.status))) {
+        const openHold = await db.holdReturn.findFirst({ where: { fileId, ...activeHoldWhere }, select: { id: true } });
+        if (!openHold) {
+          await db.holdReturn.create({
+            data: {
+              fileId,
+              type: HOLD_TYPE,
+              previousStage: file.currentStage,
+              reason: `Medical result Unfit${remarks ? `: ${remarks}` : ""}`,
+              note: remarks || null,
+              status: HOLD_STATUS_ACTIVE,
+              owner: session.userId,
+            },
+          });
+        }
+        await db.processingFile.update({ where: { id: fileId }, data: { status: "HOLD" } });
+        await db.fileStatusHistory.create({
+          data: {
+            fileId,
+            previousStage: file.currentStage,
+            newStage: file.currentStage,
+            previousStatus: file.status,
+            newStatus: "HOLD",
+            reason: "Medical result Unfit",
+            actorId: session.userId,
+          },
+        });
+        message = "Medical examination recorded as Unfit and the file was placed on hold.";
+      }
 
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: nextStage, status: "ACTIVE" },
-      });
-
-      return NextResponse.json({ ok: true, message: `Medical examination recorded as ${normResult} and moved to ${nextStage}!` });
+      return NextResponse.json({ ok: true, message });
     }
 
     // 3.2 Update Medical Fit Card
@@ -1177,10 +1332,10 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         await db.medicalProcess.create({
           data: {
             fileId,
-            center: centerName || "Ibn Sina GCC Medical Center, Dhaka",
-            result: "Fit",
-            testDate: new Date(),
-            expiryDate: parseSafeDate(expiryDate) || new Date(Date.now() + 90 * 86400000),
+            // No medical exam recorded yet: store only what was entered; the result stays Pending until recorded.
+            center: centerName?.trim() || null,
+            result: "Pending",
+            expiryDate: parseSafeDate(expiryDate) || null,
             metadata: updatedMeta,
           },
         });
@@ -1227,79 +1382,49 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         certificateKey: z.string().nullish(),
       }).parse(body);
 
+      if (!result || !result.trim()) {
+        throw new AppError("UNPROCESSABLE", "Police clearance result is required.", 422);
+      }
+      const policeResult = result.trim();
+      const policeClear = /clear|verified|approved|pass/i.test(policeResult) && !/not|un|fail|reject|pending|adverse|adverse/i.test(policeResult);
+      const policeStatus = status?.trim() || (policeClear ? "Approved" : "Pending");
+
       const safeAppNo = applicationNumber?.trim() || `PCC-${file.fileNo}`;
       const existingPcc = await db.policeClearance.findFirst({ where: { fileId } });
 
-      const parsedAppDate = parseSafeDate(applicationDate) || new Date();
-      const parsedIssueDate = parseSafeDate(issueDate) || new Date();
-      const parsedExpiryDate = parseSafeDate(expiryDate) || new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
+      const policeData = {
+        applicationNumber: safeAppNo,
+        applicationDate: parseSafeDate(applicationDate) || existingPcc?.applicationDate || new Date(),
+        issueDate: parseSafeDate(issueDate) || existingPcc?.issueDate || null,
+        // Police clearance is valid for 180 days from the date it was issued.
+        expiryDate: parseSafeDate(expiryDate) || (parseSafeDate(issueDate) ? new Date(parseSafeDate(issueDate)!.getTime() + 180 * 86400000) : existingPcc?.expiryDate || null),
+        result: policeResult,
+        status: policeStatus,
+        certificateKey: certificateKey || existingPcc?.certificateKey || null,
+      };
 
-      if (existingPcc) {
-        await db.policeClearance.update({
-          where: { id: existingPcc.id },
-          data: {
-            applicationNumber: safeAppNo,
-            applicationDate: parsedAppDate,
-            issueDate: parsedIssueDate,
-            expiryDate: parsedExpiryDate,
-            result: result || "Clear / Verified",
-            status: status || "Approved",
-            certificateKey: certificateKey || `CERT-PCC-${file.candidate.candidateNo}`,
-          },
-        }).catch(async () => {
-          await db.policeClearance.update({
-            where: { id: existingPcc.id },
-            data: {
-              applicationDate: parsedAppDate,
-              issueDate: parsedIssueDate,
-              expiryDate: parsedExpiryDate,
-              result: result || "Clear / Verified",
-              status: status || "Approved",
-            },
-          });
-        });
-      } else {
-        await db.policeClearance.create({
-          data: {
-            fileId,
-            applicationNumber: safeAppNo,
-            applicationDate: parsedAppDate,
-            issueDate: parsedIssueDate,
-            expiryDate: parsedExpiryDate,
-            result: result || "Clear / Verified",
-            status: status || "Approved",
-            certificateKey: certificateKey || `CERT-PCC-${file.candidate.candidateNo}`,
-          },
-        }).catch(async () => {
-          await db.policeClearance.create({
-            data: {
-              fileId,
-              applicationNumber: `${safeAppNo}-${Date.now().toString().slice(-4)}`,
-              applicationDate: parsedAppDate,
-              issueDate: parsedIssueDate,
-              expiryDate: parsedExpiryDate,
-              result: result || "Clear / Verified",
-              status: status || "Approved",
-            },
-          });
-        });
+      try {
+        if (existingPcc) {
+          await db.policeClearance.update({ where: { id: existingPcc.id }, data: policeData });
+        } else {
+          await db.policeClearance.create({ data: { fileId, ...policeData } });
+        }
+      } catch (error) {
+        rethrowUnique(error, `Police clearance application number "${safeAppNo}" is already used by another file.`);
       }
 
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Payment", status: "ACTIVE" },
-      });
+      const policeAdvanced = policeClear ? await advanceFile(db, file, "Payment") : false;
 
-      return NextResponse.json({ ok: true, message: "Police Clearance certificate saved and moved to Payment stage!" });
+      return NextResponse.json({ ok: true, message: policeAdvanced ? "Police Clearance certificate saved and moved to Payment stage!" : "Police Clearance details saved." });
     }
 
     // 4. Record Payment
     if (action === "record-payment") {
-      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
+      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || "";
       const payment = await recordDeposit({
         fileId, candidateId: file.candidateId, amount: body.amount,
         type: body.type?.trim() || "Payment Deposit", method: body.method || "Cash",
-        reference: body.reference || undefined, voucher: body.documentUrl || undefined,
+        reference: body.reference || undefined, voucher: typeof body.documentUrl === "string" && body.documentUrl.startsWith("data:") ? body.documentUrl : undefined,
         fileName: body.fileName || undefined,
       }, idempotencyKey, session);
       return NextResponse.json({ ok: true, message: "Payment recorded successfully. Update the processing stage separately when its requirements are complete.", data: payment });
@@ -1341,77 +1466,51 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         remarks: z.string().nullish(),
       }).parse(body);
 
-      const safeCertNo = certificateNumber?.trim() || `TAK-${Date.now().toString().slice(-7)}`;
-      const safeRegNo = registrationNumber?.trim() || `REG-TAK-${Date.now().toString().slice(-6)}`;
-      const parsedExamDate = parseSafeDate(examDate || passingDate) || new Date();
-      const parsedExpiryDate = parseSafeDate(expiryDate || expireDate);
-      const parsedPresentDate = parseSafeDate(presentDate) || parsedExamDate;
-      const safeOccupation = occupation?.trim() || takamulProfession?.trim() || visaProfession?.trim() || file.profession || "Electrician";
-
+      if (!reportStatus || !reportStatus.trim()) {
+        throw new AppError("UNPROCESSABLE", "Takamul report status is required.", 422);
+      }
+      const takamulReport = reportStatus.trim();
+      const takamulPassed = /^pass(ed)?$/i.test(takamulReport);
       const existing = await db.takamulProcess.findFirst({ where: { fileId } });
-      if (existing) {
-        await db.takamulProcess.update({
-          where: { id: existing.id },
-          data: {
-            certificateNumber: safeCertNo,
-            examDate: parsedExamDate,
-            presentDate: parsedPresentDate,
-            expiryDate: parsedExpiryDate,
-            registrationNumber: safeRegNo,
-            centerDistrict: centerDistrict || "Dhaka",
-            status: status || "Present",
-            reportStatus: reportStatus || "Passed",
-            doneBy: doneBy || "Office",
-            visaProfession: safeOccupation,
-            takamulProfession: safeOccupation,
-            remarks: remarks || "",
-          },
-        }).catch(async () => {
-          await db.takamulProcess.update({
-            where: { id: existing.id },
-            data: {
-              reportStatus: reportStatus || "Passed",
-              status: status || "Present",
-            },
-          });
-        });
-      } else {
-        await db.takamulProcess.create({
-          data: {
-            fileId,
-            registrationNumber: safeRegNo,
-            certificateNumber: safeCertNo,
-            examDate: parsedExamDate,
-            presentDate: parsedPresentDate,
-            expiryDate: parsedExpiryDate,
-            centerDistrict: centerDistrict || "Dhaka",
-            status: status || "Present",
-            reportStatus: reportStatus || "Passed",
-            doneBy: doneBy || "Office",
-            visaProfession: safeOccupation,
-            takamulProfession: safeOccupation,
-            remarks: remarks || "",
-          },
-        }).catch(async () => {
-          await db.takamulProcess.create({
-            data: {
-              fileId,
-              registrationNumber: `${safeRegNo}-${Date.now().toString().slice(-3)}`,
-              certificateNumber: `${safeCertNo}-${Date.now().toString().slice(-3)}`,
-              centerDistrict: centerDistrict || "Dhaka",
-              status: status || "Present",
-              reportStatus: reportStatus || "Passed",
-            },
-          });
-        });
+
+      const safeCertNo = certificateNumber?.trim() || existing?.certificateNumber || null;
+      if (takamulPassed && !safeCertNo) {
+        throw new AppError("UNPROCESSABLE", "Takamul certificate number is required for a passed test.", 422);
+      }
+      const safeRegNo = registrationNumber?.trim() || existing?.registrationNumber || null;
+      const parsedExamDate = parseSafeDate(examDate || passingDate) || existing?.examDate || null;
+      const parsedExpiryDate = parseSafeDate(expiryDate || expireDate) ?? existing?.expiryDate ?? null;
+      const parsedPresentDate = parseSafeDate(presentDate) || parsedExamDate;
+      const safeOccupation = occupation?.trim() || takamulProfession?.trim() || visaProfession?.trim() || file.profession || null;
+
+      const takamulData = {
+        certificateNumber: safeCertNo,
+        examDate: parsedExamDate,
+        presentDate: parsedPresentDate,
+        expiryDate: parsedExpiryDate,
+        registrationNumber: safeRegNo,
+        centerDistrict: centerDistrict || "Dhaka",
+        status: status || "Present",
+        reportStatus: takamulReport,
+        doneBy: doneBy || "Office",
+        visaProfession: safeOccupation,
+        takamulProfession: safeOccupation,
+        remarks: remarks || "",
+      };
+
+      try {
+        if (existing) {
+          await db.takamulProcess.update({ where: { id: existing.id }, data: takamulData });
+        } else {
+          await db.takamulProcess.create({ data: { fileId, ...takamulData } });
+        }
+      } catch (error) {
+        rethrowUnique(error, "Takamul registration or certificate number is already used by another file.");
       }
 
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Mofa", status: "ACTIVE" },
-      });
+      const takamulAdvanced = takamulPassed ? await advanceFile(db, file, "Mofa") : false;
 
-      return NextResponse.json({ ok: true, message: "Takamul skill certificate saved and moved to Visa / MOFA stage!" });
+      return NextResponse.json({ ok: true, message: takamulAdvanced ? "Takamul skill certificate saved and moved to Visa / MOFA stage!" : "Takamul skill test details saved." });
     }
 
     // 4.5. Update Dubai / Europe MOHRE Labor Approval & Offer Letter
@@ -1425,8 +1524,10 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         remarks: z.string().nullish(),
       }).parse(body);
 
-      const safeAppNo = applicationNo?.trim() || `MB-${Date.now().toString().slice(-6)}`;
-      const safeStatus = approvalStatus?.trim() || "Approved";
+      assertFileOpen(file);
+      const safeAppNo = applicationNo?.trim();
+      if (!safeAppNo) throw new AppError("UNPROCESSABLE", "Labor approval application number is required.", 422);
+      const safeStatus = allowedStatus(approvalStatus, APPROVAL_STATUSES, "Approval status");
 
       // 1. Create or update WorkflowEvent for Labor Approval
       const existingEvent = await db.workflowEvent.findFirst({
@@ -1440,7 +1541,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       const eventData = {
         applicationNo: safeAppNo,
         laborCardNo: laborCardNo?.trim() || "",
-        offerLetterStatus: offerLetterStatus || "Signed & Verified",
+        offerLetterStatus: offerLetterStatus?.trim() || "",
         approvalStatus: safeStatus,
         companyName: companyName || "",
         remarks: remarks || "",
@@ -1469,19 +1570,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         });
       }
 
-      // 3. Move file stage to next stage: "E-Visa Stamping"
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: {
-          currentStage: "E-Visa Stamping",
-          status: "ACTIVE",
-          ...(companyName ? { company: companyName.trim() } : {}),
-        },
-      });
+      if (companyName?.trim()) await db.processingFile.update({ where: { id: fileId }, data: { company: companyName.trim() } });
+      // 3. Move forward to "E-Visa Stamping" only once the approval is actually granted.
+      const approvalAdvanced = safeStatus === "Approved" ? await advanceFile(db, file, "E-Visa Stamping") : false;
 
       return NextResponse.json({
         ok: true,
-        message: "MOHRE Labor Approval saved and moved to E-Visa Stamping stage!",
+        message: approvalAdvanced ? "MOHRE Labor Approval saved and moved to E-Visa Stamping stage!" : "MOHRE Labor Approval saved.",
       });
     }
 
@@ -1499,11 +1594,17 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         sponsorName: z.string().nullish(),
       }).parse(body);
 
-      const parsedIssue = parseSafeDate(issueDate) || new Date();
-      const parsedExpiry = parseSafeDate(expiryDate) || new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
-      const safeVisaNo = visaNumber?.trim() || `VISA-${Date.now().toString().slice(-6)}`;
-      const safeMofaNo = mofaNumber?.trim() || `MOFA-${Date.now().toString().slice(-6)}`;
-      const resolvedStatus = status || visaStatus || (action === "update-mofa" ? "Submitted" : "Stamped");
+      assertFileOpen(file);
+      const isMofa = action === "update-mofa";
+      const resolvedStatus = allowedStatus(status || visaStatus, isMofa ? MOFA_STATUSES : VISA_STATUSES, isMofa ? "MOFA status" : "Visa status");
+      const safeVisaNo = visaNumber?.trim() || "";
+      const safeMofaNo = mofaNumber?.trim() || "";
+      if (isMofa && !safeMofaNo) throw new AppError("UNPROCESSABLE", "MOFA number is required.", 422);
+      if (!isMofa && !safeVisaNo) throw new AppError("UNPROCESSABLE", "Visa number is required.", 422);
+      const parsedIssue = parseSafeDate(issueDate) || null;
+      const parsedExpiry = parseSafeDate(expiryDate) || null;
+      if (!isMofa && (!parsedIssue || !parsedExpiry)) throw new AppError("UNPROCESSABLE", "Visa issue date and expiry date are required.", 422);
+      if (isMofa && !parsedIssue && !parseSafeDate(body.submitDate)) throw new AppError("UNPROCESSABLE", "MOFA submission date is required.", 422);
 
       if (action === "update-mofa") {
         const existingMofa = await db.mofaProcess.findFirst({ where: { fileId } });
@@ -1518,9 +1619,15 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           });
         }
 
+        // A completed MOFA extends the medical validity from 60 to 90 days after the examination.
+        if (/approved|done|complete|valid/i.test(resolvedStatus)) {
+          const med = await db.medicalProcess.findFirst({ where: { fileId }, orderBy: { createdAt: "desc" }, select: { id: true, testDate: true } });
+          if (med?.testDate) await db.medicalProcess.update({ where: { id: med.id }, data: { expiryDate: new Date(med.testDate.getTime() + 90 * 86400000) } });
+        }
       }
 
-      if (action !== "update-mofa") {
+      if (!isMofa) {
+        const issueAt = parsedIssue as Date, expiryAt = parsedExpiry as Date;
         const existingVisa = await db.visaProcess.findFirst({ where: { fileId } });
         if (existingVisa) {
           await db.visaProcess.update({
@@ -1528,8 +1635,8 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             data: {
               visaNumber: safeVisaNo,
               status: resolvedStatus,
-              issueDate: parsedIssue,
-              expiryDate: parsedExpiry,
+              issueDate: issueAt,
+              expiryDate: expiryAt,
             },
           });
         } else {
@@ -1538,8 +1645,8 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
               fileId,
               visaNumber: safeVisaNo,
               status: resolvedStatus,
-              issueDate: parsedIssue,
-              expiryDate: parsedExpiry,
+              issueDate: issueAt,
+              expiryDate: expiryAt,
             },
           });
         }
@@ -1556,19 +1663,19 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
               visaNumber: safeVisaNo,
               uidNumber: uidNumber || uidNo || "",
               sponsorName: sponsorName || "",
-              issueDate: parsedIssue.toISOString(),
-              expiryDate: parsedExpiry.toISOString(),
+              issueDate: issueAt.toISOString(),
+              expiryDate: expiryAt.toISOString(),
             },
           },
         });
 
       }
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Manpower", status: "ACTIVE" },
-      });
+      // Forward-only, and only when the step is actually complete: MOFA -> Biometrics, visa/e-visa -> Manpower.
+      const stepDone = isMofa ? /^(approved|done|completed|valid)$/i.test(resolvedStatus) : /^(approved|issued|stamped|done)$/i.test(resolvedStatus);
+      const nextStage = isMofa ? "Biometrics" : "Manpower";
+      const visaAdvanced = stepDone ? await advanceFile(db, file, nextStage) : false;
 
-      return NextResponse.json({ ok: true, message: "Visa & Entry Permit updated and moved to Manpower Clearance stage!" });
+      return NextResponse.json({ ok: true, message: visaAdvanced ? (isMofa ? "MOFA updated and moved to Biometrics stage!" : "Visa & Entry Permit updated and moved to Manpower Clearance stage!") : (isMofa ? "MOFA details saved." : "Visa & Entry Permit details saved.") });
     }
 
     // 6. Update BMET Manpower Clearance
@@ -1582,69 +1689,84 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         documentId: z.string().nullish(),
       }).parse(body);
 
-      const resolvedStatus = status || "Approved";
+      assertFileOpen(file);
+      const resolvedStatus = allowedStatus(status, MANPOWER_STATUSES, "Manpower status");
+      const mpApproved = resolvedStatus === "Approved";
       const existingMp = await db.manpowerProcess.findFirst({ where: { fileId } });
+      const mpReference = reference?.trim() || existingMp?.reference || "";
+      if (!mpReference) throw new AppError("UNPROCESSABLE", "Manpower (BMET) reference number is required.", 422);
       if (existingMp) {
         await db.manpowerProcess.update({
           where: { id: existingMp.id },
           data: {
-            reference: reference || existingMp.reference || `BMET-KSA-${file.fileNo.slice(-6)}`,
+            reference: mpReference,
             status: resolvedStatus,
-            company: company || file.company || "Saudi Binladen Group",
-            profession: profession || file.profession || "Electrician / Plumber",
-            approvedAt: new Date(),
+            company: company || file.company || existingMp.company || null,
+            profession: profession || file.profession || existingMp.profession || null,
+            ...(mpApproved ? { approvedAt: new Date() } : {}),
           },
         });
       } else {
         await db.manpowerProcess.create({
           data: {
             fileId,
-            reference: reference || `BMET-KSA-${file.fileNo.slice(-6)}`,
-            company: company || file.company || "Saudi Binladen Group",
-            profession: profession || file.profession || "Electrician / Plumber",
+            reference: mpReference,
+            company: company || file.company || null,
+            profession: profession || file.profession || null,
             status: resolvedStatus,
             submittedAt: new Date(),
-            approvedAt: new Date(),
+            approvedAt: mpApproved ? new Date() : null,
           },
         });
       }
 
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Flight", status: "ACTIVE" },
-      });
+      const mpAdvanced = mpApproved ? await advanceFile(db, file, "Flight") : false;
 
-      return NextResponse.json({ ok: true, message: "BMET Manpower clearance approved and moved to Flight stage!" });
+      return NextResponse.json({ ok: true, message: mpAdvanced ? "BMET Manpower clearance approved and moved to Flight stage!" : "BMET Manpower clearance details saved." });
     }
 
     // 7. Update Flight
     if (action === "update-flight" || action === "book-flight") {
-      const { airline, flightNumber, departureDate, pnr } = z.object({
+      const { airline, flightNumber, departureDate, arrivalDate, departureAirport, destination, ticketNumber, baggage, pnr } = z.object({
         airline: z.string().nullish(),
         flightNumber: z.string().nullish(),
         departureDate: z.string().nullish(),
         pnr: z.string().nullish(),
+        arrivalDate: z.string().nullish(),
+        departureAirport: z.string().nullish(),
+        destination: z.string().nullish(),
+        ticketNumber: z.string().nullish(),
+        baggage: z.string().nullish(),
       }).parse(body);
 
-      const parsedDep = parseSafeDate(departureDate) || new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
+      assertFileOpen(file);
+      const flightStatus = body.status ? allowedStatus(String(body.status), FLIGHT_STATUSES, "Flight status") : "Scheduled";
+      const manpowerIdx = STAGE_ORDER.indexOf("Manpower");
+      const curIdx = STAGE_ORDER.indexOf(file.currentStage || "");
+      if (curIdx >= 0 && curIdx < manpowerIdx) throw new AppError("PREREQUISITE_INCOMPLETE", "Manpower clearance must be completed before the flight is booked.", 409);
+      const parsedDep = parseSafeDate(departureDate);
+      if (!parsedDep || !flightNumber?.trim() || !airline?.trim()) throw new AppError("INVALID_FLIGHT", "Enter the airline, flight number and departure date/time from the ticket.", 422);
 
       const existingPassenger = body._projectionFlightId ? await db.flightPassenger.findUnique({
         where: { flightId_fileId: { flightId: String(body._projectionFlightId), fileId } },
       }) : null;
       const flightData = {
-        flightNo: flightNumber || "SV-803", airline: airline || "Saudia Airlines",
-        departureAt: parsedDep, departureAirport: "DAC", destination: file.country || "Destination",
-        status: body.status || "Scheduled", pnr: pnr || null,
+        flightNo: flightNumber.trim(), airline: airline.trim(),
+        departureAt: parsedDep, arrivalAt: parseSafeDate(arrivalDate) || null, departureAirport: departureAirport?.trim() || "", destination: destination?.trim() || file.country || "",
+        status: flightStatus, pnr: pnr || null,
       };
       const flight = existingPassenger
         ? await db.flight.update({ where: { id: existingPassenger.flightId }, data: flightData })
         : await db.flight.create({ data: flightData });
-      if (!existingPassenger) await db.flightPassenger.create({ data: { fileId, flightId: flight.id, ticketNo: `TKT-${crypto.randomUUID()}` } });
+      if (existingPassenger) await db.flightPassenger.update({ where: { flightId_fileId: { flightId: flight.id, fileId } }, data: { ticketNo: ticketNumber?.trim() || null, baggage: baggage?.trim() || null } });
+      if (!existingPassenger) await db.flightPassenger.create({ data: { fileId, flightId: flight.id, ticketNo: ticketNumber?.trim() || null, baggage: baggage?.trim() || null } });
 
-      await db.processingFile.update({
-        where: { id: fileId },
-        data: { currentStage: "Flight", status: "COMPLETED" },
-      });
+      if (flightStatus !== "Cancelled") {
+        await db.processingFile.update({
+          where: { id: fileId },
+          data: { currentStage: "Flight", status: "COMPLETED" },
+        });
+      }
 
       return NextResponse.json({ ok: true, message: "Flight scheduled and candidate dossier completed!" });
     }
@@ -1659,6 +1781,18 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         docSize: z.string().nullish(),
         fileData: z.string().nullish(),
       }).parse(body);
+
+      if (fileData && fileData.length > MAX_NOTE_FILE_BYTES * 1.37) {
+        throw new AppError("PAYLOAD_TOO_LARGE", "Attached file is too large (maximum 2 MB).", 413);
+      }
+
+      if (fileData) {
+        const m = /^data:([a-z0-9.+\/-]+);base64,([A-Za-z0-9+\/=\s]*)$/i.exec(fileData);
+        if (!m || !NOTE_FILE_MIME_ALLOWLIST.includes(m[1].toLowerCase())) {
+          throw new AppError("UNSUPPORTED_MEDIA_TYPE", "Attached file must be a PDF, JPEG, PNG, WebP or plain-text file.", 415);
+        }
+        if (Math.floor(m[2].length * 0.75) > MAX_NOTE_FILE_BYTES) throw new AppError("PAYLOAD_TOO_LARGE", "Attached file is too large (maximum 2 MB).", 413);
+      }
 
       const parsedPrice = typeof price === "string" ? parseFloat(price.replace(/[^0-9.]/g, "")) : Number(price) || 0;
 
@@ -1687,7 +1821,9 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     // 14. Delete Candidate Note
     if (action === "delete-note") {
       const { noteId } = z.object({ noteId: z.string() }).parse(body);
-      await db.workflowEvent.delete({ where: { id: noteId } }).catch(() => {});
+      // Only notes that belong to THIS file may be removed (other event types hold financial/audit data).
+      const removed = await db.workflowEvent.deleteMany({ where: { id: noteId, fileId, stage: "CANDIDATE_NOTE" } });
+      if (removed.count === 0) return NextResponse.json({ ok: false, error: "Note not found on this file." }, { status: 404 });
       return NextResponse.json({ ok: true, message: "Note removed successfully." });
     }
 
@@ -1700,6 +1836,10 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         formData: z.record(z.string(), z.any()).nullish(),
       }).parse(body);
 
+      // System event types must never be rewritten through the custom-stage form.
+      if (/^(CANDIDATE_NOTE|DISCOUNT_REQUEST|FINANCIAL_PACKAGE|FIT_CARD|MOFA_SUBMISSION|VISA_STAMPING)$/.test(stageCode)) {
+        return NextResponse.json({ ok: false, error: "This stage cannot be edited as a custom stage." }, { status: 422 });
+      }
       const statusVal = verificationStatus?.trim() || "Completed / Verified";
       const customData = (formData || {}) as any;
 

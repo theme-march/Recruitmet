@@ -1,4 +1,5 @@
 "use client";
+import "./general-settings-page.css";
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
@@ -263,7 +264,7 @@ export function GeneralSettingsPage() {
   };
 
   return (
-    <div className="country-design-page management-design-page" style={{ paddingBottom: "60px" }}>
+    <div className="country-design-page management-design-page general-settings-page" style={{ paddingBottom: "60px" }}>
       {/* 1. Breadcrumbs */}
       <nav className="country-design-breadcrumb" aria-label="Breadcrumb">
         <Link href="/dashboard">Dashboard</Link> / System Settings / <span>General Settings</span>
@@ -351,7 +352,7 @@ export function GeneralSettingsPage() {
       </header>
 
       {/* 3. Settings Tabs */}
-      <div
+      <div className="general-settings-tabs"
         style={{
           display: "flex",
           gap: "8px",
@@ -362,6 +363,7 @@ export function GeneralSettingsPage() {
       >
         <button
           type="button"
+          aria-pressed={activeTab === "general"}
           onClick={() => setActiveTab("general")}
           style={{
             display: "inline-flex",
@@ -383,6 +385,7 @@ export function GeneralSettingsPage() {
 
         <button
           type="button"
+          aria-pressed={activeTab === "company"}
           onClick={() => setActiveTab("company")}
           style={{
             display: "inline-flex",
@@ -404,6 +407,7 @@ export function GeneralSettingsPage() {
 
         <button
           type="button"
+          aria-pressed={activeTab === "backup"}
           onClick={() => setActiveTab("backup")}
           style={{
             display: "inline-flex",
@@ -425,6 +429,7 @@ export function GeneralSettingsPage() {
 
         <button
           type="button"
+          aria-pressed={activeTab === "system"}
           onClick={() => setActiveTab("system")}
           style={{
             display: "inline-flex",
@@ -448,9 +453,9 @@ export function GeneralSettingsPage() {
       {/* 4. Tab Contents */}
       <form onSubmit={handleSubmit}>
         {activeTab === "general" && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: "24px", alignItems: "start" }}>
+          <div className="general-settings-brand-layout" style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: "24px", alignItems: "start" }}>
             {/* Left Column: Form Fields */}
-            <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+            <div className="settings-brand-stack" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
               {/* Card 1: Software Identity */}
               <div
                 style={{
@@ -606,7 +611,7 @@ export function GeneralSettingsPage() {
                   </h2>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: "16px", alignItems: "center" }}>
+                <div className="settings-logo-layout" style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: "16px", alignItems: "center" }}>
                   <div>
                     <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
                       Upload Custom Brand Logo
@@ -668,7 +673,7 @@ export function GeneralSettingsPage() {
                   </div>
 
                   {/* Logo Preview Tile */}
-                  <div style={{ textAlign: "center" }}>
+                  <div className="settings-logo-preview" style={{ textAlign: "center" }}>
                     <span style={{ display: "block", fontSize: "11px", color: "#8e8e93", marginBottom: "6px" }}>
                       Logo Preview
                     </span>
@@ -707,7 +712,7 @@ export function GeneralSettingsPage() {
             </div>
 
             {/* Right Column: Live App Mockup Preview */}
-            <div style={{ position: "sticky", top: "24px" }}>
+            <div className="settings-live-preview" style={{ position: "sticky", top: "24px" }}>
               <div
                 style={{
                   background: "#ffffff",
@@ -729,7 +734,7 @@ export function GeneralSettingsPage() {
                 </p>
 
                 {/* Mock Sidebar Header */}
-                <div
+                <div className="settings-preview-brand"
                   style={{
                     background: "#ffffff",
                     borderRadius: "12px",
@@ -775,7 +780,7 @@ export function GeneralSettingsPage() {
                 </div>
 
                 {/* Mock Browser Tab */}
-                <div
+                <div className="settings-preview-browser"
                   style={{
                     background: "#f1f5f9",
                     borderRadius: "10px",
@@ -1161,7 +1166,7 @@ export function GeneralSettingsPage() {
             </div>
 
             {/* 2. Middle Row: 2-Column Split (Scheduled Backup + Instant Manual Backup) */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(440px, 1fr))", gap: "20px", width: "100%", alignItems: "stretch" }}>
+            <div className="general-settings-backup-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(440px, 1fr))", gap: "20px", width: "100%", alignItems: "stretch" }}>
               {/* Left Card: Automatic Scheduled Backup */}
               <div
                 style={{

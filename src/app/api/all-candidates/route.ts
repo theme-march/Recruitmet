@@ -31,6 +31,7 @@ async function GETHandler(request: Request) {
       desk,
       page,
       pageSize,
+      all: url.searchParams.get("all") === "1",
     });
 
     return NextResponse.json(result);

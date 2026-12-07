@@ -32,6 +32,7 @@ const assets = {
   CalendarDays: ["6f619.svg", 14, 14],
   ChevronRight: ["ccbcc.svg", 12, 12],
   Phone: ["8293d.svg", 13, 13],
+  LoginLog: ["login-log.svg", 12, 12],
 } as const;
 
 export type DashboardIconName = keyof typeof assets;

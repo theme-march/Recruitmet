@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withApiAccess } from "@/lib/api-access";
+import { passportOcrImages, PassportInputError } from "@/lib/ocr/passport-input";
 import { processPassportOCR } from "@/lib/ocr/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const POST = withApiAccess("work-calls", POSTHandler);
-
-const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB
-const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 async function POSTHandler(request: NextRequest) {
   try {
@@ -21,26 +19,17 @@ async function POSTHandler(request: NextRequest) {
       return NextResponse.json({ success: false, error: "No primary passport file uploaded" }, { status: 400 });
     }
 
-    if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      return NextResponse.json(
-        { success: false, error: "Invalid file format. Please upload JPEG, PNG, or WebP images." },
-        { status: 400 }
-      );
+    for (const upload of [file, secondaryFile]) {
+      if (upload instanceof File && (upload.size === 0 || upload.size > 10 * 1024 * 1024)) {
+        throw new PassportInputError("Passport file must be between 1 byte and 10 MB.");
+      }
     }
-
-    if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json(
-        { success: false, error: "File exceeds 15MB size limit." },
-        { status: 400 }
-      );
-    }
-
-    const primaryBuffer = Buffer.from(await file.arrayBuffer());
-
-    let secondaryBuffer: Buffer | undefined;
-    if (secondaryFile && secondaryFile instanceof File && ALLOWED_MIME_TYPES.has(secondaryFile.type) && secondaryFile.size <= MAX_FILE_SIZE) {
-      secondaryBuffer = Buffer.from(await secondaryFile.arrayBuffer());
-    }
+    const primaryPages = await passportOcrImages(Buffer.from(await file.arrayBuffer()), file.type);
+    const secondaryPages = secondaryFile instanceof File && secondaryFile.size > 0
+      ? await passportOcrImages(Buffer.from(await secondaryFile.arrayBuffer()), secondaryFile.type)
+      : [];
+    const primaryBuffer = primaryPages[0];
+    const secondaryBuffer = secondaryPages[0] ?? primaryPages[1];
 
     // Process OCR with dedicated MRZ crop and VIZ extraction
     const ocrResult = await processPassportOCR(primaryBuffer, secondaryBuffer);
@@ -77,10 +66,11 @@ async function POSTHandler(request: NextRequest) {
       data: ocrResult,
     });
   } catch (error: any) {
+    if (error instanceof PassportInputError) return NextResponse.json({ success: false, error: error.message }, { status: 422 });
     // Log safe error without PII
     console.error("Passport OCR processing error:", error?.message || "Unknown error");
     return NextResponse.json(
-      { success: false, error: error?.message || "Failed to scan passport" },
+      { success: false, error: "Failed to scan passport" },
       { status: 500 }
     );
   }

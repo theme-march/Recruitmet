@@ -215,24 +215,28 @@ export async function claimFile(fileId: string, session: Session) {
     );
   }
 
-  // Quota check: max active files an officer can hold concurrently (e.g. 35)
-  if (!isSuperAdmin(session)) {
-    const activeCount = await prisma.processingFile.count({
-      where: {
-        assignedToId: session.userId,
-        status: "ACTIVE",
-      },
-    });
-    if (activeCount >= 35) {
-      throw new AppError(
-        "QUOTA_EXCEEDED",
-        "Workload limit reached: You currently have 35 active files. Please advance or complete existing files before claiming new ones.",
-        429
-      );
-    }
-  }
-
   return prisma.$transaction(async (tx) => {
+    // Re-check ownership and quota inside the transaction to avoid races.
+    const current = await tx.processingFile.findUnique({ where: { id: file.id }, select: { assignedToId: true } });
+    if (!current) throw new AppError("NOT_FOUND", "Candidate file not found in your office.", 404);
+    if (current.assignedToId && current.assignedToId !== session.userId && !isSuperAdmin(session)) {
+      throw new AppError("ALREADY_ASSIGNED", "This candidate file is already claimed by another officer.", 409);
+    }
+
+    // Quota check: max active files an officer can hold concurrently (e.g. 35)
+    if (!isSuperAdmin(session) && current.assignedToId !== session.userId) {
+      const activeCount = await tx.processingFile.count({
+        where: { assignedToId: session.userId, status: "ACTIVE" },
+      });
+      if (activeCount >= 35) {
+        throw new AppError(
+          "QUOTA_EXCEEDED",
+          "Workload limit reached: You currently have 35 active files. Please advance or complete existing files before claiming new ones.",
+          429
+        );
+      }
+    }
+
     // End any open assignment
     await tx.fileAssignment.updateMany({
       where: { fileId: file.id, endedAt: null },
@@ -317,18 +321,41 @@ export async function approveFile(
     throw new AppError("FORBIDDEN", "You do not have permission to approve candidates.", 403);
   }
 
-  const file = await prisma.processingFile.findUnique({
-    where: { id: fileId },
+  const file = await prisma.processingFile.findFirst({
+    where: { id: fileId, ...officeScope(session) },
     include: { candidate: true },
   });
   if (!file) throw new AppError("NOT_FOUND", "Candidate file not found.", 404);
 
-  // If Processing Manager approves, strictly assign to their own desk/profile
-  const assigneeId = isManager
-    ? session.userId
-    : targetAssignedToId !== undefined
-      ? targetAssignedToId
-      : (file.assignedToId || null);
+  // Only files awaiting approval may be approved (never re-activate HOLD/RETURNED/etc.)
+  if (file.status !== "PENDING" && file.status !== "DRAFT") {
+    throw new AppError("INVALID_STATE", `Only pending files can be approved (current status: ${file.status}).`, 409);
+  }
+
+  const canAssignOthers = isSuper || (await can(session, "files", "assign"));
+  let assigneeId: string | null;
+  if (isManager) {
+    // Processing officers take unassigned files; never steal another officer's file.
+    assigneeId = !file.assignedToId || file.assignedToId === session.userId ? session.userId : file.assignedToId;
+  } else if (targetAssignedToId !== undefined && targetAssignedToId !== null && targetAssignedToId !== file.assignedToId) {
+    if (file.assignedToId && !canAssignOthers) {
+      assigneeId = file.assignedToId;
+    } else {
+      const target = await prisma.user.findFirst({
+        where: {
+          id: targetAssignedToId,
+          status: "ACTIVE",
+          ...(isSuper ? {} : session.user.officeId ? { officeId: session.user.officeId } : { officeId: null }),
+          ...(file.officeId && !isSuper ? { OR: [{ officeId: file.officeId }, { officeId: null }] } : {}),
+        },
+        select: { id: true },
+      });
+      if (!target) throw new AppError("OFFICER_NOT_FOUND", "The selected officer was not found, is inactive, or is outside your office.", 404);
+      assigneeId = target.id;
+    }
+  } else {
+    assigneeId = file.assignedToId || null;
+  }
 
   return prisma.$transaction(async (tx) => {
     // 1. Update ProcessingFile status to ACTIVE
@@ -433,7 +460,7 @@ export async function transferFile(
       where: {
         id: targetOfficerId,
         status: "ACTIVE",
-        ...(session.user.officeId && !superAdmin ? { officeId: session.user.officeId } : {}),
+        ...(superAdmin ? {} : { officeId: session.user.officeId ?? null }),
       },
       include: { office: true },
     });
@@ -524,9 +551,7 @@ export async function getStaffWorkload(session: Session) {
     prisma.user.findMany({
       where: {
         status: "ACTIVE",
-        ...(session.user.officeId && !isSuperAdmin(session)
-          ? { officeId: session.user.officeId }
-          : {}),
+        ...(isSuperAdmin(session) ? {} : { officeId: session.user.officeId ?? null }),
       },
       select: {
         id: true,

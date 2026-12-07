@@ -20,7 +20,7 @@ export function projectWorkflowHistory<T extends Record<string, any>>(source: T,
   }
   if (history.managedStages.includes("FLIGHT")) {
     const r = current("FLIGHT");
-    result.flights = r ? [{ ticketNo: r.data.pnr, flight: { ...r.data, flightNo: r.data.flightNumber, departureAt: r.data.departureDate, status: recordStatus(r) } }] : [];
+    result.flights = r ? [{ ticketNo: r.data.ticketNumber || r.data.pnr, baggage: r.data.baggage, flight: { ...r.data, flightNo: r.data.flightNumber, departureAt: r.data.departureDate, arrivalAt: r.data.arrivalDate, status: recordStatus(r) } }] : [];
   }
   result.workflowEvents = (source.workflowEvents || []).filter((e: { stage: string }) => !e.stage.startsWith("__STAGE_RECORD"));
   const trash = new Set(history.documents.filter(d => d.trashedAt).map(d => d.id));

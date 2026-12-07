@@ -1,9 +1,14 @@
 "use client";
 
+import { DocumentRequirementEditor } from "./document-requirement-editor";
+import { defaultDocumentRequirements, parseRequirementMetadata, type DocumentRequirement } from "@/lib/document-requirements";
 import React, { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { reorderStages } from "@/lib/reorder-stages";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
+  GripVertical,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -61,6 +66,7 @@ export type CustomStageField = {
 export function parseStageDescription(raw: string | null | undefined): {
   text: string;
   fields: CustomStageField[];
+  documents?: DocumentRequirement[];
 } {
   if (!raw) return { text: "", fields: [] };
   let str = String(raw).trim();
@@ -74,6 +80,7 @@ export function parseStageDescription(raw: string | null | undefined): {
           return {
             text: parsed.text || "",
             fields: Array.isArray(parsed.fields) ? parsed.fields : [],
+            ...parseRequirementMetadata(JSON.stringify(parsed)),
           };
         }
         if (typeof parsed === "string") {
@@ -88,10 +95,11 @@ export function parseStageDescription(raw: string | null | undefined): {
   return { text: raw, fields: [] };
 }
 
-export function serializeStageDescription(text: string, fields: CustomStageField[]): string {
+export function serializeStageDescription(text: string, fields: CustomStageField[], documents?: DocumentRequirement[]): string {
   return JSON.stringify({
     text: text || "",
     fields: Array.isArray(fields) ? fields : [],
+    ...(documents !== undefined ? { documents } : {}),
   });
 }
 
@@ -126,6 +134,7 @@ const FIELD_TYPE_OPTIONS = [
 export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}) {
   const params = useParams();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const rawId = (countryId || (params?.id as string) || "").trim();
   const id = decodeURIComponent(rawId).trim();
   const hasRedirectedRef = useRef(false);
@@ -141,6 +150,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       subtitle: string;
       description: string;
       fields: CustomStageField[];
+      documents?: DocumentRequirement[];
       iconName: string;
       active: boolean;
       required: boolean;
@@ -148,18 +158,31 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     }>
   >([]);
   const [savingPipeline, setSavingPipeline] = useState(false);
+  const reorderingRef = useRef(false);
+  const draggingRef = useRef<string | null>(null);
+  const [draggingCode, setDraggingCode] = useState<string | null>(null);
+  const [dropTargetCode, setDropTargetCode] = useState<string | null>(null);
+  const [reorderNotice, setReorderNotice] = useState("");
+  const clearStageDrag = () => {
+    draggingRef.current = null;
+    setDraggingCode(null);
+    setDropTargetCode(null);
+  };
 
   // Add / Edit Modal State
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"ADD" | "EDIT">("ADD");
   const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [optionDrafts, setOptionDrafts] = useState<Record<string, string>>({});
   const [stageForm, setStageForm] = useState<{
     label: string;
     subtitle: string;
     description: string;
     fields: CustomStageField[];
+    documents?: DocumentRequirement[];
     iconName: string;
     active: boolean;
+    libraryCode?: string;
   }>({
     label: "",
     subtitle: "",
@@ -172,7 +195,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
   const fetchCountryData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/countries");
+      const res = await fetch("/api/countries", { cache: "no-store" });
       const json = await res.json();
       if (!json.success) throw new Error(json.error || "Failed to load countries");
 
@@ -235,6 +258,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
             subtitle: ex.subtitle || master?.subtitle || "Milestone",
             description: parsed.text || "Processing milestone requirement.",
             fields: parsed.fields || [],
+            documents: parsed.documents,
             iconName: ex.icon || master?.iconName || "FileText",
             active: Boolean(ex.active),
             required: Boolean(master?.required),
@@ -242,36 +266,11 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
           };
         });
 
-        // Add any missing master stages as inactive so admin can easily enable them
-        MASTER_STAGES.forEach((m) => {
-          if (!loadedStages.some((s) => s.code === m.code)) {
-            const newStage = {
-              code: m.code,
-              id: m.id,
-              label: m.label,
-              subtitle: m.subtitle,
-              description: m.description,
-              fields: [],
-              iconName: m.iconName,
-              active: false,
-              required: Boolean(m.required),
-              isCustom: false,
-            };
-            if (m.code === "FIT_CARD") {
-              const medIdx = loadedStages.findIndex((s) => s.code === "MEDICAL");
-              if (medIdx !== -1) {
-                loadedStages.splice(medIdx + 1, 0, newStage);
-                return;
-              }
-            }
-            loadedStages.push(newStage);
-          }
-        });
-
+        // Deleted stages stay deleted: missing standard stages can be re-added from "Add Stage".
         setStagesState(loadedStages);
       } else {
         const template = PIPELINE_TEMPLATES[templateKey] || PIPELINE_TEMPLATES.GENERAL;
-        const initialStages = MASTER_STAGES.map((m) => ({
+        const initialStages = template.stageCodes.map((c) => MASTER_STAGES.find((m) => m.code === c)!).filter(Boolean).map((m) => ({
           code: m.code,
           id: m.id,
           label: m.label,
@@ -298,14 +297,14 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     }
   }, [id]);
 
-  const persistStagesDirectly = async (stagesToSave: typeof stagesState, showToast = false) => {
-    if (!country) return;
+  const persistStagesDirectly = async (stagesToSave: typeof stagesState, showToast = false): Promise<boolean> => {
+    if (!country) return false;
     try {
       const allOrderedStages = stagesToSave.map((s, idx) => ({
         code: s.code,
         name: s.label,
         subtitle: s.subtitle || "",
-        description: serializeStageDescription(s.description, s.fields),
+        description: serializeStageDescription(s.description, s.fields, s.documents),
         icon: s.iconName,
         isCustom: Boolean(s.isCustom),
         sortOrder: idx + 1,
@@ -329,8 +328,12 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       if (showToast) {
         toast.success(`Pipeline saved & synced to database!`);
       }
+      void queryClient.invalidateQueries({ queryKey: ["document-collection"] });
+      return true;
     } catch (err: any) {
       console.error("Auto-persist error:", err);
+      toast.error(err.message || "Could not save the pipeline. Please try again.");
+      return false;
     }
   };
 
@@ -338,13 +341,26 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     setSelectedTemplate(templateKey);
     const template = PIPELINE_TEMPLATES[templateKey] || PIPELINE_TEMPLATES.GENERAL;
 
-    const nextStages = stagesState.map((s) => ({
+    // Make sure every preset stage exists for THIS country (re-add if it was deleted), then switch the rest off.
+    const missing = template.stageCodes
+      .filter((c) => !stagesState.some((s) => s.code === c))
+      .map((c) => MASTER_STAGES.find((m) => m.code === c)!)
+      .filter(Boolean)
+      .map((m) => ({
+        code: m.code, id: m.id, label: m.label, subtitle: m.subtitle, description: m.description,
+        fields: [] as CustomStageField[], iconName: m.iconName, active: true, required: Boolean(m.required), isCustom: false,
+      }));
+    const flightIdx = stagesState.findIndex((s) => s.code === "FLIGHT");
+    const base = [...stagesState];
+    if (missing.length) base.splice(flightIdx === -1 ? base.length : flightIdx, 0, ...missing);
+
+    const nextStages = base.map((s) => ({
       ...s,
       active: s.required || template.stageCodes.includes(s.code as any),
     }));
     setStagesState(nextStages);
     persistStagesDirectly(nextStages, false);
-    toast.info(`Applied "${template.name}" workflow preset (${template.stageCodes.length} stages)`);
+    toast.info(`Applied "${template.name}" preset (${template.stageCodes.length} stages)`);
   };
 
   const toggleStageActive = (code: string) => {
@@ -372,6 +388,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       fields: [],
       iconName: "FileCheck",
       active: true,
+      libraryCode: undefined,
     });
     setModalOpen(true);
   };
@@ -384,6 +401,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       subtitle: stage.subtitle || "",
       description: stage.description || "",
       fields: Array.isArray(stage.fields) ? [...stage.fields] : [],
+      documents: stage.documents ?? defaultDocumentRequirements(stage.code, stage.label, stage.isCustom),
       iconName: stage.iconName || "FileText",
       active: stage.active,
     });
@@ -422,6 +440,21 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     });
   };
 
+  // Dropdown options are stored as one comma-separated string; these helpers edit them as a list.
+  const optionList = (raw?: string) => (raw || "").split(",").map((o) => o.trim()).filter(Boolean);
+  const addFieldOptions = (index: number, fieldId: string) => {
+    const typed = (optionDrafts[fieldId] || "").split(/[,\n]/).map((o) => o.trim()).filter(Boolean);
+    if (typed.length === 0) return;
+    const current = optionList(stageForm.fields[index]?.options);
+    const merged = [...current];
+    for (const o of typed) if (!merged.some((m) => m.toLowerCase() === o.toLowerCase())) merged.push(o);
+    updateCustomField(index, { options: merged.join(", ") });
+    setOptionDrafts((prev) => ({ ...prev, [fieldId]: "" }));
+  };
+  const removeFieldOption = (index: number, option: string) => {
+    updateCustomField(index, { options: optionList(stageForm.fields[index]?.options).filter((o) => o !== option).join(", ") });
+  };
+
   const handleSaveStageForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stageForm.label.trim()) {
@@ -429,8 +462,23 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       return;
     }
 
+    // Include options that were typed but not yet added with Enter / "+ Add Option".
+    const fieldsWithDrafts = stageForm.fields.map((f) => {
+      const typed = (optionDrafts[f.id] || "").split(/[,\n]/).map((o) => o.trim()).filter(Boolean);
+      if (f.type !== "select" || typed.length === 0) return f;
+      const merged = (f.options || "").split(",").map((o) => o.trim()).filter(Boolean);
+      for (const o of typed) if (!merged.some((m) => m.toLowerCase() === o.toLowerCase())) merged.push(o);
+      return { ...f, options: merged.join(", ") };
+    });
+    const missingOptions = fieldsWithDrafts.find((f) => f.type === "select" && !(f.options || "").split(",").some((o) => o.trim()));
+    if (missingOptions) {
+      toast.error(`Add at least one option to the dropdown "${missingOptions.label || "field"}".`);
+      return;
+    }
+    setOptionDrafts({});
+
     // Ensure all fields have valid labels and fallback if blank
-    const validFields = stageForm.fields.map((f, idx) => {
+    const validFields = fieldsWithDrafts.map((f, idx) => {
       let label = (f.label || "").trim();
       if (!label) {
         label = (f.placeholder || "").trim() || (
@@ -450,21 +498,29 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       };
     });
 
+    if (stageForm.documents?.some(document => !document.label.trim())) { toast.error("Enter a name for each document requirement."); return; }
+
     let updatedStagesList: typeof stagesState = [];
 
     if (modalMode === "ADD") {
-      const customCode = `CUSTOM_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const libraryStage = stageForm.libraryCode ? MASTER_STAGES.find((m) => m.code === stageForm.libraryCode) : undefined;
+      if (libraryStage && stagesState.some((s) => s.code === libraryStage.code)) {
+        toast.error(`"${libraryStage.label}" is already in this country's pipeline.`);
+        return;
+      }
+      const customCode = libraryStage ? libraryStage.code : `CUSTOM_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       const newStageItem = {
         code: customCode,
-        id: stageForm.label.trim(),
+        id: libraryStage ? libraryStage.id : stageForm.label.trim(),
         label: stageForm.label.trim(),
         subtitle: stageForm.subtitle.trim() || "Custom Step",
         description: stageForm.description.trim() || "Custom recruitment stage requirement.",
         fields: validFields,
+        documents: stageForm.documents?.map(document => ({ ...document, type: document.type.replace("custom_CUSTOM_", `custom_${customCode}_`), dueStageCode: document.dueStageCode === "CUSTOM" ? customCode : document.dueStageCode })),
         iconName: stageForm.iconName,
         active: stageForm.active,
-        required: false,
-        isCustom: true,
+        required: libraryStage ? Boolean(libraryStage.required) : false,
+        isCustom: !libraryStage,
       };
 
       // Place before Flight (terminal step) if present
@@ -490,6 +546,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
               subtitle: stageForm.subtitle.trim() || s.subtitle,
               description: stageForm.description.trim() || s.description,
               fields: validFields,
+              documents: stageForm.documents,
               iconName: stageForm.iconName,
               active: s.required ? true : stageForm.active,
             }
@@ -512,31 +569,43 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
     toast.success(`Stage "${label}" removed from pipeline`);
   };
 
-  const moveStageUp = (index: number) => {
-    if (index === 0) return;
-    const copy = [...stagesState];
-    const temp = copy[index - 1];
-    copy[index - 1] = copy[index];
-    copy[index] = temp;
-    setStagesState(copy);
-    persistStagesDirectly(copy, false);
+  const moveStage = async (sourceCode: string, targetCode: string) => {
+    if (savingPipeline || reorderingRef.current) return;
+    const next = reorderStages(stagesState, sourceCode, targetCode);
+    if (next === stagesState) return;
+    reorderingRef.current = true;
+    const previous = stagesState;
+    setStagesState(next);
+    setSavingPipeline(true);
+    setReorderNotice("Saving stage order…");
+    try {
+      const saved = await persistStagesDirectly(next, false);
+      if (!saved) {
+        setStagesState(previous);
+        setReorderNotice("Could not save stage order. Previous order restored.");
+        return;
+      }
+      setReorderNotice("Stage order saved.");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["countries"] }),
+        queryClient.invalidateQueries({ queryKey: ["document-collection"] }),
+        queryClient.invalidateQueries({ queryKey: ["countries-list-stages"] }),
+        queryClient.invalidateQueries({ queryKey: ["processing-file-detail"] }),
+      ]);
+    } finally { reorderingRef.current = false; setSavingPipeline(false); }
   };
-
+  const moveStageUp = (index: number) => {
+    if (index > 0) void moveStage(stagesState[index].code, stagesState[index - 1].code);
+  };
   const moveStageDown = (index: number) => {
-    if (index >= stagesState.length - 1) return;
-    const copy = [...stagesState];
-    const temp = copy[index + 1];
-    copy[index + 1] = copy[index];
-    copy[index] = temp;
-    setStagesState(copy);
-    persistStagesDirectly(copy, false);
+    if (index < stagesState.length - 1) void moveStage(stagesState[index].code, stagesState[index + 1].code);
   };
 
   const handleSavePipelineConfig = async () => {
     if (!country) return;
     setSavingPipeline(true);
     try {
-      await persistStagesDirectly(stagesState, false);
+      if (!await persistStagesDirectly(stagesState, false)) return;
       const activeCount = stagesState.filter((s) => s.active).length;
       toast.success(`Pipeline for "${country.name}" saved with ${activeCount} active stages!`);
       await fetchCountryData();
@@ -619,12 +688,12 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
         <div className="country-pipeline-panel-heading">
           <div>
             <h2 id="pipeline-templates-title">1-Click Workflow Preset Templates</h2>
-            <p>Switch or apply standard recruitment pipelines across Gulf, European or East Asian destinations.</p>
+            <p>Apply the standard Passport, Medical, Payment and Flight stages to this country. Changes here never affect other countries.</p>
           </div>
           <span className="country-pipeline-badge">Template: {selectedTemplate}</span>
         </div>
         <div className="country-template-grid">
-          {Object.values(PIPELINE_TEMPLATES).map((tmpl) => {
+          {[PIPELINE_TEMPLATES.GENERAL].map((tmpl) => {
             const isSelected = selectedTemplate === tmpl.id;
             return (
               <button key={tmpl.id} type="button" aria-pressed={isSelected}
@@ -663,21 +732,48 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
       <section className="country-pipeline-panel country-master-stages-panel" aria-labelledby="pipeline-stages-title">
         <div className="country-pipeline-panel-heading">
           <div>
-            <h2 id="pipeline-stages-title">Master Recruitment Stages ({stagesState.length} Stages Available)</h2>
-            <p>Toggle stages ON / OFF. Use arrows (↑ / ↓) to re-order the processing sequence.</p>
+            <h2 id="pipeline-stages-title">{country.name} Recruitment Stages ({stagesState.length} Stages)</h2>
+            <p>Drag and drop cards to reorder, or use the arrows. Order saves automatically. Toggle, edit or delete stages. Changes apply to {country.name} only.</p>
           </div>
           <div className="country-pipeline-stage-actions">
-            <button data-action-ui="primary" data-action-size="normal" type="button" className="country-pipeline-primary" onClick={openAddModal}><Plus size={14} /> Add Custom Stage</button>
+            <button data-action-ui="primary" data-action-size="normal" type="button" className="country-pipeline-primary" disabled={savingPipeline} onClick={openAddModal}><Plus size={14} /> Add Stage</button>
             <span className="country-pipeline-enabled">● {activeStagesList.length} Enabled</span>
             <span className="country-pipeline-disabled">● {stagesState.length - activeStagesList.length} Disabled</span>
           </div>
         </div>
+        <p role="status" aria-live="polite" className="country-stage-order-notice">{reorderNotice}</p>
         <div className="country-stage-grid">
           {stagesState.map((st, index) => {
             const IconComponent = getStageIcon(st.iconName);
             const fieldCount = st.fields?.length || 0;
             return (
-              <div key={st.code} className={`country-stage-card ${st.active ? "enabled" : "disabled"}`}>
+              <div key={st.code} className={`country-stage-card ${st.active ? "enabled" : "disabled"}${draggingCode === st.code ? " is-dragging" : ""}${dropTargetCode === st.code ? " is-drop-target" : ""}`}
+                draggable={!savingPipeline}
+                onDragStart={event => {
+                  if (savingPipeline) { event.preventDefault(); return; }
+                  draggingRef.current = st.code;
+                  setDraggingCode(st.code);
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", st.code);
+                }}
+                onDragOver={event => {
+                  if (!draggingRef.current || savingPipeline || draggingRef.current === st.code) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  setDropTargetCode(st.code);
+                }}
+                onDragLeave={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTargetCode(current => current === st.code ? null : current);
+                }}
+                onDrop={event => {
+                  const source = draggingRef.current;
+                  if (!source) return;
+                  event.preventDefault();
+                  clearStageDrag();
+                  void moveStage(source, st.code);
+                }}
+                onDragEnd={clearStageDrag}>
+                <span className="country-stage-drag-hint"><GripVertical size={15} aria-hidden="true" /> Drag to reorder</span>
                 <div className="country-stage-card-heading">
                   <div className="country-stage-identity">
                     <div className="country-stage-icon"><IconComponent size={18} /></div>
@@ -687,26 +783,27 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
                     </div>
                   </div>
                   {st.required ? <span className="country-stage-required">Required</span> : (
-                    <button type="button" className="country-stage-toggle" aria-pressed={st.active}
-                      aria-label={`${st.active ? "Disable" : "Enable"} ${st.label}`}
-                      onClick={() => toggleStageActive(st.code)}>{st.active ? "ON" : "OFF"}</button>
+                    <button type="button" disabled={savingPipeline} className="country-stage-toggle" role="switch" aria-checked={st.active}
+                      aria-label={`${st.label} stage enabled`}
+                      title={`${st.label}: ${st.active ? "On" : "Off"}`}
+                      onClick={() => toggleStageActive(st.code)}><span className="country-stage-toggle-thumb" aria-hidden="true" /></button>
                   )}
                 </div>
                 <p>{st.description}</p>
                 {fieldCount > 0 && <span className="country-pipeline-badge country-stage-field-count">📋 {fieldCount} Custom Input Field{fieldCount > 1 ? "s" : ""} Configured</span>}
                 <div className="country-stage-card-footer">
                   <div className="country-stage-reorder">
-                    <button data-action-ui="secondary" data-action-size="icon" type="button" disabled={index === 0} onClick={() => moveStageUp(index)}
+                    <button data-action-ui="secondary" data-action-size="icon" type="button" disabled={savingPipeline || index === 0} onClick={() => moveStageUp(index)}
                       title="Move stage earlier in sequence" aria-label={`Move ${st.label} earlier`}><ArrowUp size={14} /></button>
-                    <button data-action-ui="secondary" data-action-size="icon" type="button" disabled={index === stagesState.length - 1} onClick={() => moveStageDown(index)}
+                    <button data-action-ui="secondary" data-action-size="icon" type="button" disabled={savingPipeline || index === stagesState.length - 1} onClick={() => moveStageDown(index)}
                       title="Move stage later in sequence" aria-label={`Move ${st.label} later`}><ArrowDown size={14} /></button>
                     <span>Pos #{index + 1}</span>
                   </div>
                   <div className="country-stage-edit-actions">
-                    <button data-action-ui="secondary" data-action-size="normal" type="button" onClick={() => openEditModal(st)} title="Edit stage & custom input fields"
+                    <button data-action-ui="secondary" data-action-size="normal" type="button" disabled={savingPipeline} onClick={() => openEditModal(st)} title="Edit stage & custom input fields"
                       aria-label={`Edit ${st.label}`}><Edit2 size={12} /> Edit {fieldCount > 0 ? `(${fieldCount})` : ""}</button>
-                    {st.isCustom && <button data-action-ui="danger" data-action-size="normal" type="button" className="country-stage-delete" onClick={() => handleDeleteStage(st.code, st.label)}
-                      title="Delete custom stage"><Trash2 size={12} /> Delete</button>}
+                    {!st.required && <button data-action-ui="danger" data-action-size="normal" type="button" className="country-stage-delete" disabled={savingPipeline} onClick={() => handleDeleteStage(st.code, st.label)}
+                      title={`Delete stage from ${country.name} only`}><Trash2 size={12} /> Delete</button>}
                   </div>
                 </div>
               </div>
@@ -767,7 +864,7 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
             >
               <b style={{ fontSize: "16px", color: "var(--ink)", display: "flex", alignItems: "center", gap: "8px" }}>
                 <Sparkles size={18} style={{ color: "#007aff" }} />
-                {modalMode === "ADD" ? "Add Custom Recruitment Stage" : `Configure Stage: ${stageForm.label}`}
+                {modalMode === "ADD" ? "Add Recruitment Stage" : `Configure Stage: ${stageForm.label}`}
               </b>
               <button data-action-ui="neutral" data-action-size="icon" className="master-modal-close"
                 type="button"
@@ -781,6 +878,30 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
 
             {/* Modal Form Scrollable */}
             <form onSubmit={handleSaveStageForm} style={{ padding: "22px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "18px" }}>
+              {modalMode === "ADD" && (() => {
+                const available = MASTER_STAGES.filter((m) => !stagesState.some((s) => s.code === m.code));
+                if (available.length === 0) return null;
+                return (
+                  <div>
+                    <label style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "block", marginBottom: "6px" }}>
+                      Start from a standard stage (optional)
+                    </label>
+                    <select
+                      value={stageForm.libraryCode || ""}
+                      onChange={(e) => {
+                        const m = MASTER_STAGES.find((x) => x.code === e.target.value);
+                        setStageForm(m
+                          ? { ...stageForm, documents: undefined, libraryCode: m.code, label: m.label, subtitle: m.subtitle, description: m.description, iconName: m.iconName }
+                          : { ...stageForm, documents: undefined, libraryCode: undefined });
+                      }}
+                      style={{ width: "100%", height: "40px", padding: "0 14px", borderRadius: "10px", border: "1px solid var(--line)", background: "#fafafd", fontSize: "13px" }}
+                    >
+                      <option value="">Custom stage (write your own)</option>
+                      {available.map((m) => <option key={m.code} value={m.code}>{m.label} — {m.subtitle}</option>)}
+                    </select>
+                  </div>
+                );
+              })()}
               {/* Basic Info */}
               <div className="country-modal-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                 <div>
@@ -890,6 +1011,14 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
                   })}
                 </div>
               </div>
+
+              <DocumentRequirementEditor
+                key={editingCode || stageForm.libraryCode || "CUSTOM"}
+                stageCode={editingCode || stageForm.libraryCode || "CUSTOM"}
+                stages={stagesState}
+                value={stageForm.documents ?? defaultDocumentRequirements(editingCode || stageForm.libraryCode || "CUSTOM", stageForm.label || "Stage document", !stageForm.libraryCode && !editingCode)}
+                onChange={documents => setStageForm(previous => ({ ...previous, documents }))}
+              />
 
               {/* CUSTOM FORM FIELDS BUILDER SECTION */}
               <div className="master-modal-panel"
@@ -1051,22 +1180,51 @@ export function CountryPipelineDetail({ countryId }: { countryId?: string } = {}
                         </div>
 
                         {field.type === "select" && (
-                          <div>
-                            <input
-                              type="text"
-                              placeholder="Comma-separated options (e.g. Fit, Unfit, Pending Approval)"
-                              value={field.options || ""}
-                              onChange={(e) => updateCustomField(fIdx, { options: e.target.value })}
-                              style={{
-                                width: "100%",
-                                height: "32px",
-                                padding: "0 10px",
-                                borderRadius: "6px",
-                                border: "1px solid #cbd5e1",
-                                fontSize: "11.5px",
-                                background: "#fafafd",
-                              }}
-                            />
+                          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                            <div style={{ display: "flex", gap: "8px" }}>
+                              <input
+                                type="text"
+                                placeholder="Type an option and press Enter (e.g. Fit)"
+                                value={optionDrafts[field.id] || ""}
+                                onChange={(e) => setOptionDrafts((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    addFieldOptions(fIdx, field.id);
+                                  }
+                                }}
+                                style={{ flex: 1, height: "34px", padding: "0 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fafafd" }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => addFieldOptions(fIdx, field.id)}
+                                style={{ height: "34px", padding: "0 14px", borderRadius: "6px", border: "none", background: "#007aff", color: "#fff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                              >
+                                + Add Option
+                              </button>
+                            </div>
+                            {optionList(field.options).length === 0 ? (
+                              <small style={{ color: "#94a3b8" }}>No options yet. Add at least one — you can add many (or paste several separated by commas).</small>
+                            ) : (
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                                {optionList(field.options).map((opt) => (
+                                  <span
+                                    key={opt}
+                                    style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "4px 6px 4px 10px", borderRadius: "999px", background: "#eaf2ff", border: "1px solid #b9d7ff", color: "#1d4ed8", fontSize: "12px", fontWeight: 600 }}
+                                  >
+                                    {opt}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove option ${opt}`}
+                                      onClick={() => removeFieldOption(fIdx, opt)}
+                                      style={{ border: "none", background: "transparent", color: "#1d4ed8", cursor: "pointer", fontSize: "14px", lineHeight: 1, padding: "0 2px" }}
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

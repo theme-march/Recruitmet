@@ -1,3 +1,5 @@
+import { uniqueSuffix } from "@/lib/id-generator";
+import { privateStorage } from "@/server/storage";
 import "server-only";
 
 import type { z } from "zod";
@@ -58,7 +60,7 @@ export async function createCandidate(
   }
 
   const { alternatePhones, ...candidateInput } = input;
-  const suffix = Date.now().toString().slice(-8);
+  const suffix = `${Date.now().toString().slice(-6)}${uniqueSuffix(4)}`;
 
   // If Processing Manager creates, strictly assign to their own desk/profile
   const targetAssignedToId = isManager
@@ -92,7 +94,7 @@ export async function createCandidate(
         : candidateInput.preferredCountry.includes("Dubai")
           ? "Dubai"
           : candidateInput.preferredCountry;
-      const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
+      const fileNo = `FILE-${uniqueSuffix(8)}`;
 
       const pf = await tx.processingFile.create({
         data: {
@@ -166,7 +168,9 @@ export async function listCandidates(
           { assignedToId: null },
         ],
       }
-    : {};
+    : appRole === "CALL_CENTER"
+      ? { createdById: session.userId }
+      : {};
 
   const where = {
     ...officeScope(session),
@@ -318,4 +322,102 @@ export async function assignCandidate(
 
     return updatedCandidate;
   });
+}
+
+
+/**
+ * Permanently deletes a candidate with everything that hangs off them (files and their stage records, documents, interviews, calls).
+ * Super Administrator only. Refused while payments exist: money records and receipts must never disappear silently.
+ * Everything runs in one transaction, so a failure leaves the data exactly as it was.
+ */
+export async function deleteCandidatePermanently(
+  candidateId: string,
+  session: NonNullable<AwaitedSession>,
+  db: Pick<typeof prisma, "$transaction"> = prisma,
+) {
+  if (toAppRole(session.user.role?.name || "") !== "SUPER_ADMIN") {
+    throw new AppError("FORBIDDEN", "Only a Super Administrator can delete a candidate.", 403);
+  }
+  const candidate = await prisma.candidate.findUnique({
+    where: { id: candidateId },
+    select: { id: true, candidateNo: true, fullName: true, files: { select: { id: true } } },
+  });
+  if (!candidate) throw new AppError("NOT_FOUND", "Candidate not found.", 404);
+  const fileIds = candidate.files.map((f) => f.id);
+
+  const paymentCount = await prisma.payment.count({
+    where: { OR: [{ candidateId }, ...(fileIds.length ? [{ fileId: { in: fileIds } }] : [])] },
+  });
+  if (paymentCount > 0) {
+    throw new AppError(
+      "CANDIDATE_HAS_PAYMENTS",
+      `${candidate.fullName} has ${paymentCount} payment record(s). Payments and receipts cannot be deleted, so this candidate cannot be removed.`,
+      409,
+    );
+  }
+
+  const storedKeys: string[] = [];
+  try {
+    await db.$transaction(async (tx) => {
+      const fileScope = fileIds.length ? [{ fileId: { in: fileIds } }] : [];
+      const docs = await tx.document.findMany({
+        where: { OR: [{ candidateId }, ...fileScope] },
+        select: { id: true, versions: { select: { storedObjectId: true, storedObject: { select: { objectKey: true } } } } },
+      });
+      const docIds = docs.map((d) => d.id);
+      const storedIds = [...new Set(docs.flatMap((d) => d.versions.map((v) => v.storedObjectId)))];
+      docs.forEach((d) => d.versions.forEach((v) => storedKeys.push(v.storedObject.objectKey)));
+      if (docIds.length) {
+        await tx.documentHistory.deleteMany({ where: { documentId: { in: docIds } } });
+        await tx.documentVerification.deleteMany({ where: { documentId: { in: docIds } } });
+        await tx.documentVersion.deleteMany({ where: { documentId: { in: docIds } } });
+        await tx.document.deleteMany({ where: { id: { in: docIds } } });
+      }
+      if (storedIds.length) await tx.storedObject.deleteMany({ where: { id: { in: storedIds } } });
+
+      if (fileIds.length) {
+        const byFile = { fileId: { in: fileIds } };
+        await tx.passportProcess.deleteMany({ where: byFile });
+        await tx.medicalProcess.deleteMany({ where: byFile });
+        await tx.mofaProcess.deleteMany({ where: byFile });
+        await tx.takamulProcess.deleteMany({ where: byFile });
+        await tx.biometricProcess.deleteMany({ where: byFile });
+        await tx.policeClearance.deleteMany({ where: byFile });
+        await tx.visaProcess.deleteMany({ where: byFile });
+        await tx.manpowerProcess.deleteMany({ where: byFile });
+        await tx.flightPassenger.deleteMany({ where: byFile });
+        await tx.holdReturn.deleteMany({ where: byFile });
+        await tx.reprocessRequest.deleteMany({ where: byFile });
+        await tx.processingFile.deleteMany({ where: { id: { in: fileIds } } });
+      }
+      await tx.interview.deleteMany({ where: { candidateId } });
+      await tx.workCall.deleteMany({ where: { candidateId } });
+      await tx.candidate.delete({ where: { id: candidateId } });
+      await tx.auditLog.create({
+        data: {
+          userId: session.userId,
+          role: session.user.role.name,
+          module: "Candidate",
+          recordId: candidateId,
+          action: "DELETE",
+          oldValue: { candidateNo: candidate.candidateNo, fullName: candidate.fullName, files: fileIds.length, documents: docIds.length },
+          correlationId: crypto.randomUUID(),
+        },
+      });
+    });
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "P2003") {
+      throw new AppError(
+        "CANDIDATE_IN_USE",
+        `${candidate.fullName} is still linked to other records (for example a flight, a passport handover or an embassy batch), so it cannot be deleted.`,
+        409,
+      );
+    }
+    throw error;
+  }
+
+  // Stored scan bytes go only after the database commit succeeded.
+  const storage = privateStorage();
+  await Promise.all(storedKeys.map((key) => storage.remove(key).catch(() => {})));
+  return { id: candidate.id, candidateNo: candidate.candidateNo, fullName: candidate.fullName };
 }

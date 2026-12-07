@@ -213,7 +213,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
           setDemands(body.data);
         }
       })
-      .catch(() => {});
+      .catch(() => toast.error("Could not load demands for the interview form."));
   }, []);
 
   const today = new Date();
@@ -280,7 +280,6 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
       setTitle(`${compName} - ${dem.profession} Selection Drive`);
       setCompany(compName);
       setProfession(dem.profession);
-      setCapacity(dem.visaQuantity || dem.quantity || 50);
 
       // Auto pre-select country from Demand
       if (dem.country) {
@@ -293,11 +292,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
         else setSelectedCountry(dem.country);
       }
 
-      setInstructions(
-        `Salary: ${dem.salary ? `${dem.salary} ${dem.currency || "SAR"}` : "Competitive"} | Package: ৳ ${
-          dem.visaRate ? Number(dem.visaRate).toLocaleString() : "500,000"
-        } | Requirements: Trade experience & original passport`
-      );
+      setInstructions("Requirements: Trade experience & original passport");
 
       if (!scheduledAt) {
         const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -362,7 +357,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not create interview drive");
-      toast.success("Interview drive created and linked to Works & Demands!");
+      toast.success("Interview drive created and linked to Works & Categories!");
       setCreateOpen(false);
       // Reset form
       setSelectedDemandId("");
@@ -528,7 +523,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
                       <option value="">-- None (Create Custom / Manual Interview) --</option>
                       {demands.map((d) => (
                         <option key={d.id} value={d.id}>
-                          {d.demandNo} · {d.company?.name || d.title} · {d.profession} ({d.visaQuantity || d.quantity} Visas)
+                          {d.demandNo} · {d.company?.name || d.title} · {d.profession}
                         </option>
                       ))}
                     </select>
@@ -538,7 +533,7 @@ export function InterviewListPage({ upcomingOnly = false, initialData }: { upcom
                     <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-xs text-emerald-800 font-bold">
                       <div className="flex items-center gap-2">
                         <Sparkles size={14} className="text-emerald-600 shrink-0" />
-                        <span>Auto-filled from Works &amp; Demands. You can still edit any field below.</span>
+                        <span>Auto-filled from Works &amp; Categories. You can still edit any field below.</span>
                       </div>
                       <button data-action-ui="neutral" data-action-size="normal"
                         type="button"

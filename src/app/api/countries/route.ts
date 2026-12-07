@@ -161,7 +161,7 @@ function matchesCountryName(countryName: string, countryCode: string, targetName
     );
   } catch (error: any) {
     console.error("GET /api/countries error:", error);
-    return NextResponse.json({ success: false, error: error.message || "Failed to load countries" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Failed to load countries" }, { status: 500 });
   }
 }
 
@@ -198,7 +198,7 @@ async function POSTHandler(req: Request) {
           currency: currency?.trim().toUpperCase() || "USD",
           timezone: timezone?.trim() || "UTC",
           phoneCode: phoneCode?.trim() || null,
-          workflowType: workflowType?.trim() || "GENERAL",
+          workflowType: "GENERAL", // new destinations always start from the single General pipeline
           active: active !== undefined ? Boolean(active) : true,
         },
       });
@@ -211,7 +211,7 @@ async function POSTHandler(req: Request) {
             currency: currency?.trim().toUpperCase() || "USD",
             timezone: timezone?.trim() || "UTC",
             phoneCode: phoneCode?.trim() || null,
-            workflowType: workflowType?.trim() || "GENERAL",
+            workflowType: "GENERAL", // new destinations always start from the single General pipeline
             active: active !== undefined ? Boolean(active) : true,
           },
         });
@@ -267,7 +267,7 @@ async function POSTHandler(req: Request) {
     return NextResponse.json({ success: true, data: newCountry, message: `Country "${newCountry.name}" created successfully` }, { status: 201 });
   } catch (error: any) {
     console.error("POST /api/countries error:", error);
-    return NextResponse.json({ success: false, error: error.message || "Failed to create country" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Failed to create country" }, { status: 500 });
   }
 }
 
@@ -311,78 +311,65 @@ async function PATCHHandler(req: Request) {
       }
     }
 
-    let updated: any;
-    try {
-      updated = await prisma.country.update({
-        where: { id },
-        data: updateData,
-      });
-    } catch (err: any) {
-      if (err?.message && err.message.includes("Unknown argument `flag`")) {
-        const { flag, ...rest } = updateData;
-        updated = await prisma.country.update({
-          where: { id },
-          data: rest,
-        });
-        if (flag) {
-          await prisma.$executeRaw`UPDATE Country SET flag = ${flag} WHERE id = ${id}`.catch(() => {});
+    const updated: any = await prisma.$transaction(async (tx) => {
+      let result: any;
+      try {
+        result = await tx.country.update({ where: { id }, data: updateData });
+      } catch (err: any) {
+        if (err?.message && err.message.includes("Unknown argument `flag`")) {
+          const { flag: flagValue, ...rest } = updateData;
+          result = await tx.country.update({ where: { id }, data: rest });
+          if (flagValue) {
+            await tx.$executeRaw`UPDATE Country SET flag = ${flagValue} WHERE id = ${id}`;
+          }
+        } else {
+          throw err;
         }
-      } else {
-        throw err;
       }
-    }
 
-    // If stages provided, replace countryWorkflowStage records
-    if (Array.isArray(stages)) {
-      await prisma.countryWorkflowStage.deleteMany({ where: { countryId: id } });
-      for (let idx = 0; idx < stages.length; idx++) {
-        const st = stages[idx];
-        const code = String(st.code || `STAGE_${idx + 1}`);
-        const stageName = String(st.name || st.label || "Stage");
-        const subtitle = String(st.subtitle || "");
-        const description = typeof st.description === "object"
-          ? JSON.stringify(st.description)
-          : String(st.description || "");
-        const icon = String(st.icon || st.iconName || "FileText");
-        const isCustom = Boolean(st.isCustom);
-        const sortOrder = idx + 1;
-        const activeVal = Boolean(st.active);
-        const terminal = code === "FLIGHT";
-
-        await prisma.countryWorkflowStage.create({
-          data: {
-            countryId: id,
-            code,
-            name: stageName,
-            subtitle,
-            description,
-            icon,
-            isCustom,
-            sortOrder,
-            active: activeVal,
-            terminal,
-          },
-        }).catch((err) => console.warn("Stage create error:", err));
+      // If stages provided, replace countryWorkflowStage records atomically
+      if (Array.isArray(stages)) {
+        await tx.countryWorkflowStage.deleteMany({ where: { countryId: id } });
+        for (let idx = 0; idx < stages.length; idx++) {
+          const st = stages[idx];
+          const code = String(st.code || `STAGE_${idx + 1}`);
+          await tx.countryWorkflowStage.create({
+            data: {
+              countryId: id,
+              code,
+              name: String(st.name || st.label || "Stage"),
+              subtitle: String(st.subtitle || ""),
+              description: typeof st.description === "object"
+                ? JSON.stringify(st.description)
+                : String(st.description || ""),
+              icon: String(st.icon || st.iconName || "FileText"),
+              isCustom: Boolean(st.isCustom),
+              sortOrder: idx + 1,
+              active: Boolean(st.active),
+              terminal: code === "FLIGHT",
+            },
+          });
+        }
       }
-    }
 
-    // If country name changed, update processing files and candidates
-    if (updateData.name && updateData.name !== existing.name) {
-      await prisma.processingFile.updateMany({
-        where: { country: existing.name },
-        data: { country: updateData.name },
-      }).catch(() => {});
-
-      await prisma.candidate.updateMany({
-        where: { preferredCountry: existing.name },
-        data: { preferredCountry: updateData.name },
-      }).catch(() => {});
-    }
+      // If country name changed, update processing files and candidates
+      if (updateData.name && updateData.name !== existing.name) {
+        await tx.processingFile.updateMany({
+          where: { country: existing.name },
+          data: { country: updateData.name },
+        });
+        await tx.candidate.updateMany({
+          where: { preferredCountry: existing.name },
+          data: { preferredCountry: updateData.name },
+        });
+      }
+      return result;
+    }, { timeout: 60000 });
 
     return NextResponse.json({ success: true, data: updated, message: `Country "${updated.name}" updated successfully` });
   } catch (error: any) {
     console.error("PATCH /api/countries error:", error);
-    return NextResponse.json({ success: false, error: error.message || "Failed to update country" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Failed to update country" }, { status: 500 });
   }
 }
 
@@ -431,6 +418,6 @@ async function DELETEHandler(req: Request) {
     });
   } catch (error: any) {
     console.error("DELETE /api/countries error:", error);
-    return NextResponse.json({ success: false, error: error.message || "Failed to delete country" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Failed to delete country" }, { status: 500 });
   }
 }

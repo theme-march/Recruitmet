@@ -35,6 +35,13 @@ type AgentItem = {
   status: "Active" | "Inactive" | "Blocked";
   agreementKey: string;
   totalCandidates: number;
+  referredCandidates?: Array<{ candidateNo: string; fullName: string }>;
+  exportStats?: { packageValue: number; collected: number; due: number; countries: string; professions: string; lastReferralOn: string };
+  countryName?: string;
+  commissionRule?: string;
+  portalUsername?: string | null;
+  portalUserStatus?: string | null;
+  portalLastLoginAt?: string | null;
   activeDossiers: number;
   completedDossiers: number;
   hasPortalAccess?: boolean;
@@ -103,7 +110,7 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createPortalLogin, setCreatePortalLogin] = useState(true);
-  const [createPassword, setCreatePassword] = useState("Agent@2026");
+  const [createPassword, setCreatePassword] = useState("");
   const [createImageFile, setCreateImageFile] = useState<File | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeProfileTab, setActiveProfileTab] = useState<"candidates" | "edit">("candidates");
@@ -113,6 +120,87 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
   const [editPortalPassword, setEditPortalPassword] = useState("");
   const [editImageFile, setEditImageFile] = useState<File | null>(null);
   const [removeEditImage, setRemoveEditImage] = useState(false);
+
+  const [exporting, setExporting] = useState(false);
+
+  // Exports every agent matching the current search / status filter (not just the visible page) as an Excel file.
+  const handleExportExcel = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: AgentItem[] = [];
+      let nextPage = 1;
+      let totalPages = 1;
+      do {
+        const params = new URLSearchParams({ page: String(nextPage), pageSize: "200", candidates: "1" });
+        if (searchQuery) params.set("q", searchQuery);
+        if (statusFilter !== "All") params.set("status", statusFilter);
+        const res = await fetch(`/api/agents?${params.toString()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("Could not load agents for export");
+        const json = (await res.json()) as { data: AgentItem[]; meta: { totalPages: number } };
+        rows.push(...json.data);
+        totalPages = json.meta.totalPages;
+        nextPage += 1;
+      } while (nextPage <= totalPages && nextPage <= 50);
+
+      if (!rows.length) {
+        toast.info("There are no agents to export.");
+        return;
+      }
+
+      const XLSX = await import("xlsx");
+      const clean = (value: unknown) => {
+        const text = String(value ?? "").trim();
+        return text === "—" ? "" : text;
+      };
+      const day = (value?: string | null) => (value ? new Date(value).toISOString().slice(0, 10) : "");
+      const sheet = XLSX.utils.json_to_sheet(
+        rows.map((agent, index) => {
+          const stats = agent.exportStats;
+          const candidates = agent.referredCandidates ?? [];
+          return {
+            SL: index + 1,
+            "Agent Code / ID": agent.code,
+            "Agent / Agency Name": agent.name,
+            "Contact Person": clean(agent.contactPerson),
+            Phone: clean(agent.phone),
+            Email: clean(agent.email),
+            Country: clean(agent.countryName),
+            "District / Location": clean(agent.district),
+            Address: clean(agent.address),
+            Status: agent.status,
+            "Agreement Key": clean(agent.agreementKey),
+            "Commission Rule": agent.commissionRule ?? "",
+            "Portal Access": agent.hasPortalAccess ? "Active" : "No",
+            "Portal Username": agent.portalUsername ?? "",
+            "Portal Status": agent.portalUserStatus ?? "",
+            "Portal Last Login": day(agent.portalLastLoginAt),
+            "Referred Candidates": agent.totalCandidates,
+            "Referred Candidate IDs": candidates.map((c) => c.candidateNo).join(", "),
+            "Referred Candidate Names": candidates.map((c) => c.fullName).join(", "),
+            "Active Dossiers": agent.activeDossiers,
+            "Completed Dossiers": agent.completedDossiers,
+            "Destination Countries": stats?.countries ?? "",
+            "Trades / Professions": stats?.professions ?? "",
+            "Total Package Value (BDT)": stats?.packageValue ?? 0,
+            "Total Collected (BDT)": stats?.collected ?? 0,
+            "Balance Due (BDT)": stats?.due ?? 0,
+            "Last Referral On": stats?.lastReferralOn ?? "",
+            "Joined On": day(agent.createdAt),
+          };
+        }),
+      );
+      sheet["!cols"] = [5, 14, 28, 22, 16, 28, 14, 18, 30, 10, 18, 26, 13, 20, 12, 16, 12, 36, 36, 12, 12, 24, 24, 18, 16, 16, 14, 12].map((wch) => ({ wch }));
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, sheet, "Agents");
+      XLSX.writeFile(book, `agents-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success(`${rows.length} agent${rows.length === 1 ? "" : "s"} exported to Excel.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export agents.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const isDefaultQuery = !searchQuery && statusFilter === "All" && page === 1 && pageSize === 10;
 
@@ -185,7 +273,6 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
 
     try {
       const payload = {
-        code: String(form.get("code") || "").trim() || undefined,
         name: String(form.get("name") || "").trim(),
         contactPerson: String(form.get("contactPerson") || "").trim() || undefined,
         phone: String(form.get("phone") || "").trim(),
@@ -196,7 +283,7 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
         status: String(form.get("status") || "Active"),
         enablePortalLogin: isSuperAdmin && createPortalLogin,
         portalEmail: isSuperAdmin && createPortalLogin ? String(form.get("portalEmail") || form.get("email") || "").trim() || undefined : undefined,
-        portalPassword: isSuperAdmin && createPortalLogin ? createPassword.trim() || "Agent@2026" : undefined,
+        portalPassword: isSuperAdmin && createPortalLogin ? createPassword.trim() || undefined : undefined,
       };
 
       const createRequest: RequestInit = createImageFile
@@ -220,6 +307,10 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
         toast.warning(`Agent created, but ${String(json.profileImageWarning).toLowerCase()} You can add it from Edit.`);
       } else {
         toast.success(`Agent "${payload.name}" added successfully!`);
+      }
+      const generatedPassword = json.generatedPortalPassword ?? json.data?.generatedPortalPassword;
+      if (generatedPassword) {
+        toast.info(`Portal password (shown once, copy it now): ${generatedPassword}`, { duration: 60000 });
       }
       setCreateImageFile(null);
       setShowCreateModal(false);
@@ -323,6 +414,11 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
           <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={() => refetch()} title="Refresh agents">
             <CountryDesignIcon name="Refresh" className={isRefetching ? "animate-spin" : ""} /> Refresh
           </button>
+          {allows("agents", "export") && (
+            <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={handleExportExcel} disabled={exporting} title="Download the agent list as an Excel file">
+              <CountryDesignIcon name="Download" /> {exporting ? "Exporting…" : "Export Excel"}
+            </button>
+          )}
           {allows("agents", "create") && (
             <button data-action-ui="primary" data-action-size="normal"
               className="channel-create-action"
@@ -737,8 +833,9 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
                       Agent Code
                     </label>
                     <input
-                      name="code"
-                      placeholder="e.g. AGT-106"
+                      aria-label="Agent Code"
+                      value="Auto-generated on save"
+                      readOnly
                       style={{
                         width: "100%",
                         height: "40px",
@@ -1010,7 +1107,7 @@ export function AgentsPage({ initialData }: { initialData?: any } = {}) {
                           name="portalPassword"
                           value={createPassword}
                           onChange={(e) => setCreatePassword(e.target.value)}
-                          placeholder="e.g. Agent@2026"
+                          placeholder="Leave blank to auto-generate (min 10 chars)"
                           style={{
                             width: "100%",
                             height: "38px",

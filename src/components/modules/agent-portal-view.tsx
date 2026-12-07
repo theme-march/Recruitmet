@@ -1,5 +1,7 @@
 "use client";
+import { safeUrl } from "./safe-url";
 
+import { RemoteScanViewer, ScanViewerDialog } from "@/components/modals/scan-viewer-dialog";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -1569,6 +1571,63 @@ export function AgentPortalView({
               {renderCandidatesTable(filteredCandidates, agentData.totalCandidateCount)}
             </div>
           </section>
+
+          {/* Plain report (visible only when printing) */}
+          <section className="print-report print-roster" aria-hidden="true">
+            <h1>Candidate Roster Report</h1>
+            <div className="print-report-meta">
+              <span>Agent: {agentData.name} ({agentData.code || "AGT-001"})</span>
+              <span>Date: {timestamp}</span>
+            </div>
+            <div className="print-report-summary">
+              <span>Total: <b>{candidateFunnel.total}</b></span>
+              <span>In-process: <b>{candidateFunnel.inProcess}</b></span>
+              <span>Visa stamped: <b>{candidateFunnel.visa}</b></span>
+              <span>Flight ready: <b>{candidateFunnel.flight ?? 0}</b></span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>SL</th>
+                  <th>Candidate</th>
+                  <th>File No</th>
+                  <th>Phone</th>
+                  <th>Passport</th>
+                  <th>Destination</th>
+                  <th>Trade</th>
+                  <th>Stage</th>
+                  <th className="num">Package</th>
+                  <th className="num">Paid</th>
+                  <th className="num">Due</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredCandidates.map((cand, idx) => (
+                  <tr key={cand.fileId}>
+                    <td>{idx + 1}</td>
+                    <td>{cand.fullName}</td>
+                    <td>{cand.fileNo}</td>
+                    <td>{cand.phone}</td>
+                    <td>{cand.passportNumber || "N/A"}</td>
+                    <td>{cand.country || "-"}</td>
+                    <td>{cand.profession || "-"}</td>
+                    <td>{cand.currentStage.includes("Flight") ? "Flight Ready" : cand.currentStage}</td>
+                    <td className="num">{(cand.packageCost || cand.totalPackage || 0).toLocaleString()}</td>
+                    <td className="num">{cand.totalPaid.toLocaleString()}</td>
+                    <td className="num">{cand.dueAmount.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={8}>Total ({filteredCandidates.length} candidates)</td>
+                  <td className="num">{filteredCandidates.reduce((a, c) => a + (c.packageCost || c.totalPackage || 0), 0).toLocaleString()}</td>
+                  <td className="num">{filteredCandidates.reduce((a, c) => a + c.totalPaid, 0).toLocaleString()}</td>
+                  <td className="num">{filteredCandidates.reduce((a, c) => a + c.dueAmount, 0).toLocaleString()}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </section>
         </>
       ) : activeTab === "ledger" ? (
         /* =========================================================================
@@ -2479,13 +2538,13 @@ export function AgentPortalView({
                           <button
                             type="button"
                             className="dashboard-profile-link"
-                            onClick={() => setPreviewDoc({ name: doc.title || doc.name || "Agency Document", type: doc.type, fileData: doc.url })}
+                            onClick={() => setPreviewDoc({ name: doc.title || doc.name || "Agency Document", type: doc.type, fileData: safeUrl(doc.url, { allowData: true }) })}
                           >
                             <Eye size={12} style={{ marginRight: "4px" }} /> Preview
                           </button>
-                          {doc.url && (
+                          {safeUrl(doc.url) && (
                             <a
-                              href={doc.url}
+                              href={safeUrl(doc.url)}
                               download={doc.title || "Document"}
                               className="dashboard-profile-link primary"
                             >
@@ -2505,109 +2564,16 @@ export function AgentPortalView({
 
       {/* DOCUMENT PREVIEW MODAL */}
       {previewDoc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Document Preview"
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.65)",
-            backdropFilter: "blur(4px)",
-            display: "grid",
-            placeItems: "center",
-            zIndex: 9999,
-            padding: "20px",
-          }}
-        >
-          <div
-            style={{
-              background: "#ffffff",
-              borderRadius: "18px",
-              maxWidth: "600px",
-              width: "100%",
-              padding: "24px",
-              boxShadow: "0 20px 40px rgba(0, 0, 0, 0.2)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <div style={{ width: "36px", height: "36px", borderRadius: "10px", background: "#eff6ff", color: "#007aff", display: "grid", placeItems: "center" }}>
-                  <FileText size={18} />
-                </div>
-                <div>
-                  <h3 style={{ fontSize: "15px", fontWeight: 700, margin: 0, color: "#0f172a" }}>{previewDoc.name}</h3>
-                  <span style={{ fontSize: "11px", color: "#64748b" }}>{previewDoc.type || "Document"}</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close dialog"
-                onClick={() => setPreviewDoc(null)}
-                style={{ background: "transparent", border: "none", cursor: "pointer", color: "#64748b" }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                background: "#f8fafc",
-                borderRadius: "12px",
-                border: "1px dashed #cbd5e1",
-                padding: "36px 20px",
-                textAlign: "center",
-                display: "grid",
-                placeItems: "center",
-                gap: "12px",
-              }}
-            >
-              {previewDoc.fileData && previewDoc.fileData.startsWith("data:image/") ? (
-                <Image
-                  src={previewDoc.fileData}
-                  alt={previewDoc.name}
-                  width={560}
-                  height={380}
-                  unoptimized
-                  style={{ maxHeight: "300px", maxWidth: "100%", height: "auto", borderRadius: "8px", objectFit: "contain" }}
-                />
-              ) : (
-                <>
-                  <FileCheck size={44} color="#16a34a" />
-                  <div>
-                    <b style={{ fontSize: "14px", color: "#0f172a", display: "block" }}>Document Verified &amp; Archived</b>
-                    <span style={{ fontSize: "12px", color: "#64748b" }}>Secured by Orbit Central Database</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "18px" }}>
-              <span style={{ fontSize: "11px", color: "#64748b", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                <Lock size={12} color="#16a34a" /> Read-Only File Inspection
-              </span>
-              <div style={{ display: "flex", gap: "8px" }}>
-                {previewDoc.fileData && (
-                  <a
-                    href={previewDoc.fileData}
-                    download={previewDoc.name}
-                    className="portal-toolbar-btn"
-                    style={{ background: "#007aff", color: "#ffffff", borderColor: "#007aff" }}
-                  >
-                    <Download size={13} /> Download
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="portal-toolbar-btn"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        previewDoc.fileData ? (
+          <RemoteScanViewer
+            url={previewDoc.fileData}
+            title={`Scanned ${previewDoc.type || "Document"} Copy`}
+            name={previewDoc.name}
+            onClose={() => setPreviewDoc(null)}
+          />
+        ) : (
+          <ScanViewerDialog title={`Scanned ${previewDoc.type || "Document"} Copy`} subtitle={previewDoc.name} onClose={() => setPreviewDoc(null)} />
+        )
       )}
 
       {/* MONEY RECEIPT VOUCHER MODAL */}
@@ -2741,7 +2707,7 @@ export function AgentPortalView({
               </div>
 
               <div style={{ background: "#f8fafc", padding: "12px", borderRadius: "8px", border: "1px solid #e2e8f0", fontSize: "12px", color: "#64748b" }}>
-                ℹ️ <strong>Workflow Notice:</strong> Submitting this candidate will create a pending application. Agency operations (Super Admin, Processing Manager, or Front Desk) will review and approve the candidate before live processing begins.
+                ℹ️ <strong>Workflow Notice:</strong> Submitting this candidate will create a pending application. Agency operations (Super Admin, Processing Manager, or Office Operations) will review and approve the candidate before live processing begins.
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "8px" }}>

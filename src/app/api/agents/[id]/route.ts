@@ -1,6 +1,7 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import { recordDeposit, resolvePaymentFile } from "@/features/payments/service";
 import { placeException, releaseFileHold } from "@/features/exceptions/service";
-import { withApiAccess } from "@/lib/api-access";
+import { withApiAccess, agentReferralWhere } from "@/lib/api-access";
 export const GET = withApiAccess("agents/[id]", GETHandler);
 export const POST = withApiAccess("agents/[id]", PATCHHandler);
 export const PATCH = withApiAccess("agents/[id]", PATCHHandler);
@@ -17,6 +18,7 @@ import bcrypt from "bcryptjs";
 import { privateStorage } from "@/server/storage";
 import { assertPortalEmailAvailable } from "@/lib/agent-portal-account";
 import { toAppRole } from "@/lib/roles";
+import { generateStrongPassword, uniqueSuffix, withUniqueRetry } from "@/lib/id-generator";
 
 const updateAgentSchema = z.object({
   action: z.string().optional(),
@@ -30,7 +32,7 @@ const updateAgentSchema = z.object({
   agreementKey: z.string().nullable().optional(),
   enablePortalLogin: z.boolean().optional(),
   portalEmail: z.string().email().nullable().optional().or(z.literal("")),
-  portalPassword: z.string().optional().or(z.literal("")),
+  portalPassword: z.string().min(10, "Portal password must be at least 10 characters").optional().or(z.literal("")),
   candidateId: z.string().optional(),
   fileId: z.string().optional(),
   title: z.string().optional(),
@@ -93,14 +95,12 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
 
     if (!agent) {
       const decoded = decodeURIComponent(id).trim();
-      agent = await prisma.agent.findFirst({
-        where: {
-          OR: [
-            { name: decoded },
-            { code: decoded },
-          ],
-        },
-      });
+      agent = await prisma.agent.findFirst({ where: { code: decoded } });
+      if (!agent) {
+        // Names are not unique: only resolve by name when it identifies exactly one agent.
+        const byName = await prisma.agent.findMany({ where: { name: decoded }, take: 2 });
+        if (byName.length === 1) agent = byName[0];
+      }
     }
 
     if (!agent) {
@@ -134,16 +134,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
               ],
             }
           : {}),
-        AND: [
-          {
-            OR: [
-              { agent: agent.name },
-              { agent: agent.code },
-              { candidate: { source: agent.name } },
-              { candidate: { source: agent.code } },
-            ],
-          },
-        ],
+        AND: [await agentReferralWhere(agent)],
       },
       include: {
         candidate: {
@@ -179,6 +170,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           select: {
             id: true,
             paymentNo: true,
+            currency: true,
+            refunds: true,
             amount: true,
             type: true,
             method: true,
@@ -368,9 +361,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
     const getPackageCostForCountry = (c: string) => {
       const lower = (c || "").toLowerCase();
       if (countryPriceMap[lower]) return countryPriceMap[lower];
-      if (/dubai|uae|emirates/i.test(lower)) return 300000;
-      if (/malta|europe/i.test(lower)) return 380000;
-      return 350000;
+      return 0; // no package defined for this country in Country Setup
     };
 
     const candidateLedger = files.map((f) => {
@@ -390,7 +381,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
         : defaultCountryPrice;
       const discount = Number(f.discount || 0);
       const netPackage = Math.max(0, grossPackage - discount);
-      const candidatePaid = f.payments.reduce((sum, p) => sum + Number(p.amount), 0);
+      const candidatePaid = ledgerTotals(f.payments).netPaid;
 
       // Financial calculations:
       // If returned/cancelled, contract is terminated and due is 0. Package equals settled paid amount (or 0).
@@ -683,8 +674,11 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           };
         }),
         payments: f.payments.map((p) => ({
+          currency: p.currency,
+          refunds: p.refunds.map(r => ({ ...r, amount: Number(r.amount) })),
           id: p.id,
           paymentNo: p.paymentNo,
+          status: p.status,
           amount: Number(p.amount),
           type: p.type,
           method: p.method || "Cash",
@@ -696,6 +690,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
         paymentHistory: f.payments.map((p) => ({
           id: p.id,
           paymentNo: p.paymentNo,
+          status: p.status,
           amount: Number(p.amount),
           type: p.type,
           method: p.method || "Cash",
@@ -1051,10 +1046,10 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         throw new AppError("DUPLICATE_CANDIDATE", `A candidate with this phone or passport already exists (${duplicate.candidateNo} - ${duplicate.fullName}).`, 409);
       }
 
-      const suffix = Date.now().toString().slice(-7);
       const normCountry = targetCountry.includes("Saudi") ? "Saudi Arabia" : targetCountry.includes("Dubai") ? "Dubai" : targetCountry;
 
-      const created = await prisma.$transaction(async (tx) => {
+      const created = await withUniqueRetry(() => prisma.$transaction(async (tx) => {
+        const suffix = uniqueSuffix(10);
         const candidate = await tx.candidate.create({
           data: {
             candidateNo: `CAN-${suffix}`,
@@ -1070,7 +1065,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           },
         });
 
-        const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
+        const fileNo = `FILE-${uniqueSuffix(10)}`;
         const pf = await tx.processingFile.create({
           data: {
             fileNo,
@@ -1110,7 +1105,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         });
 
         return { candidate, processingFile: pf };
-      });
+      }));
 
       return Response.json({
         ok: true,
@@ -1184,7 +1179,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             if (!existingFile) {
               const isDubai = /sobha|dubai|uae/i.test(updatedInv.title || updatedInv.company || "");
               const country = isDubai ? "Dubai" : "Saudi Arabia";
-              const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
+              const fileNo = `FILE-${uniqueSuffix(10)}`;
 
               const newFile = await prisma.processingFile.create({
                 data: {
@@ -1230,7 +1225,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
           { candidate: { source: agent.name } }, { candidate: { source: agent.code } }],
       }, select: { id: true } });
       if (!belongs) throw new AppError("NOT_FOUND", "Candidate file is not linked to this agent.", 404);
-      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
+      const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || "";
       const payment = await recordDeposit({
         fileId: file.id, candidateId: file.candidateId, amount: input.amount,
         type: input.paymentType?.trim() || input.title?.trim() || "Candidate Payment Deposit",
@@ -1619,7 +1614,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       data: updateData,
     });
 
+    // Blocking / deactivating an agent must also cut off the linked portal logins.
+    if (input.status === "Inactive" || input.status === "Blocked") {
+      await prisma.user.updateMany({ where: { agentId: agent.id }, data: { status: "INACTIVE" } });
+    }
+
     // Update or create portal user login credentials if provided
+    let generatedPortalPassword: string | null = null;
     if (input.enablePortalLogin !== undefined || input.portalPassword || input.portalEmail) {
       const loginEmail = (input.portalEmail || input.email || agent.email || `${agent.code.toLowerCase()}@agent.orbit.com`).trim().toLowerCase();
 
@@ -1670,7 +1671,8 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
             data: userUpdateData,
           });
         } else {
-          const rawPwd = input.portalPassword?.trim() || "Agent@2026";
+          const rawPwd = input.portalPassword?.trim() || generateStrongPassword();
+          if (!input.portalPassword?.trim()) generatedPortalPassword = rawPwd;
           userUpdateData.passwordHash = await bcrypt.hash(rawPwd, 10);
           userUpdateData.username = `${agent.code.toLowerCase().replace(/[^a-z0-9]/g, "")}_agent`;
           await prisma.user.create({
@@ -1696,6 +1698,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
       ok: true,
       message: `Agent "${updated.name}" details updated successfully.`,
       data: updated,
+      generatedPortalPassword,
     });
   } catch (error) {
     console.error("PATCH /api/agents/[id] error:", error);

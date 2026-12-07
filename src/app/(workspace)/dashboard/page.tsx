@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { countryPackagePrice } from "@/lib/country-package-price";
 import { redirect } from "next/navigation";
 import { Dashboard, type DashboardData, type ActiveCountryCard } from "@/components/modules/dashboard";
 import type { ProcessingPortfolioData, ProcessingCandidateItem } from "@/components/modules/processing-manager-dashboard";
@@ -96,6 +97,11 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
   const { can } = await import("@/lib/authorization");
   if (!await can(session, "dashboard", "read")) return <section style={{ padding: 32 }}><h1>Welcome, {session.user.name}</h1><p>Use the sidebar to open the work assigned to your role. Contact your Super Administrator if you need more access.</p></section>;
 
+  // Office Operations only ever sees the candidates (and their calls/files/payments) they created themselves.
+  const ownOnly = toAppRole(session.user.role?.name || "") === "CALL_CENTER";
+  const ownCall = ownOnly ? { OR: [{ assignedToId: session.userId }, { candidate: { createdById: session.userId } }] } : {};
+  const ownCandidate = ownOnly ? { createdById: session.userId } : {};
+
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
@@ -116,15 +122,17 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     staffUsers,
     allAgents,
   ] = await Promise.all([
-    prisma.workCall.count(),
+    prisma.workCall.count({ where: ownCall }),
     prisma.workCall.count({
       where: {
+        ...ownCall,
         followUpAt: { gte: startOfToday, lte: endOfToday },
         status: { notIn: ["Converted", "Closed", "Not Interested"] },
       },
     }),
     prisma.workCall.count({
       where: {
+        ...ownCall,
         followUpAt: { lt: startOfToday },
         status: { notIn: ["Converted", "Closed", "Not Interested"] },
       },
@@ -133,9 +141,10 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       where: { scheduledAt: { gte: startOfToday } },
     }),
     prisma.workCall.count({
-      where: { status: "Converted" },
+      where: { ...ownCall, status: "Converted" },
     }),
     prisma.workCall.findMany({
+      where: ownCall,
       take: 8,
       orderBy: { createdAt: "desc" },
       select: {
@@ -152,6 +161,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       },
     }),
     prisma.processingFile.findMany({
+      where: ownOnly ? { candidate: ownCandidate } : {},
       orderBy: { updatedAt: "desc" },
       include: {
         candidate: {
@@ -178,6 +188,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       },
     }),
     prisma.payment.findMany({
+      where: ownOnly ? { candidate: ownCandidate } : {},
       orderBy: { createdAt: "desc" },
       include: {
         candidate: true,
@@ -202,6 +213,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
         workflow: {
           orderBy: { sortOrder: "asc" },
         },
+        packages: { where: { active: true }, orderBy: [{ isDefault: "desc" }, { price: "asc" }] },
       },
       orderBy: { name: "asc" },
     }),
@@ -228,12 +240,51 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     }),
   ]);
 
+  // Office Operations insights: 14-day lead intake, leads by work category / country, and who processes their candidates.
+  const intakeFrom = new Date(startOfToday);
+  intakeFrom.setDate(intakeFrom.getDate() - 13);
+  const frontDeskInsights = ownOnly
+    ? await Promise.all([
+        prisma.workCall.groupBy({ by: ["workCategory"], where: ownCall, _count: { _all: true } }),
+        prisma.workCall.groupBy({ by: ["country"], where: ownCall, _count: { _all: true } }),
+        prisma.workCall.findMany({ where: { ...ownCall, createdAt: { gte: intakeFrom } }, select: { createdAt: true } }),
+      ]).then(([byCategory, byCountry, recent]) => {
+        const toCounts = (rows: Array<{ _count: { _all: number } } & Record<string, unknown>>, key: string, fallback: string) =>
+          rows
+            .map((row) => ({ name: String(row[key] ?? "").trim() || fallback, count: row._count._all }))
+            .sort((x, y) => y.count - x.count || x.name.localeCompare(y.name));
+        const days = Array.from({ length: 14 }, (_, index) => {
+          const day = new Date(intakeFrom);
+          day.setDate(intakeFrom.getDate() + index);
+          return { key: day.toDateString(), label: day.toLocaleDateString("en-GB", { day: "2-digit", month: "short" }), count: 0 };
+        });
+        for (const lead of recent) {
+          const slot = days.find((day) => day.key === lead.createdAt.toDateString());
+          if (slot) slot.count++;
+        }
+        const officerMap = new Map<string, number>();
+        for (const file of processingFiles) {
+          const name = file.assignedTo?.name || "Not assigned yet";
+          officerMap.set(name, (officerMap.get(name) ?? 0) + 1);
+        }
+        return {
+          categoryCounts: toCounts(byCategory as never, "workCategory", "Uncategorized"),
+          countryCounts: toCounts(byCountry as never, "country", "Not specified"),
+          officerCounts: [...officerMap.entries()].map(([name, count]) => ({ name, count })).sort((x, y) => y.count - x.count || x.name.localeCompare(y.name)),
+          dailyIntake: days.map(({ label, count }) => ({ label, count })),
+        };
+      })
+    : undefined;
+
   const roleName = session.user.role?.name || "";
   const appRole = toAppRole(roleName);
   const isSuperAdmin = appRole === "SUPER_ADMIN";
   const isAccountant = appRole === "ACCOUNTS";
   const isFrontDesk = appRole === "CALL_CENTER";
   const isProcessingManager = appRole === "PROCESSING_OFFICER";
+
+  // File price when no contract package was set: the country's package from Country Setup, else 0 (no built-in prices).
+  const defaultPackagePrice = (country: string, workCategory?: string | null) => countryPackagePrice(activeCountriesFromDb, country, workCategory);
 
   const scopedProcessingFiles = isProcessingManager
     ? processingFiles.filter((f) => f.assignedToId === session.userId)
@@ -276,6 +327,16 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     flight: 0,
   };
 
+  // Candidates per work category (profession), most common first.
+  const workCategoryMap = new Map<string, number>();
+  for (const file of scopedProcessingFiles) {
+    const name = (file.profession || file.candidate?.profession || file.visas?.[0]?.profession || file.manpower?.[0]?.profession || "").trim() || "Uncategorized";
+    workCategoryMap.set(name, (workCategoryMap.get(name) ?? 0) + 1);
+  }
+  const workCategoryCounts = [...workCategoryMap.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((x, y) => y.count - x.count || x.name.localeCompare(y.name));
+
   // Country counts
   const countryBreakdown = {
     saudi: { count: 0, inProcess: 0, completed: 0 },
@@ -293,7 +354,10 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     const isSaudi = /saudi|ksa/i.test(rawCountry);
     const normalizedCountry = isSaudi ? "Saudi Arabia" : isDubai ? "Dubai" : "Other Country";
 
-    const packageCost = isDubai ? 300000 : 350000;
+    const rawGross = file.contractPackage !== null && file.contractPackage !== undefined
+      ? Number(file.contractPackage)
+      : defaultPackagePrice(rawCountry, file.profession || file.candidate?.profession);
+    const packageCost = Math.max(0, rawGross - Number(file.discount || 0));
     const paid = file.payments
       .filter((p) => !p.status || ["PAID", "CONFIRMED", "COMPLETED", "PARTIAL"].includes(p.status))
       .reduce((sum, p) => sum + Number(p.amount), 0);
@@ -478,7 +542,9 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     const completed = matchedFiles.filter((f) => f.currentStage === "flight" || f.status === "COMPLETED").length;
 
     const lower = country.name.toLowerCase();
-    const href = lower.includes("saudi")
+    const href = ownOnly
+      ? `/candidates?country=${encodeURIComponent(country.name)}`
+      : lower.includes("saudi")
       ? "/module/ksa/candidates-list"
       : lower.includes("dubai")
       ? "/module/dubai/candidates-list"
@@ -613,7 +679,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     const normalizedCountry = isSaudi ? "Saudi Arabia" : isDubai ? "Dubai" : "Other Country";
     const rawGross = (file as any).contractPackage !== null && (file as any).contractPackage !== undefined
       ? Number((file as any).contractPackage)
-      : (isDubai ? 300000 : 350000);
+      : (defaultPackagePrice(rawCountry, file.profession || file.candidate?.profession));
     const rawDisc = Number((file as any).discount || 0);
     const packageCost = Math.max(0, rawGross - rawDisc);
     const paid = file.payments
@@ -655,7 +721,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
         const isDubai = /dubai|uae|emirates/i.test(f.country || "");
         const rawGross = (f as any).contractPackage !== null && (f as any).contractPackage !== undefined
           ? Number((f as any).contractPackage)
-          : (isDubai ? 300000 : 350000);
+          : (defaultPackagePrice(f.country || "", f.profession || f.candidate?.profession));
         const rawDisc = Number((f as any).discount || 0);
         const pkg = Math.max(0, rawGross - rawDisc);
         totalPackage += pkg;
@@ -720,7 +786,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
           const isDubai = /dubai|uae|emirates/i.test(f.country || "");
           const rawGross = (f as any).contractPackage !== null && (f as any).contractPackage !== undefined
             ? Number((f as any).contractPackage)
-            : (isDubai ? 300000 : 350000);
+            : (defaultPackagePrice(f.country || "", f.profession || f.candidate?.profession));
           const rawDisc = Number((f as any).discount || 0);
           totalPackage += Math.max(0, rawGross - rawDisc);
         }
@@ -781,7 +847,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       const isDubai = /dubai|uae|emirates/i.test(f.country || "");
       const rawGross = (f as any).contractPackage !== null && (f as any).contractPackage !== undefined
         ? Number((f as any).contractPackage)
-        : (isDubai ? 300000 : 350000);
+        : (defaultPackagePrice(f.country || "", f.profession || f.candidate?.profession));
       const rawDisc = Number((f as any).discount || 0);
       const pkg = Math.max(0, rawGross - rawDisc);
       totalPackage += pkg;
@@ -820,7 +886,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       const isDubai = /dubai|uae|emirates/i.test(f.country || "");
       const rawGross = (f as any).contractPackage !== null && (f as any).contractPackage !== undefined
         ? Number((f as any).contractPackage)
-        : (isDubai ? 300000 : 350000);
+        : (defaultPackagePrice(f.country || "", f.profession || f.candidate?.profession));
       const rawDisc = Number((f as any).discount || 0);
       const pkg = Math.max(0, rawGross - rawDisc);
       dPackage += pkg;
@@ -865,7 +931,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
 
     const rawGross = (file as any).contractPackage !== null && (file as any).contractPackage !== undefined
       ? Number((file as any).contractPackage)
-      : (isDubai ? 300000 : 350000);
+      : (defaultPackagePrice(rawCountry, file.profession || file.candidate?.profession));
     const rawDisc = Number((file as any).discount || 0);
     const packageCost = Math.max(0, rawGross - rawDisc);
 
@@ -1070,6 +1136,42 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
 
   const displayProcessingFiles = activeProcessingFiles;
 
+  // Super Admin analytics: candidates per agent, and 14-day candidate / payment intake.
+  const adminInsights = isSuperAdmin
+    ? (() => {
+        const agentMap = new Map<string, number>();
+        for (const file of processingFiles) {
+          const rawAgent = (file.agent || file.candidate?.source || "Direct Office").trim();
+          const matched = agentsLookup.get(rawAgent.toLowerCase());
+          const name = matched ? matched.name : /direct/i.test(rawAgent) ? "Direct Office" : rawAgent;
+          agentMap.set(name, (agentMap.get(name) ?? 0) + 1);
+        }
+        const from = new Date(startOfToday);
+        from.setDate(from.getDate() - 13);
+        const days = Array.from({ length: 14 }, (_, index) => {
+          const day = new Date(from);
+          day.setDate(from.getDate() + index);
+          return { key: day.toDateString(), label: day.toLocaleDateString("en-GB", { day: "2-digit", month: "short" }), candidates: 0, payments: 0, paymentCount: 0 };
+        });
+        for (const file of processingFiles) {
+          const slot = days.find((day) => day.key === new Date(file.openedAt ?? file.createdAt).toDateString());
+          if (slot) slot.candidates++;
+        }
+        for (const payment of payments) {
+          if (payment.status && !["PAID", "CONFIRMED", "COMPLETED", "PARTIAL"].includes(payment.status)) continue;
+          const slot = days.find((day) => day.key === new Date(payment.collectedAt ?? payment.createdAt).toDateString());
+          if (slot) {
+            slot.payments += Number(payment.amount);
+            slot.paymentCount++;
+          }
+        }
+        return {
+          agentCandidateCounts: [...agentMap.entries()].map(([name, count]) => ({ name, count })).sort((x, y) => y.count - x.count || x.name.localeCompare(y.name)),
+          dailyIntake: days.map(({ label, candidates, payments: amount, paymentCount }) => ({ label, candidates, payments: amount, paymentCount })),
+        };
+      })()
+    : undefined;
+
   const data: DashboardData = {
     userName: session.user.name,
     officeName: session.user.office?.name ?? "Dhaka Head Office",
@@ -1077,6 +1179,9 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
     isAccountant,
     isProcessingManager,
     isSuperAdmin,
+    isFrontDesk,
+    frontDeskInsights,
+    adminInsights,
     metrics: {
       totalLeads: isProcessingManager ? myProcessingCandidates.length : totalLeads,
       totalFiles: isProcessingManager ? myProcessingCandidates.length : processingFiles.length,
@@ -1096,6 +1201,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       transferredToMeCount: incomingProcessingCandidates.length,
     },
     stageCounts,
+    workCategoryCounts,
     countryBreakdown,
     activeCountries: activeCountryCards,
     recentCalls: isProcessingManager ? [] : recentCalls.map((c) => ({

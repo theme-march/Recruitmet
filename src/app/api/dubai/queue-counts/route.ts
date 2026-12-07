@@ -4,6 +4,7 @@ import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { activeHoldWhere, RETURN_TYPE_VARIANTS } from "@/features/exceptions/constants";
 
 async function GETHandler() {
   try {
@@ -23,14 +24,14 @@ async function GETHandler() {
       prisma.processingFile.count({ where: { ...where, payments: { some: { type: "First Payment" } } } }),
       prisma.processingFile.count({ where: { ...where, currentStage: "Approval Application" } }),
       prisma.processingFile.count({ where: { ...where, visas: { some: {} } } }),
-      prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "E-Visa Hold" }, { holds: { some: { type: "HOLD", previousStage: "E-Visa Hold" } } }] } }),
+      prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "E-Visa Hold" }, { holds: { some: { ...activeHoldWhere, previousStage: "E-Visa Hold" } } }] } }),
       prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: { in: ["Second Payment", "Pending 2nd Payment", "Pending Second Payment"] } }, { payments: { some: { type: "Second Payment" } } }] } }),
       prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Visa Done" }, { visas: { some: { status: { equals: "Done" } } } }] } }),
       prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Manpower" }, { manpower: { some: {} } }] } }),
       prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Ready To Flight" }, { workflowEvents: { some: { stage: "Ready To Flight" } } }] } }),
       prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Flight" }, { flights: { some: {} } }] } }),
-      prisma.processingFile.count({ where: { ...where, holds: { some: { type: "HOLD" } } } }),
-      prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Return File" }, { status: "RETURNED" }, { holds: { some: { type: "RETURN" } } }] } }),
+      prisma.processingFile.count({ where: { ...where, holds: { some: activeHoldWhere } } }),
+      prisma.processingFile.count({ where: { ...where, OR: [{ currentStage: "Return File" }, { status: "RETURNED" }, { holds: { some: { type: { in: RETURN_TYPE_VARIANTS } } } }] } }),
     ]);
 
     return Response.json({ data: {

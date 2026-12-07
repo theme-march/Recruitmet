@@ -155,3 +155,64 @@
   .master-modal-overlay .payment-modal-header-actions > .master-modal-close { flex: 0 0 32px; }
   .master-modal-overlay .payment-receipt-list { max-height: none !important; overflow: visible !important; }
 }
+
+/* Candidate details dialog: hero header, soft-grey body, white section cards with tiled fields. */
+@media screen {
+  .candidate-profile-modal .master-modal-card { max-width: 860px !important; border: none !important; border-radius: 24px !important; }
+  .candidate-profile-modal .cpm-header {
+    padding: 22px 28px !important;
+    background: linear-gradient(135deg, #f1f5ff 0%, #ffffff 70%) !important;
+    border-bottom: 1px solid #e8ebf5 !important;
+    align-items: flex-start !important;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .candidate-profile-modal .cpm-header .master-modal-icon { width: 64px !important; height: 64px !important; font-size: 21px !important; font-weight: 800 !important; border: 3px solid #fff !important; box-shadow: 0 6px 16px rgba(0, 122, 255, .18) !important; }
+  .candidate-profile-modal .cpm-header h2 { font-size: 24px !important; letter-spacing: -.02em; line-height: 1.15; }
+  .candidate-profile-modal .cpm-header p { font-size: 13px !important; }
+  .candidate-profile-modal .cpm-header > div:last-child { flex-wrap: wrap; justify-content: flex-end; }
+  .candidate-profile-modal .cpm-header .master-modal-accent[style*="background"] { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .02em; }
+
+  .candidate-profile-modal .cpm-body { background: #f5f6fb !important; padding: 24px 28px 28px !important; gap: 16px !important; }
+  .candidate-profile-modal .cpm-panel {
+    background: #fff !important;
+    border: 1px solid #e8ebf5 !important;
+    border-radius: 18px !important;
+    padding: 20px 22px !important;
+    box-shadow: 0 1px 2px rgba(29, 29, 31, .04), 0 6px 18px rgba(29, 29, 31, .04) !important;
+  }
+  .candidate-profile-modal .cpm-panel[style*="dashed"] { background: #fbfcff !important; box-shadow: none !important; }
+  .candidate-profile-modal .cpm-panel .profile-image-field { background: transparent !important; border: none !important; padding: 0 !important; }
+
+  .candidate-profile-modal .cpm-title {
+    font-size: 12px !important;
+    letter-spacing: .08em !important;
+    color: #475467 !important;
+    margin: 0 0 16px !important;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #eef0f6;
+  }
+  .candidate-profile-modal .cpm-title svg { width: 28px; height: 28px; padding: 6px; border-radius: 9px; background: #eaf2ff; color: #007aff !important; box-sizing: border-box; }
+
+  .candidate-profile-modal .cpm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px !important; }
+  .candidate-profile-modal .cpm-grid > div { background: #f7f8fc; border: 1px solid #eef0f6; border-radius: 12px; padding: 11px 14px; min-width: 0; overflow-wrap: anywhere; }
+  .candidate-profile-modal .cpm-grid > div > span:first-child { font-size: 10.5px !important; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8a93a6 !important; margin-bottom: 3px; }
+  .candidate-profile-modal .cpm-grid > div > b,
+  .candidate-profile-modal .cpm-grid > div > a { font-size: 14.5px; font-weight: 700; color: #1d1d1f; }
+  .candidate-profile-modal .cpm-grid > div > a { color: #007aff !important; }
+
+  .candidate-profile-modal .cpm-panel-interview { border-left: 4px solid #a855f7 !important; }
+  .candidate-profile-modal .cpm-panel-interview .cpm-title { color: #86198f !important; border-bottom-color: #f3e8ff; }
+  .candidate-profile-modal .cpm-panel-interview .cpm-title svg { background: #f5e9ff; color: #a21caf !important; }
+  .candidate-profile-modal .cpm-panel-interview .cpm-grid > div { background: #fcf7ff; border-color: #f3e8ff; }
+  .candidate-profile-modal .cpm-panel-interview .cpm-grid > div > span:first-child { color: #9a56a8 !important; }
+
+  .candidate-profile-modal .candidate-detail-actions { gap: 10px; }
+  .candidate-profile-modal .candidate-detail-action[data-action-ui] { border-radius: 14px; min-height: 46px; font-weight: 700; }
+  .candidate-profile-modal .cpm-body .profile-image-field { gap: 16px; }
+}
+@media screen and (max-width: 640px) {
+  .candidate-profile-modal .cpm-header { padding: 18px !important; }
+  .candidate-profile-modal .cpm-body { padding: 16px !important; }
+  .candidate-profile-modal .cpm-grid { grid-template-columns: 1fr !important; }
+}

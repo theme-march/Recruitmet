@@ -71,3 +71,7 @@
   .payment-design-filter-action { height: 36px; }
   .payment-design-workspace .mobile-payment-stream { padding: 0 12px 12px; }
 }
+
+/* Icon-only ledger toggles must not inherit horizontal text-button padding. */
+.payment-ledger-toggle { flex: 0 0 auto; }
+.payment-ledger-toggle > svg { display: block; flex-shrink: 0; width: 14px; height: 14px; }

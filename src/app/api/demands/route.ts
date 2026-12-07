@@ -1,13 +1,18 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("demands", GETHandler);
 export const POST = withApiAccess("demands", POSTHandler);
-import { can } from "@/lib/authorization";
+import { can, officeScope } from "@/lib/authorization";
+import { randomUUID } from "node:crypto";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
 import { privateStorage } from "@/server/storage";
 import { syncDemandToCountryPackage } from "@/lib/country-package-sync";
+import { MAX_DEMAND_DOCUMENTS, storeDemandDocuments, removeStoredDocument } from "@/server/demand-documents";
+
+// Must match the statuses the demand PATCH accepts.
+const KNOWN_STATUSES = ["Draft", "Approved", "Active", "Completed", "Expired", "On Hold"];
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const numeric = (form: FormData, key: string, fallback = 0) => {
@@ -16,6 +21,18 @@ const numeric = (form: FormData, key: string, fallback = 0) => {
     throw new AppError("NUMBER_INVALID", `${key} must be a valid positive number.`, 422);
   return value;
 };
+
+const suffix = () => randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
+const isUniqueViolation = (error: unknown) => (error as { code?: string } | null)?.code === "P2002";
+async function withUniqueRetry<T>(fn: (suffixValue: string) => Promise<T>, attempts = 5): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn(suffix());
+    } catch (error) {
+      if (!isUniqueViolation(error) || i >= attempts - 1) throw error;
+    }
+  }
+}
 
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 async function storeImage(form: FormData, key: string, userId: string) {
@@ -58,11 +75,8 @@ async function GETHandler(request: Request) {
       page = Math.max(1, Number(url.searchParams.get("page") || 1)),
       pageSize = Math.min(50, Math.max(10, Number(url.searchParams.get("pageSize") || 10)));
 
-    const officeId =
-      session.user.role.name === "System Administrator" ? undefined : session.user.officeId ?? undefined;
-
     const where = {
-      ...(officeId ? { company: { officeId } } : {}),
+      company: officeScope(session),
       ...(q
         ? {
             OR: [
@@ -76,7 +90,7 @@ async function GETHandler(request: Request) {
         : {}),
     };
 
-    const [rows, total, offices, companies, demandCountries, registeredCountries] = await Promise.all([
+    const [rows, total, offices, companies, registeredCountries] = await Promise.all([
       prisma.demand.findMany({
         where,
         include: {
@@ -93,70 +107,28 @@ async function GETHandler(request: Request) {
         orderBy: { name: "asc" },
       }),
       prisma.company.findMany({
+        where: officeScope(session),
         select: { id: true, code: true, name: true, country: true, officeId: true },
         orderBy: { name: "asc" },
       }),
-      prisma.demand.findMany({
-        select: { country: true },
-        distinct: ["country"],
-      }),
       prisma.country.findMany({
+        where: { active: true },
         select: { name: true },
         orderBy: { name: "asc" },
       }),
     ]);
 
-    const allDistinctCountries = Array.from(
-      new Set([
-        "Saudi Arabia",
-        "Dubai",
-        "Other Country",
-        "Qatar",
-        "Kuwait",
-        "Oman",
-        "Malaysia",
-        "Romania",
-        "Italy",
-        ...registeredCountries.map((rc) => rc.name),
-        ...offices.map((o) => o.country),
-        ...companies.map((c) => c.country),
-        ...demandCountries.map((d) => d.country),
-      ].filter(Boolean) as string[])
-    ).sort();
+    // Country options = active destinations from Country Setup only (nothing hardcoded).
+    const allDistinctCountries = Array.from(new Set(registeredCountries.map((rc) => rc.name).filter(Boolean))).sort();
 
     const mappedRows = rows.map((row) => {
       const requirements = (row.requirements ?? {}) as Record<string, unknown>;
-      const reqSaleQty = Number(requirements.saleVisaQuantity ?? 0);
-      const linkedFilesCount = row._count?.processingFiles ?? 0;
-      const realSaleQty = Math.max(reqSaleQty, linkedFilesCount, row.assignedQuantity ?? 0);
-      const totalVisaQty = row.visaQuantity ?? row.quantity ?? 1;
-      const isExpired = row.deadline && new Date(row.deadline) < new Date();
-
-      // Dynamic Real-time Status Calculation
-      let dynamicStatus = "Approved";
-      if (isExpired) {
-        dynamicStatus = "Expired";
-      } else if (realSaleQty >= totalVisaQty && totalVisaQty > 0) {
-        dynamicStatus = "Completed";
-      } else if (realSaleQty > 0) {
-        dynamicStatus = "Active";
-      } else {
-        dynamicStatus = "Approved";
-      }
-
+      const requirementsOut = requirements;
       return {
         ...row,
         salary: Number(row.salary ?? 0),
         visaRate: Number(row.visaRate ?? 0),
-        commissionPerFile: Number(row.commissionPerFile ?? 0),
-        visaQuantity: totalVisaQty,
-        saleVisaQuantity: realSaleQty,
-        remainingQuantity: Math.max(0, totalVisaQty - realSaleQty),
-        status: dynamicStatus,
-        requirements: {
-          ...requirements,
-          saleVisaQuantity: realSaleQty,
-        },
+        requirements: requirementsOut,
       };
     });
 
@@ -194,23 +166,42 @@ async function POSTHandler(request: Request) {
     const profession = text(form, "profession");
 
     // Dynamic Country
+    // An omitted quantity defaults to 1; an explicit 0 is stored as 0, never silently promoted.
+    const visaQuantity = Math.trunc(numeric(form, "visaQuantity", 1));
+    const saleVisaQuantity = Math.trunc(numeric(form, "saleVisaQuantity", 0));
+    if (saleVisaQuantity > visaQuantity)
+      throw new AppError("QUANTITY_INVALID", "Assigned quantity cannot exceed visa quantity.", 422);
+    const formStatus = text(form, "status");
+    if (formStatus && !KNOWN_STATUSES.includes(formStatus))
+      throw new AppError("STATUS_INVALID", `status must be one of: ${KNOWN_STATUSES.join(", ")}.`, 422);
+    const salaryValue = numeric(form, "salary");
+    const visaRateValue = numeric(form, "visaRate");
+    const deadlineText = text(form, "deadline");
+    const deadlineValue = deadlineText ? new Date(deadlineText) : undefined;
+    if (deadlineValue && Number.isNaN(deadlineValue.getTime()))
+      throw new AppError("DEADLINE_INVALID", "Deadline must be a valid date.", 422);
+
     if (country === "new" && customCountry) {
       country = customCountry;
     } else if (!country && customCountry) {
       country = customCountry;
     }
     if (!country) country = "Saudi Arabia";
+    const activeCountries = await prisma.country.findMany({ where: { active: true }, select: { name: true } });
+    if (!activeCountries.some((c) => c.name.toLowerCase() === country.toLowerCase()))
+      throw new AppError("COUNTRY_INACTIVE", "Select an active country from Country Setup.", 422);
 
     // Dynamic Office
     if ((officeId === "new" || !officeId) && customOfficeName) {
-      const code = `OFF-${Date.now().toString().slice(-4)}`;
-      const newOffice = await prisma.office.create({
-        data: {
-          code,
-          name: customOfficeName,
-          country: country || "Bangladesh",
-        },
-      });
+      const newOffice = await withUniqueRetry((sfx) =>
+        prisma.office.create({
+          data: {
+            code: `OFF-${sfx}`,
+            name: customOfficeName,
+            country: country || "Bangladesh",
+          },
+        }),
+      );
       officeId = newOffice.id;
     } else if (!officeId || officeId === "new") {
       const defaultOff = await prisma.office.findFirst({ where: { code: "DHK-HO" } }) || await prisma.office.findFirst();
@@ -223,101 +214,121 @@ async function POSTHandler(request: Request) {
 
     if (targetCompanyName) {
       const existingCompany = await prisma.company.findFirst({
-        where: { name: targetCompanyName },
+        where: { AND: [{ name: targetCompanyName }, officeScope(session)] },
       });
 
       if (existingCompany) {
         company = existingCompany;
         companyId = existingCompany.id;
       } else {
-        const code = `CMP-${Date.now().toString().slice(-4)}`;
-        company = await prisma.company.create({
-          data: {
-            code,
-            name: targetCompanyName,
-            country: country || "Saudi Arabia",
-            officeId: officeId || null,
-          },
-        });
+        company = await withUniqueRetry((sfx) =>
+          prisma.company.create({
+            data: {
+              code: `CMP-${sfx}`,
+              name: targetCompanyName,
+              country: country || "Saudi Arabia",
+              officeId: officeId || null,
+            },
+          }),
+        );
         companyId = company.id;
       }
     } else if (companyId && companyId !== "new") {
-      company = await prisma.company.findFirst({ where: { id: companyId } });
+      company = await prisma.company.findFirst({ where: { AND: [{ id: companyId }, officeScope(session)] } });
+      if (!company) throw new AppError("COMPANY_NOT_FOUND", "Company not found in your data scope.", 404);
     }
 
     if (!company) {
-      const code = `CMP-${Date.now().toString().slice(-4)}`;
-      company = await prisma.company.create({
-        data: {
-          code,
-          name: targetCompanyName || "Foreign Partner Co.",
-          country: country || "Saudi Arabia",
-          officeId: officeId || null,
-        },
-      });
+      company = await withUniqueRetry((sfx) =>
+        prisma.company.create({
+          data: {
+            code: `CMP-${sfx}`,
+            name: targetCompanyName || "Foreign Partner Co.",
+            country: country || "Saudi Arabia",
+            officeId: officeId || null,
+          },
+        }),
+      );
       companyId = company.id;
     }
 
-    const visaQuantity = Math.trunc(numeric(form, "visaQuantity", 1));
-    const saleVisaQuantity = Math.trunc(numeric(form, "saleVisaQuantity", 0));
+    const uploads = form.getAll("documents").filter((f): f is File => f instanceof File && f.size > 0);
+    if (uploads.length > MAX_DEMAND_DOCUMENTS)
+      throw new AppError("TOO_MANY_FILES", `At most ${MAX_DEMAND_DOCUMENTS} documents can be attached.`, 422);
+    const storedIds: string[] = [];
+    const cleanupUploads = async () => { await Promise.all(storedIds.map((id) => removeStoredDocument(id).catch(() => {}))); };
+    let documents: Awaited<ReturnType<typeof storeDemandDocuments>> = [];
+    let fileOne: Awaited<ReturnType<typeof storeImage>> = null;
+    let fileTwo: Awaited<ReturnType<typeof storeImage>> = null;
+    try {
+      documents = await storeDemandDocuments(uploads, session.userId);
+      storedIds.push(...documents.map((d) => d.id));
+      fileOne = await storeImage(form, "fileOne", session.userId);
+      if (fileOne) storedIds.push(fileOne.id);
+      fileTwo = await storeImage(form, "fileTwo", session.userId);
+      if (fileTwo) storedIds.push(fileTwo.id);
+    } catch (error) {
+      await cleanupUploads();
+      throw error;
+    }
 
-    if (visaQuantity < 1) throw new AppError("QUANTITY_INVALID", "Visa quantity must be at least 1.", 422);
-    if (saleVisaQuantity > visaQuantity)
-      throw new AppError("QUANTITY_INVALID", "Sale visa quantity cannot exceed visa quantity.", 422);
-
-    const fileOne = await storeImage(form, "fileOne", session.userId);
-    const fileTwo = await storeImage(form, "fileTwo", session.userId);
-
-    const formStatus = text(form, "status");
-    const initialStatus = formStatus || (saleVisaQuantity > 0 ? "Active" : "Approved");
+    const initialStatus = formStatus || "Active";
 
     const data = {
       title: text(form, "title") || `${company.name} ${profession || "Work Demand"}`,
       country,
       profession: profession || "General",
-      quantity: visaQuantity || 1,
-      salary: numeric(form, "salary") || undefined,
+      quantity: visaQuantity,
+      salary: salaryValue || undefined,
       currency: text(form, "currency") || "BDT",
       visaQuantity,
       assignedQuantity: saleVisaQuantity,
-      visaRate: numeric(form, "visaRate") || undefined,
-      commissionPerFile: numeric(form, "commissionPerFile") || undefined,
-      deadline: text(form, "deadline") ? new Date(text(form, "deadline")) : undefined,
+      visaRate: visaRateValue || undefined,
+      deadline: deadlineValue,
       requirements: {
         officeId,
         workHour: text(form, "workHour"),
         workLocation: text(form, "workLocation"),
         saleVisaQuantity,
         note: text(form, "note"),
+        documents,
         fileOneId: fileOne?.id ?? null,
         fileTwoId: fileTwo?.id ?? null,
       },
     };
 
-    const demand = await prisma.$transaction(async (tx) => {
-      const created = await tx.demand.create({
-        data: {
-          ...data,
-          companyId: company.id,
-          demandNo: `DEM-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`,
-          status: initialStatus,
-        },
-      });
+    let demand;
+    try {
+    demand = await withUniqueRetry((sfx) =>
+      prisma.$transaction(async (tx) => {
+        const created = await tx.demand.create({
+          data: {
+            ...data,
+            companyId: company.id,
+            demandNo: `DEM-${new Date().getFullYear()}-${sfx}`,
+            status: initialStatus,
+          },
+        });
 
-      await tx.auditLog.create({
-        data: {
-          userId: session.userId,
-          role: session.user.role.name,
-          module: "Works & Demands",
-          recordId: created.id,
-          action: "CREATE",
-          newValue: { demandNo: created.demandNo, quantity: created.quantity },
-          correlationId: crypto.randomUUID(),
-        },
-      });
+        await tx.auditLog.create({
+          data: {
+            userId: session.userId,
+            role: session.user.role.name,
+            module: "Works & Demands",
+            recordId: created.id,
+            action: "CREATE",
+            newValue: { demandNo: created.demandNo, quantity: created.quantity },
+            correlationId: crypto.randomUUID(),
+          },
+        });
 
-      return created;
-    });
+        return created;
+      }),
+    );
+    } catch (error) {
+      await cleanupUploads();
+      throw error;
+    }
 
     // Auto-sync this demand to its specific destination country's Packages & Pricing
     await syncDemandToCountryPackage(demand.id);

@@ -1,3 +1,4 @@
+import { BD_DISTRICTS, fuzzyDistrict } from "../bd-districts.ts";
 /**
  * Visual Inspection Zone (VIZ) Text Extraction and Field Parsing
  * Handles standard English and bilingual (English + Bengali) passport layouts.
@@ -117,6 +118,345 @@ export function cleanLatinName(str: string): string {
     tokens.pop();
   }
   return tokens.join(" ").trim();
+}
+
+const NAME_PREFIXES = ["MOHAMMAD", "MOHAMMED", "MUHAMMAD", "MOHD", "MSTT", "MST", "MD", "SK", "SHEIKH"];
+const NAME_SUFFIXES = [
+  "CHOWDHURY", "SARKER", "KHANAM", "KHANOM", "KHATUN", "KHATOON", "AKHTER", "AKTER", "AKTAR", "PARVIN", "PERVIN", "SULTANA",
+  "NAHAR", "NESSA", "BEGUM", "BANU", "BIBI", "HOSSAIN", "HOSSEN", "HOSEN", "HUSSAIN", "RAHMAN", "RAHAMAN", "UDDIN", "UDDEN",
+  "ISLAM", "MONDAL", "MOLLAH", "MOLLA", "HAQUE", "HOQUE", "AHMED", "AHAMED", "KARIM", "KABIR", "MIAH", "KHAN", "ALAM", "MIA", "ALI",
+];
+
+/**
+ * OCR on small passport text often glues words together ("DELOWERABEGUM", "MDHUMAUNKABIR").
+ * Re-insert spaces after common name prefixes and before common name suffixes. Words that already contain spaces are left alone.
+ */
+export function splitJoinedName(name: string): string {
+  if (!name) return "";
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .flatMap((token) => {
+      const up = token.toUpperCase();
+      if (up !== token || up.length < 8 || !/^[A-Z]+$/.test(up)) return [token];
+      const parts: string[] = [];
+      let rest = up;
+      const prefix = NAME_PREFIXES.find((p) => rest.startsWith(p) && rest.length - p.length >= 4);
+      if (prefix) {
+        parts.push(prefix);
+        rest = rest.slice(prefix.length);
+      }
+      const suffix = NAME_SUFFIXES.find((x) => rest.endsWith(x) && rest.length - x.length >= 3);
+      if (suffix) {
+        parts.push(rest.slice(0, rest.length - suffix.length), suffix);
+      } else {
+        parts.push(rest);
+      }
+      return parts.filter(Boolean);
+    })
+    .join(" ");
+}
+
+/**
+ * Finds a Bangladeshi mobile number in OCR text even when it is split by spaces/hyphens or has look-alike letters
+ * (O for 0, l/I for 1). Prefers the number next to a "Telephone" label. Returns it as 01XXXXXXXXX, or "".
+ */
+export function extractBdPhone(text: string): string {
+  if (!text) return "";
+  const toDigits = (raw: string) =>
+    raw
+      .replace(/[Oo]/g, "0")
+      .replace(/[lI|]/g, "1")
+      .replace(/\D/g, "");
+  const normalize = (digits: string): string => {
+    let d = digits.replace(/^3(?=801)/, "8"); // OCR often reads the leading 8 of +880 as 3
+    if (d.startsWith("880")) d = d.slice(3);
+    if (d.length === 10 && d.startsWith("1")) d = "0" + d;
+    return /^01[3-9]\d{8}$/.test(d) ? d : "";
+  };
+  // Boundaries stop it from matching inside longer digit runs (NID, passport no., MRZ).
+  const loose = /(?<![0-9A-Za-z])(?:\+?\s*[38]8\s*[-\s]?)?[0O]?\s*[1lI]\s*[3-9](?:[\s\-.]?[0-9OolI]){8}(?![0-9A-Za-z])/g;
+
+  const lines = text.split(/\r?\n/).filter((l) => !l.includes("<"));
+  text = lines.join("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (/Tele?phone|Phone|Mobile|Tel\b/i.test(lines[i])) {
+      const window = [lines[i], lines[i + 1] ?? ""].join(" ");
+      for (const m of window.matchAll(loose)) {
+        const n = normalize(toDigits(m[0]));
+        if (n) return n;
+      }
+    }
+  }
+  for (const m of text.matchAll(loose)) {
+    const n = normalize(toDigits(m[0]));
+    if (n) return n;
+  }
+  return "";
+}
+
+/** Passport names are printed in capitals: drop trailing scanner junk ("MOSLEM HOWLADER he ea Lhe") that has lowercase letters. */
+export function trimNameNoise(name: string): string {
+  const tokens = name.split(/\s+/).filter(Boolean);
+  while (tokens.length > 1 && (/[a-z]/.test(tokens[tokens.length - 1]) || tokens[tokens.length - 1].length === 1)) tokens.pop();
+  return tokens.join(" ");
+}
+
+/** Drops OCR junk (quotes, tildes, stray lowercase fragments, lone symbols) from an address that is printed in capitals. */
+export function sanitizeAddress(address: string): string {
+  if (!address) return "";
+  const cleaned = address
+    .replace(/[“”"'`~^|\\_*<>=«»\u0980-\u09FF]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const letters = cleaned.replace(/[^A-Za-z]/g, "");
+  const mostlyUpper = letters.length > 0 && letters.replace(/[^A-Z]/g, "").length / letters.length > 0.7;
+  const tokens = cleaned.split(/(\s+)/).filter((t) => t !== "");
+  const kept = tokens.filter((t) => {
+    if (/^\s+$/.test(t)) return true;
+    const core = t.replace(/^[,.\-:;]+|[,.\-:;]+$/g, "");
+    if (!core) return /^[,\-]$/.test(t.trim());
+    if (/^\d+[A-Za-z]?$/.test(core)) return true;
+    if (core.length === 1) return false;
+    if (mostlyUpper && core === core.toLowerCase()) return false; // lowercase fragment inside a capitals address = noise
+    return /[A-Za-z0-9]{2,}/.test(core);
+  });
+  // Address text ends where OCR noise starts: a truncated postcode ("- 7") or a run of vowel-less / tiny non-words.
+  const ABBREV = new Set(["NO", "PO", "PS", "UP", "RD", "ST", "MD", "SK", "DR", "BL", "VILL", "DIST", "SADAR"]);
+  const isNoiseWord = (core: string) =>
+    /^[A-Za-z]+$/.test(core) && !ABBREV.has(core.toUpperCase()) && (!/[AEIOUYaeiouy]/.test(core) || core.length <= 2);
+  const cut: string[] = [];
+  let seenWord = false;
+  for (const t of kept) {
+    if (/^\s+$/.test(t)) {
+      cut.push(t);
+      continue;
+    }
+    const core = t.replace(/^[,.\-:;]+|[,.\-:;]+$/g, "");
+    if (seenWord && core && isNoiseWord(core)) break;
+    if (/[A-Za-z]{3,}/.test(core)) seenWord = true;
+    cut.push(t);
+  }
+  const joined = cut.join("").replace(/\s*-\s*\d{1,2}(?=[\s,]|$)[\s\S]*$/, "");
+  return joined
+    .replace(/\s+/g, " ")
+    .replace(/(?:\s*[,\-]\s*){2,}/g, ", ")
+    .replace(/\s+,/g, ",")
+    .replace(/[\s,\-:;]+$/g, "")
+    .replace(/\s*-\s*\d{1,2}$/, "") // postcodes are 4 digits; a short number after a dash is OCR noise
+    .replace(/,\s*\d{1,2}$/, "") // so is a lone short number after the last comma
+    .replace(/[\s,\-:;]+$/g, "")
+    .replace(/^[\s,\-:;]+/g, "")
+    .trim();
+}
+
+/**
+ * Page 2 of a Bangladeshi e-passport prints labels in one column and values in another, so OCR often returns the values
+ * on their own, in order: ... <permanent address> / <emergency name> / <RELATIONSHIP> / <address> / <phone>.
+ * Pairs address lines by their "<4-digit postcode>, <DISTRICT>" tail and reads the emergency contact via the relationship word.
+ */
+export function parsePage2Values(lines: string[]): { fatherName: string; motherName: string; address: string } {
+  const result = { fatherName: "", motherName: "", address: "" };
+  const clean = lines.map((l) => l.trim()).filter(Boolean);
+
+  // A value line may still carry its label ("Permanent Address: NAR KATI, …"): keep only the value.
+  const unlabel = (l: string) => (ADDRESS_LABEL.test(l) ? l.replace(new RegExp(`.*?(?:${ADDRESS_LABEL.source})[^\\w]*`, "i"), "") : l);
+  const isAddressLine = (l: string) => /,/.test(l) && /[A-Za-z]{3,}/.test(l);
+  const isPostcodeTail = (l: string) => /^\W*\d{4}\b\W+[A-Za-z][A-Za-z .'-]{2,}\W*$/.test(l);
+
+  for (let i = 1; i < clean.length; i++) {
+    const tailLine = cleanContinuationLine(clean[i]).replace(/\s+\S{1,3}\s*$/, (m) => (/^\s+[A-Za-z]{1,3}\s*$/.test(m) && !/^\s+[A-Z]{3}\s*$/.test(m) ? "" : m));
+    if ((isPostcodeTail(clean[i]) || isPostcodeTail(tailLine)) && isAddressLine(clean[i - 1]) && !isPostcodeTail(clean[i - 1])) {
+      const head = trimTrailingNoise(unlabel(clean[i - 1])).replace(/[\s,]+$/g, "");
+      const tail = (isPostcodeTail(clean[i]) ? clean[i] : tailLine).replace(/^\W+/, "");
+      const joined = /-\s*$/.test(head) ? `${head} ${tail}` : `${head} - ${tail}`;
+      result.address = joined.replace(/\s+/g, " ");
+      break;
+    }
+  }
+
+  if (!result.address) {
+    // Addresses without a postcode end in a district-only line ("…KOTWALI," / "BARISHAL").
+    const districtNames = new Set(BD_DISTRICTS.map((d) => d.toUpperCase()));
+    for (let i = 1; i < clean.length; i++) {
+      const tail = repairDistrictWords(cleanContinuationLine(clean[i])).replace(/[^A-Za-z ]/g, "").trim().toUpperCase();
+      if (districtNames.has(tail) && isAddressLine(clean[i - 1])) {
+        result.address = repairDistrictWords(`${trimTrailingNoise(unlabel(clean[i - 1])).replace(/[\s,]+$/g, "")}, ${tail}`);
+        break;
+      }
+    }
+  }
+
+  // "Relationship: FATHER" may arrive with its label on the same line.
+  if (!result.address) {
+    // One-line address ending in a district ("NAR KATI, SHINGHARKATHI, KOTWALI BARISHAL"): the first such line is the permanent one.
+    for (let i = 0; i < clean.length; i++) {
+      const line = trimTrailingNoise(unlabel(clean[i]));
+      if (/Emergency|Relationship|Telephone|Name\s*:/i.test(line) || (line.match(/,/g) ?? []).length < 1) continue;
+      const words = line.split(/\s+/);
+      const lastIsDistrict = Boolean(fuzzyDistrict(words[words.length - 1] ?? "")) || Boolean(fuzzyDistrict(words.slice(-2).join("")));
+      if (lastIsDistrict) {
+        result.address = repairDistrictWords(line);
+        break;
+      }
+    }
+  }
+
+  const REL = /^(?:.*Rel\w*ship\W*)?\W*(FATHER|MOTHER|HUSBAND|WIFE|SPOUSE|BROTHER|SISTER|SON|DAUGHTER|UNCLE|FRIEND)\W*$/i;
+  const NAME_STARTS = new Set(["MD", "MOHAMMAD", "MOHAMMED", "MUHAMMAD", "MOHD", "MST", "MSTT", "SK", "SHEIKH"]);
+  const tidyName = (raw: string) => {
+    // Drop lowercase scanner junk, then any junk word before a common first-name prefix ("DERI MD HUMAUN KABIR").
+    const words = raw.split(/\s+/).filter((w) => w && !/[a-z]/.test(w));
+    const at = words.findIndex((w) => NAME_STARTS.has(w.replace(/[^A-Z]/g, "")));
+    return (at > 0 ? words.slice(at) : words).join(" ");
+  };
+  for (let i = 1; i < clean.length; i++) {
+    const m = clean[i].match(REL);
+    if (!m) continue;
+    for (let k = i - 1; k >= Math.max(0, i - 3); k--) {
+      const cand = tidyName(cleanLatinName(clean[k].replace(/^.*?Name\W*/i, "")));
+      if (cand.length >= 3 && !/,/.test(clean[k]) && !/\d/.test(clean[k])) {
+        const relation = m[1].toUpperCase();
+        if (relation === "FATHER") result.fatherName = cand;
+        if (relation === "MOTHER") result.motherName = cand;
+        break;
+      }
+    }
+    break;
+  }
+  return result;
+}
+
+/** OCR splits long words ("BARISH AL"). Re-join 2-3 neighbouring words when together they spell a Bangladesh district. */
+export function repairDistrictWords(text: string): string {
+  if (!text) return "";
+  const districts = new Map(BD_DISTRICTS.map((d) => [d.toLowerCase().replace(/[^a-z]/g, ""), d.toUpperCase()]));
+  const tokens = text.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let replaced = false;
+    for (const span of [3, 2]) {
+      const group = tokens.slice(i, i + span);
+      if (group.length < span) continue;
+      const trailing = group[span - 1].match(/[,.;:]+$/)?.[0] ?? "";
+      const joined = group.join("").replace(/[^A-Za-z]/g, "").toLowerCase();
+      // Exact when split ("BARISH AL"); close enough when the split word is also misread ("BARSH AL").
+      const splitTail = span === 2 && group[0].replace(/[^A-Za-z]/g, "").length >= 4 && group[1].replace(/[^A-Za-z]/g, "").length <= 3;
+      const district = districts.get(joined) || (splitTail ? fuzzyDistrict(joined) : "");
+      // Only repair when the words were split; a single word that already is a district stays untouched.
+      if (district) {
+        out.push(district + trailing);
+        i += span - 1;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) out.push(tokens[i]);
+  }
+  // The district is the last word(s) of an address: repair a garbled one ("BARSH AL", "BARKSHAL") to its closest district.
+  const lastWord = out.length ? out[out.length - 1] : "";
+  const lastTwo = out.length >= 2 ? `${out[out.length - 2]}${lastWord}` : "";
+  if (lastWord && !districts.has(lastWord.toLowerCase().replace(/[^a-z]/g, ""))) {
+    const trailing = lastWord.match(/[,.;:]+$/)?.[0] ?? "";
+    const pair = lastTwo ? fuzzyDistrict(lastTwo) : "";
+    const single = fuzzyDistrict(lastWord);
+    if (pair && !single) {
+      out.splice(out.length - 2, 2, pair + trailing);
+    } else if (single) {
+      out[out.length - 1] = single + trailing;
+    }
+  }
+  // Scanner noise after the district ("BARISHAL 0 3") is not part of the address.
+  const districtSet = new Set(BD_DISTRICTS.map((d) => d.toUpperCase()));
+  const lastDistrict = out.map((t) => t.replace(/[^A-Za-z]/g, "").toUpperCase()).map((t) => districtSet.has(t)).lastIndexOf(true);
+  if (lastDistrict >= 0 && out.slice(lastDistrict + 1).every((t) => t.replace(/[^A-Za-z]/g, "").length <= 2)) out.length = lastDistrict + 1;
+  return out.join(" ");
+}
+
+const ADDRESS_LABEL = /P[ea]r?[mn]\w*\s*Ad+\w{2,5}|\bAdd?[rm]?e?ss\b|স্থায়ী\s*ঠিকানা/i;
+const SHORT_WORDS = new Set(["NO", "PO", "PS", "UP", "RD", "ST", "MD", "SK", "DR", "BL"]);
+
+/** A continuation line often starts with scanner noise ("Ce BARISH AL | ‘"): drop leading tiny non-words and stray symbols. */
+export function cleanContinuationLine(line: string): string {
+  let t = line.replace(/[|‘’'“”"~^_*<>=«»\u0980-\u09FF]+/g, " ").replace(/\s+/g, " ").trim();
+  for (let prev = ""; prev !== t; ) {
+    prev = t;
+    t = t
+      .replace(/^[\s,.:;\-+|]+/, "")
+      .replace(/^\d\s+(?=\S)/, "") // leading symbols and a lone digit are scanner noise
+      .replace(/^(?:[^\s\d]{1,4}\s+){1,2}(?=\d{4}\b)/, ""); // up to two junk words right before a 4-digit postcode ("AAPA) 3708, …")
+  }
+  for (;;) {
+    const m = t.match(/^([A-Za-z]{1,2})\b[\s,.:;-]*/);
+    if (m && !SHORT_WORDS.has(m[1].toUpperCase()) && t.length - m[0].length >= 3) t = t.slice(m[0].length);
+    else break;
+  }
+  return t.replace(/[\s,.:;-]+$/g, "").trim();
+}
+
+/** How much of a real address a string contains: words, a district, a postcode, minus scanner noise. */
+function scoreAddress(address: string): number {
+  if (!address) return -1;
+  const words = address.split(/[\s,]+/).filter(Boolean);
+  const real = words.filter((w) => /^[A-Z][A-Z.'-]{2,}$/.test(w.replace(/[()]/g, ""))).length;
+  const noise = words.filter((w) => /[a-z]/.test(w) || /[^\w.,'-]/.test(w.replace(/[()]/g, ""))).length;
+  const hasPostcode = /\b\d{4}\b/.test(address) ? 3 : 0;
+  const hasDistrict = [...BD_DISTRICTS].some((d) => new RegExp(`\\b${d.replace("'", "'?")}\\b`, "i").test(address)) ? 3 : 0;
+  return real * 2 + hasPostcode + hasDistrict - noise * 2;
+}
+
+/**
+ * Two readings of the address exist (the labelled line and the value-column scan). Keep the fuller one; when the better reading
+ * misses its tail ("…, 3708, LAKSHMIPUR") but the other has a postcode+district tail, add it.
+ */
+function pickBestAddress(labelled: string, valueColumn: string): string {
+  if (!valueColumn) return labelled;
+  if (!labelled) return valueColumn;
+  const a = scoreAddress(labelled);
+  const b = scoreAddress(valueColumn);
+  const best = b > a ? valueColumn : labelled;
+  const other = best === labelled ? valueColumn : labelled;
+  if (!/\b\d{4}\b/.test(best)) {
+    const tail = other.match(/(\d{4},?\s+[A-Z][A-Z .'-]+)$/)?.[1];
+    if (tail) return `${best.replace(/[\s,\-]*\d{0,2}$/, "").replace(/[\s,\-]+$/, "")} - ${tail.trim()}`;
+  }
+  return best;
+}
+
+/** A scanned line often ends in a stray letter or symbol ("KOTWALJL C", "BARISHAL |"): drop trailing tiny non-words. */
+/** The district is the last word of an address: anything after it on the same line ("LAKSHMIPUR FE PRT |") is scanner noise. */
+export function cutAfterDistrict(line: string): string {
+  const tokens = line.split(/\s+/).filter(Boolean);
+  const districts = new Set(BD_DISTRICTS.map((d) => d.toUpperCase().replace(/[^A-Z]/g, "")));
+  const at = tokens.findIndex((t) => districts.has(t.replace(/[^A-Za-z]/g, "").toUpperCase()));
+  return at >= 0 && at < tokens.length - 1 ? tokens.slice(0, at + 1).join(" ") : line;
+}
+
+function endsWithDistrict(line: string): boolean {
+  const last = line.split(/\s+/).pop()?.replace(/[^A-Za-z]/g, "").toUpperCase() ?? "";
+  return BD_DISTRICTS.some((d) => d.toUpperCase().replace(/[^A-Z]/g, "") === last);
+}
+
+export function trimTrailingNoise(line: string): string {
+  const TAIL = /[\s|‘’'“”"~^_*<>=«»:;.,\-()\[\]]+$/;
+  let t = line.replace(TAIL, "").trim();
+  // Trailing scanner junk after a capitals address ("… CHANDRAGANS- mse 1"): lowercase words, then a leftover lone digit.
+  if (t.split(/\s+/).filter((w) => /^[A-Z][A-Z.'-]{2,}/.test(w)).length >= 2) {
+    for (;;) {
+      const m = t.match(/[\s,]+[^\s,]*[a-z][^\s,]*(?:\s+\d)?$/);
+      if (!m) break;
+      t = t.slice(0, t.length - m[0].length).replace(TAIL, "");
+    }
+  }
+  for (;;) {
+    const m = t.match(/[\s,]+([A-Za-z]{1,2})$/);
+    // "BARISH AL": the last tiny token is the end of a split district name, not noise.
+    const splitDistrict = t.match(/([A-Za-z]{3,})\s+([A-Za-z]{1,2})$/);
+    if (splitDistrict && fuzzyDistrict(splitDistrict[1] + splitDistrict[2])) break;
+    if (m && !SHORT_WORDS.has(m[1].toUpperCase()) && t.length - m[0].length >= 3) t = t.slice(0, t.length - m[0].length).replace(TAIL, "");
+    else break;
+  }
+  return t.replace(/,\s*\d{1,2}$/, "").replace(/[\s]+$/g, ""); // a lone number after the last comma is noise
 }
 
 export function cleanAddressLine(line: string): string {
@@ -310,6 +650,8 @@ export function parseVIZText(text: string): VIZParseResult {
     const line = lines[i];
     if (/(?:Place\s*of\s*Birth|জন্মস্থান)/i.test(line)) {
       for (let j = 0; j <= 3 && i + j < lines.length; j++) {
+        // "DIP / DHAKA" is the issuing office printed right below the birthplace: never a birthplace.
+        if (/\bDIP\b|AUTHORITY|ISSUING/i.test(lines[i + j])) continue;
         const candidateLine = cleanLatinName(lines[i + j]).toUpperCase();
         for (const dist of BANGLADESH_DISTRICTS) {
           if (new RegExp(`\\b${dist}\\b`).test(candidateLine)) {
@@ -317,6 +659,7 @@ export function parseVIZText(text: string): VIZParseResult {
             break;
           }
         }
+        if (!placeOfBirth) placeOfBirth = candidateLine.split(/\s+/).map((w) => fuzzyDistrict(w)).find(Boolean) ?? "";
         if (placeOfBirth) break;
       }
       if (placeOfBirth) break;
@@ -334,6 +677,7 @@ export function parseVIZText(text: string): VIZParseResult {
             !upper.includes("BARI") &&
             !upper.includes("EMERGENCY") &&
             !upper.includes("ADDRESS") &&
+            !/\bDIP\b|AUTHORITY|ISSUING/.test(upper) && // "DIP / DHAKA" is the issuing office, not the birthplace
             !upper.includes("SHARIF") &&
             !upper.includes("RAJOIR")
           ) {
@@ -346,17 +690,42 @@ export function parseVIZText(text: string): VIZParseResult {
     }
   }
 
+  if (!placeOfBirth) {
+    // The birthplace sits on the Sex line ("M  BARISHAL"); a garbled district ("BARKHAL") is mapped to its closest district.
+    for (const l of lines) {
+      if (!/\b[MF]\b/.test(l) || /\bDIP\b|AUTHORITY|ISSUING|REPUBLIC|ADDRESS/i.test(l)) continue;
+      const hit = l.split(/\s+/).map((w) => fuzzyDistrict(w)).find(Boolean);
+      if (hit) {
+        placeOfBirth = hit;
+        break;
+      }
+    }
+  }
+
   // 9. NID / Personal No
   const nidMatch = text.match(/(?:Personal\s*No|National\s*ID|NID)[^0-9\n]*([0-9]{10,17})/i);
   if (nidMatch) {
     nid = nidMatch[1].trim();
   }
+  if (!nid) {
+    // The label is often unreadable, but the value is a lone 10-17 digit number (a Bangladeshi NID begins with the holder's
+    // birth year). Take it only when it cannot be a passport number, phone number or part of the MRZ.
+    const birthYear = dob ? dob.slice(0, 4) : "";
+    const candidates = lines
+      .filter((l) => !l.includes("<"))
+      .flatMap((l) => l.match(/(?<![0-9A-Za-z])\d{10,17}(?![0-9A-Za-z])/g) ?? [])
+      .filter((n) => !/^(?:01|8801|\+?880)/.test(n) && n !== passportNo.replace(/\D/g, ""));
+    nid = (birthYear && candidates.find((n) => n.startsWith(birthYear))) || candidates.find((n) => [10, 13, 17].includes(n.length)) || "";
+  }
+
+  const FATHER_LABEL = /Fa[tl]h[eo]r(?:['’]?s)?\s*[NM][a-z]{1,3}e?\b|পিতার\s*নাম/i;
+  const FATHER_LABEL_STRIP = /.*?(?:Fa[tl]h[eo]r(?:['’]?s)?\s*[NM][a-z]{1,3}e?|পিতার\s*নাম)[^\w]*/i;
 
   // 10. Father's Name (Page 2 - handles "Fathers Namo:", "Father's Name:", "Father Name:")
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/Father(?:s|'s)?\s*Nam[eo]|পিতার\s*নাম/i.test(line)) {
-      const after = line.replace(/.*?(?:Father(?:s|'s)?\s*Nam[eo]|পিতার\s*নাম)[^\w]*/i, "");
+    if (FATHER_LABEL.test(line)) {
+      const after = line.replace(FATHER_LABEL_STRIP, "");
       const cleanSame = cleanLatinName(after);
       if (cleanSame.length >= 2 && !/^(Mother|Spouse|Name|Address|Permanent)/i.test(cleanSame)) {
         fatherName = cleanSame;
@@ -370,6 +739,21 @@ export function parseVIZText(text: string): VIZParseResult {
         }
       }
       if (fatherName) break;
+    }
+  }
+  if (!fatherName) {
+    // Value-column layout: the emergency contact block lists "<NAME>" then "FATHER" on the next line.
+    for (let i = 1; i < lines.length; i++) {
+      if (/^\W*FATHER\W*$/i.test(lines[i])) {
+        for (let k = i - 1; k >= Math.max(0, i - 3); k--) {
+          const cand = cleanLatinName(lines[k].replace(/^.*?Name\W*/i, ""));
+          if (cand.length >= 3 && !/^(Father|Mother|Spouse|Name|Address|Permanent|Emergency|Relationship|Telephone)/i.test(cand)) {
+            fatherName = cand;
+            break;
+          }
+        }
+        if (fatherName) break;
+      }
     }
   }
   if (!fatherName) {
@@ -434,35 +818,43 @@ export function parseVIZText(text: string): VIZParseResult {
   // 13. Permanent Address (Page 2) - Multi-line extraction with noise cleaning
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/(?:Permanent\s*Address|Address|ponmanont\s*Address|স্থায়ী\s*ঠিকানা)/i.test(line)) {
+    if (ADDRESS_LABEL.test(line) && !/Emergency/i.test(line)) {
       const addrLines: string[] = [];
-      const after = line.replace(/.*?(?:Permanent\s*Address|Address|ponmanont\s*Address|স্থায়ী\s*ঠিকানা)[^\w]*/i, "");
-      const cleanAfter = cleanAddressLine(after);
+      const after = line.replace(new RegExp(`.*?(?:${ADDRESS_LABEL.source})[^\\w]*`, "i"), "");
+      const cleanAfter = trimTrailingNoise(cleanAddressLine(after));
       if (cleanAfter.length >= 5) {
         addrLines.push(cleanAfter);
       }
       for (let j = 1; j <= 3 && i + j < lines.length; j++) {
         const nextLine = lines[i + j];
-        if (/(?:Emergency|Telephone|Contact|Relationship|Spouse|Father|Mother|National|NID|Signature|Issuing)/i.test(nextLine)) {
+        if (/(?:Emergency|Telephone|Contact|Relationship|Spouse|Father|Mother|National|NID|Signature|Issuing)|^\W*Na[mn]e\s*:/i.test(nextLine)) {
           break;
         }
-        const cleanNext = cleanAddressLine(nextLine);
+        const cleanNext = cutAfterDistrict(trimTrailingNoise(cleanContinuationLine(cleanAddressLine(nextLine))));
+        // The line right before "Relationship:" is the emergency contact's name, never part of the address.
+        const precedesRelationship = /Rel\w*ship|Relat/i.test(lines[i + j + 1] ?? "");
+        if (addrLines.length > 0 && precedesRelationship) break;
         if (cleanNext) {
           addrLines.push(cleanNext);
+          // The district closes the address: nothing after it belongs to it.
+          if (/\d{4}/.test(addrLines.join(" ")) && endsWithDistrict(cleanNext)) break;
         }
       }
       if (addrLines.length > 0) {
-        address = addrLines.join(", ").replace(/,\s*,+/g, ",");
+        address = repairDistrictWords(addrLines.join(", ").replace(/,\s*,+/g, ","));
         break;
       }
     }
   }
 
+  // Value-column fallback (labels and values OCR'd separately)
+  const valueColumn = parsePage2Values(lines);
+  if (!fatherName && valueColumn.fatherName) fatherName = valueColumn.fatherName;
+  if (!motherName && valueColumn.motherName) motherName = valueColumn.motherName;
+  address = pickBestAddress(address, valueColumn.address);
+
   // 14. Phone (Mobile number)
-  const phoneMatch = text.match(/(?:\+?8801|01)[3-9]\d{8}/);
-  if (phoneMatch) {
-    phone = phoneMatch[0];
-  }
+  phone = extractBdPhone(text);
 
   return {
     passportNo,
@@ -475,11 +867,11 @@ export function parseVIZText(text: string): VIZParseResult {
     sex,
     nationality,
     placeOfBirth,
-    fatherName,
-    motherName,
-    spouseName,
+    fatherName: splitJoinedName(trimNameNoise(fatherName)),
+    motherName: splitJoinedName(trimNameNoise(motherName)),
+    spouseName: splitJoinedName(trimNameNoise(spouseName)),
     nid,
     phone,
-    address,
+    address: sanitizeAddress(address),
   };
 }

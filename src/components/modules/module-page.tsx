@@ -6,6 +6,7 @@ import { CreateWorkCallPage } from "@/components/modules/create-work-call-page";
 import { OfficerDashboardPage } from "@/components/modules/officer-dashboard-page";
 import { InterviewListPage } from "@/components/modules/interview-list-page";
 import { WorksDemandsPage } from "@/components/modules/works-demands-page";
+import { WorkCategoryListPage } from "@/components/modules/work-category-list-page";
 import { AgentsPage } from "@/components/modules/agents-page";
 import { PaymentCollectionPage } from "@/components/modules/payment-collection-page";
 import { DubaiDocumentsPage } from "@/components/modules/dubai-documents-page";
@@ -13,6 +14,7 @@ import { ExpiryTrackerPage } from "@/components/modules/expiry-tracker-page";
 import { CountryManagementPage } from "@/components/modules/country-management-page";
 import { TutorialLibraryPage } from "@/components/modules/tutorial-library-page";
 import { PassportHandoverPage } from "@/components/modules/passport-handover-page";
+import { EmbassySubmissionPage } from "@/components/modules/embassy-submission-page";
 import { KsaPassportPage } from "@/components/ksa/ksa-passport-page";
 import { KsaMedicalPage } from "@/components/ksa/ksa-medical-page";
 import { KsaMofaPage } from "@/components/ksa/ksa-mofa-page";
@@ -36,7 +38,7 @@ export async function ModulePage({ moduleId, initialTab }: { moduleId: string; i
   const { can } = await import("@/lib/authorization");
   const permissionModule = /interview/i.test(initialTab)
     ? "registration"
-    : /demand|work/i.test(initialTab)
+    : initialTab !== "Work Category List" && /demand|work/i.test(initialTab)
       ? "office-vendor"
       : moduleId;
   if (!await can(session, permissionModule, /^(Create|Add|New)\b/.test(initialTab) ? "create" : "read")) {
@@ -53,15 +55,16 @@ function renderModuleContent(moduleId: string, initialTab: string, officerName: 
   if (moduleId === "call-center" || moduleId === "candidates") {
     if (initialTab === "Create Candidate" || initialTab === "Create Work Call") return <CreateWorkCallPage officerName={officerName} />;
     if (initialTab === "Candidate List" || initialTab === "Candidates List" || initialTab === "All Candidates" || initialTab === "Work Call List") return <AllCandidatesListPage />;
+    if (initialTab === "Work Category List") return <WorkCategoryListPage />;
     if (initialTab === "Officer Dashboard") return <OfficerDashboardPage />;
     if (initialTab === "Registration & interviews" || initialTab === "Registration & Interviews") return <InterviewListPage />;
-    if (initialTab === "Works & Demands" || initialTab === "Works & demands" || initialTab === "Works and Demands") return <WorksDemandsPage />;
+    if (initialTab === "Works & Categories" || initialTab === "Works & Demands" || initialTab === "Works & demands" || initialTab === "Works and Demands") return <WorksDemandsPage />;
     return <AllCandidatesListPage />;
   }
 
   // Office & Vendor module routes
   if (moduleId === "office-vendor" || moduleId === "partners") {
-    if (initialTab === "Works & Demands" || initialTab === "Works and Demands") return <WorksDemandsPage />;
+    if (initialTab === "Works & Categories" || initialTab === "Works & Demands" || initialTab === "Works and Demands") return <WorksDemandsPage />;
   }
 
   // Agents & Channel Partners module routes
@@ -77,6 +80,11 @@ function renderModuleContent(moduleId: string, initialTab: string, officerName: 
   // Passport Handover module route
   if (moduleId === "passport-handover") {
     return <PassportHandoverPage />;
+  }
+
+  // Embassy Submission module route
+  if (moduleId === "embassy-submission") {
+    return <EmbassySubmissionPage />;
   }
 
   // Expiry Tracker module route

@@ -44,6 +44,14 @@
 .country-setup-design-page .country-design-page-size .country-design-select { height: 32px; border-radius: 10px; background: #ebebed; }
 .country-setup-design-page .country-design-page-size select { height: 100%; border: 0; background: transparent; color: #1d1d1f; font-size: 12px; font-weight: 600; padding: 0 28px 0 10px; appearance: none; cursor: pointer; }
 .country-setup-design-page .desktop-country-table table { min-width: 1080px; }
+.country-setup-design-page .desktop-country-table :is(th, td):nth-child(3),
+.country-setup-design-page .desktop-country-table :is(th, td):nth-child(4) { padding-right: 20px; }
+.country-setup-design-page .country-setup-contact-cell,
+.country-setup-design-page .country-setup-currency-cell { gap: 6px; overflow-wrap: normal; word-break: normal; }
+.country-setup-design-page .country-setup-contact-cell > *,
+.country-setup-design-page .country-setup-currency-cell > * { white-space: nowrap; flex-shrink: 0; }
+.country-setup-design-page .country-setup-contact-cell .country-design-stage { padding: 0; overflow-wrap: normal; white-space: nowrap; }
+.country-setup-design-page .country-setup-currency-cell svg { flex-shrink: 0; }
 .country-setup-design-page .desktop-country-table td button, .country-setup-design-page .desktop-country-table td a { border: 0 !important; box-shadow: none !important; padding: 5px 8px !important; border-radius: 8px !important; font-size: 10px !important; }
 .country-setup-design-page .desktop-country-table td a { color: #007aff !important; background: #eaf2ff !important; }
 .country-setup-design-page .desktop-country-table td div[style*="font-weight: 800"] { font-weight: 600 !important; font-size: 13px !important; color: #1d1d1f !important; }

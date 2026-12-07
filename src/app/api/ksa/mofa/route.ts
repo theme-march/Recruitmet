@@ -31,10 +31,22 @@ async function GETHandler(request: Request) {
 async function POSTHandler(request: Request) {
   try {
     const session = await getSession(); if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401); if (!(await can(session, "ksa", "Create"))) throw new AppError("FORBIDDEN", "Create permission is required.", 403);
-    const body = await request.json() as { rows?: UploadRow[] }; const rows = body.rows ?? []; if (!rows.length || rows.length > 500) throw new AppError("INVALID_CSV", "CSV must contain between 1 and 500 rows.", 422); let imported = 0; const errors: string[] = [];
-    for (const [index, row] of rows.entries()) { const identifier = row.fileNo || row.candidateNo || row.passportNumber; if (!identifier) { errors.push(`Row ${index + 2}: fileNo, candidateNo or passportNumber is required.`); continue; } const file = await prisma.processingFile.findFirst({ where: { ...officeScope(session), country: { contains: "Saudi" }, OR: [{ fileNo: identifier }, { candidate: { candidateNo: identifier } }, { passport: { passportNumber: identifier } }] } }); if (!file) { errors.push(`Row ${index + 2}: no Saudi file found for ${identifier}.`); continue; }
-      await prisma.mofaProcess.create({ data: { fileId: file.id, status: row.status || "Pending", mofaNumber: row.mofaNumber || null, submitDate: row.submitDate ? new Date(row.submitDate) : null, doneDate: row.doneDate ? new Date(row.doneDate) : null, isReMofa: Boolean(row.isReMofa), metadata: { medicalFitState: row.medicalFitState || "Pending", medicalSlipState: row.medicalSlipState || "Pending", isReMedical: Boolean(row.isReMedical), remarks: row.remarks || "" } } }); imported++;
+    const body = await request.json() as { rows?: UploadRow[] }; const rows = body.rows ?? []; if (!rows.length || rows.length > 500) throw new AppError("INVALID_CSV", "CSV must contain between 1 and 500 rows.", 422);
+    const errors: string[] = []; const parsed: Array<{ row: UploadRow; fileId: string; submitDate: Date | null; doneDate: Date | null }> = [];
+    const toDate = (value: string | undefined, label: string, rowNo: number) => { if (!value) return null; const d = new Date(value); if (Number.isNaN(d.getTime())) { errors.push(`Row ${rowNo}: ${label} is not a valid date.`); return null; } return d; };
+    // Validate every row first so a bad row never leaves a partial import behind.
+    for (const [index, row] of rows.entries()) {
+      const rowNo = index + 2; const identifier = row.fileNo || row.candidateNo || row.passportNumber;
+      if (!identifier) { errors.push(`Row ${rowNo}: fileNo, candidateNo or passportNumber is required.`); continue; }
+      const file = await prisma.processingFile.findFirst({ where: { AND: [processingFileDeskScope(session), { country: { contains: "Saudi" }, OR: [{ fileNo: identifier }, { candidate: { candidateNo: identifier } }, { passport: { passportNumber: identifier } }] }] } });
+      if (!file) { errors.push(`Row ${rowNo}: no Saudi file found for ${identifier}.`); continue; }
+      const before = errors.length;
+      const submitDate = toDate(row.submitDate, "submitDate", rowNo), doneDate = toDate(row.doneDate, "doneDate", rowNo);
+      if (errors.length > before) continue;
+      parsed.push({ row, fileId: file.id, submitDate, doneDate });
     }
-    return Response.json({ data: { imported, errors } }, { status: imported ? 201 : 422 });
+    if (errors.length) return Response.json({ data: { imported: 0, errors } }, { status: 422 });
+    await prisma.$transaction(parsed.map(({ row, fileId, submitDate, doneDate }) => prisma.mofaProcess.create({ data: { fileId, status: row.status || "Pending", mofaNumber: row.mofaNumber || null, submitDate, doneDate, isReMofa: Boolean(row.isReMofa), metadata: { medicalFitState: row.medicalFitState || "Pending", medicalSlipState: row.medicalSlipState || "Pending", isReMedical: Boolean(row.isReMedical), remarks: row.remarks || "" } } })));
+    return Response.json({ data: { imported: parsed.length, errors } }, { status: 201 });
   } catch (error) { return errorResponse(error); }
 }

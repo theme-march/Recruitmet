@@ -81,11 +81,11 @@ export const ROLE_DEFINITIONS: Record<AppRole, RoleProfile> = {
   },
   CALL_CENTER: {
     id: "CALL_CENTER",
-    title: "Front Desk & Call Center",
+    title: "Office Operations",
     badge: "Candidate Intake & Leads",
     badgeColor: "#8b5cf6",
     description: "Primary point of contact for candidate intake, inquiries, lead qualification, phone call tracking, and interview drive registrations.",
-    operationalScope: "Candidate registration, call center follow-ups, interview schedules, and initial lead conversion.",
+    operationalScope: "Candidate registration, follow-ups, interview schedules, and initial lead conversion.",
     allowedHighlights: [
       "Register new candidates into the agency master database",
       "Log inbound/outbound phone calls, inquiries, and follow-ups",
@@ -146,6 +146,7 @@ export const ROLE_PERMISSIONS_MATRIX: Record<AppRole, Record<string, string[]>> 
     document: ["read", "create", "edit", "verify"],
     documents: ["read", "create", "edit", "verify"],
     "passport-handover": ["read", "create", "edit"],
+    "embassy-submission": ["read", "create", "edit"],
     flights: ["read", "create", "edit"],
     exceptions: ["read", "hold", "return", "reprocess"],
     "payment-collection": ["read", "create"], // can record payment deposit
@@ -192,6 +193,7 @@ const SYSTEM_MODULE_IDS = [
   "payment-collection",
   "document",
   "passport-handover",
+  "embassy-submission",
   "country-setup",
   "tutorials",
   "files",
@@ -204,6 +206,15 @@ const SYSTEM_MODULE_IDS = [
   "permissions",
   "settings",
   "general-settings",
+  // Reserved non-country ids: never treated as destination dossiers (audit logs, internal buckets).
+  "common",
+  "audit",
+  "audit-log",
+  "audit-logs",
+  "logs",
+  "security",
+  "backup",
+  "backups",
 ];
 
 /**
@@ -233,6 +244,8 @@ export function checkRolePermission(
   // 2. Check destination country dossiers (e.g. Oman, Qatar, Saudi Arabia, Dubai)
   const isDestination = !SYSTEM_MODULE_IDS.includes(canonMod);
   if (isDestination) {
+    // Only plausible destination slugs qualify (country names); anything else fails closed.
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(canonMod) || canonMod.length > 40) return false;
     if (role === "PROCESSING_OFFICER") {
       return ["read", "create", "edit", "assign", "verify"].includes(canonAct);
     }
@@ -282,7 +295,7 @@ export const ROLE_MODULE_COVERAGE: Record<AppRole, RoleModuleCoverage[]> = {
   ],
   CALL_CENTER: [
     { area: "Candidate Intake & Registration", scope: "New walk-ins, phone inquiries, portal submissions", accessLevel: "Full Access", accessColor: "#10b981", operations: "Register candidates, log basic details, upload initial passport" },
-    { area: "Call Center & Leads", scope: "Inbound/outbound call logs, follow-up reminders", accessLevel: "Full Access", accessColor: "#10b981", operations: "Log phone inquiries, manage call queue, convert to candidates" },
+    { area: "Leads & Follow-ups", scope: "Inbound/outbound call logs, follow-up reminders", accessLevel: "Full Access", accessColor: "#10b981", operations: "Log phone inquiries, manage call queue, convert to candidates" },
     { area: "Interview Drives & Schedules", scope: "Employer interview sessions and assessment lists", accessLevel: "Operational", accessColor: "#007aff", operations: "Book candidates into interview drives, record attendance" },
     { area: "Agent & Channel Partners", scope: "Partner directory dropdown", accessLevel: "View Only", accessColor: "#64748b", operations: "Select referring agent when registering new candidates" },
     { area: "Visa Pipeline & Stage Processing", scope: "Overseas processing milestones", accessLevel: "Restricted", accessColor: "#ef4444", operations: "Handled by Processing Officers; access restricted" },

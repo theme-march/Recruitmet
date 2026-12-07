@@ -103,7 +103,21 @@
 .candidate-create-design-page .work-call-form :is(input, textarea)::placeholder { color: #8e8e93; opacity: 1; }
 .candidate-create-design-page .work-call-form :is(input[readonly], select:disabled) { background-color: #f5f5f7; color: #8e8e93; }
 .candidate-create-design-page .work-call-form :is(input, select, textarea):focus-visible { border-color: #007aff; outline: 2px solid #007aff; outline-offset: 2px; }
-.candidate-create-design-page .work-call-form label:has(> select[name="countrySelect"]) { grid-column: 1 / -1; }
+/* Secondary "add" actions: soft blue instead of the heavy primary fill. */
+.candidate-create-design-page .work-call-form :is(.dynamic-field, .comment-group) > button[data-action-ui="primary"] {
+  background: #eaf2ff !important;
+  color: #007aff !important;
+  min-height: 30px !important;
+  height: 30px !important;
+  padding: 0 12px !important;
+  font-size: 12px !important;
+}
+.candidate-create-design-page .work-call-form :is(.dynamic-field, .comment-group) > button[data-action-ui="primary"]:hover { background: #dbe9ff !important; }
+/* Extra phone inputs stack tightly with their add button. */
+.candidate-create-design-page .dynamic-field { gap: 8px; }
+.candidate-create-design-page .dynamic-field.full { grid-column: 1 / -1; }
+.candidate-create-design-page .work-call-form select:disabled { cursor: not-allowed; }
+.candidate-create-design-page .work-call-form label > small.candidate-create-hint { display: block; }
 .candidate-create-design-page .work-call-form label > small { font-size: 11px; line-height: 16px; color: #8e8e93; }
 .candidate-create-design-page .dynamic-field { display: flex; flex-direction: column; gap: 8px; }
 .candidate-create-design-page .dynamic-field > button { align-self: flex-start; width: auto; }
@@ -633,13 +647,29 @@
 
 @media (max-width: 768px) {
   .passport-form-grid {
-    grid-template-columns: 1fr;
-    gap: 16px;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 16px !important;
+    min-width: 0;
   }
-  .passport-upload-row,
-  .passport-address-col {
-    grid-column: span 1 !important;
+  .passport-form-grid > *,
+  .passport-form-grid .passport-upload-row,
+  .passport-form-grid .passport-address-col,
+  .passport-form-grid .passport-full-col {
+    grid-column: 1 / -1 !important;
+    min-width: 0;
   }
+  .passport-upload-box { flex-wrap: wrap; }
+  .passport-upload-box .passport-file-display { flex: 1 1 100%; width: 100%; }
+  .passport-upload-box .passport-ocr-btn { width: 100%; justify-content: center; }
+  .main main .candidate-create-design-page .work-call-form .passport-form-grid :is(input:not([type="file"]):not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    min-height: 44px !important;
+    height: 44px !important;
+    font-size: 16px !important;
+    box-sizing: border-box;
+    max-width: 100%;
+  }
+  .passport-form-grid .candidate-create-hint { font-size: 12px; line-height: 18px; }
+
   .passport-file-display,
   .passport-ocr-btn {
     min-height: 44px !important;

@@ -2,6 +2,7 @@
 import { usePaymentRequest } from "@/hooks/use-payment-request";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { meQueryOptions } from "@/lib/queries/me";
 import {
   AlertCircle,
   AlertTriangle,
@@ -48,10 +49,13 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState, useMemo } from "react";
 import { toast } from "sonner";
-import { MoneyReceiptModal, type ReceiptData, cleanPaymentType, type ReceiptItem } from "@/components/modals/money-receipt-modal";
+import { buildPaymentReceipts } from "@/lib/payment-receipts";
+import type { RefundAmount } from "@/lib/payment-calculations";
+import { MoneyReceiptModal, type ReceiptData, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { DocumentViewerModal, type DocumentViewerData } from "@/components/modals/document-viewer-modal";
 import { AgentProfileImageField } from "@/components/modules/agent-profile-image-field";
 import { getCollectorDetails } from "@/lib/collector-info";
+import { PAYMENT_METHODS } from "@/lib/payment-methods";
 
 export type MissingDocItem = {
   id: string;
@@ -71,6 +75,9 @@ export type CompletedDocItem = {
 };
 
 type PaymentItem = {
+  status?: string;
+  currency?: string;
+  refunds?: RefundAmount[];
   id: string;
   paymentNo: string;
   amount: number;
@@ -311,6 +318,12 @@ export function AgentProfileDetail({
   const paymentRequest = usePaymentRequest();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageSize, setLedgerPageSize] = useState(10);
+  const [duePage, setDuePage] = useState(1);
+  const [duePageSize, setDuePageSize] = useState(10);
+  const [dueSearch, setDueSearch] = useState("");
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [countryFilter, setCountryFilter] = useState("All");
   const [completionTab, setCompletionTab] = useState<"All" | "Completed" | "Incomplete" | "Hold" | "Returned">("All");
   const [holdCandidate, setHoldCandidate] = useState<CandidateItem | null>(null);
@@ -361,10 +374,12 @@ export function AgentProfileDetail({
   const [receiptInitialIndex, setReceiptInitialIndex] = useState<number>(0);
   const [viewingPaymentsCandidate, setViewingPaymentsCandidate] = useState<CandidateItem | null>(null);
 
+  const { data: viewerRoleKey } = useQuery({ ...meQueryOptions(), select: (r) => r.data?.roleKey });
+  const showDueTable = viewerRoleKey === "SUPER_ADMIN" || viewerRoleKey === "PROCESSING_OFFICER";
   const { data: agentData, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ["agent-full-details", agentId],
-    queryFn: async () => {
-      const res = await fetch(`/api/agents/${agentId}`);
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`/api/agents/${agentId}`, { signal });
       if (!res.ok) throw new Error("Failed to load agent profile");
       const json = await res.json();
       return json.data as AgentProfileData;
@@ -596,258 +611,17 @@ export function AgentProfileDetail({
   const formatTk = (amount: number) => `৳ ${(amount || 0).toLocaleString()}`;
   const phoneHref = (phone: string) => `tel:${phone.replace(/[^+\d]/g, "")}`;
 
-  const openMasterReceipt = (cand: CandidateItem) => {
-    const paymentsList = cand.payments || [];
-    const rawCollector = (paymentsList.length > 0 && paymentsList[paymentsList.length - 1].collector) || (cand as any).officer;
-    const defaultCollector = getCollectorDetails(rawCollector);
-    const branch = defaultCollector.office || "Dhaka Head Office";
-    const totalPkg = cand.packageCost || 350000;
-    const totalCollected = cand.totalPaid || paymentsList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
-
-    const masterItems: ReceiptItem[] = paymentsList.map((p, idx) => {
-      const pCol = getCollectorDetails(p.collector || (cand as any).officer);
-      const pBranch = pCol.office || "Dhaka Head Office";
-      const recAcc = p.method === "Bank Transfer / Deposit"
-        ? "Orbit Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Orbit Merchant Wallet (bKash/Nagad)"
-        : p.method === "Bank Cheque"
-        ? "Company Clearing Account (Cheque)"
-        : `${pBranch} · Cash Drawer`;
-
-      return {
-        sl: idx + 1,
-        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-        type: cleanPaymentType(p.type),
-        method: p.method || "Cash at Office",
-        reference: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        amount: Number(p.amount),
-        notes: `${pCol.name} (${pCol.role})`,
-        collector: `${pCol.name} (${pCol.role})`,
-        receivingAccount: recAcc,
-      };
+  const showCandidateReceipts = (cand: CandidateItem, paymentId?: string) => {
+    const receipts = buildPaymentReceipts((cand.payments || []).map(p => ({ ...p, type: cleanPaymentType(p.type) })), {
+      candidateName: cand.fullName, candidateNo: cand.candidateNo, fileNo: cand.fileNo, passportNo: cand.passportNumber,
+      phone: cand.phone, country: cand.country, profession: cand.profession, agent: agentData?.name,
+      totalPackage: cand.packageCost ?? 0,
     });
-
-    const masterReceipt: ReceiptData = {
-      isMasterReceipt: true,
-      receiptNo: `MR-${cand.fileNo ? cand.fileNo.replace("FILE-", "") : cand.candidateNo ? cand.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
-      date: new Date().toLocaleDateString("en-GB"),
-      candidateName: cand.fullName,
-      candidateNo: cand.candidateNo,
-      fileNo: cand.fileNo,
-      passportNo: cand.passportNumber,
-      phone: cand.phone,
-      country: cand.country,
-      profession: cand.profession,
-      agent: agentData?.name,
-      paymentType: "Master Statement (All Payments)",
-      paymentMethod: "Office Central Accounts",
-      referenceNo: `STMT-${cand.fileNo || cand.candidateNo}`,
-      amount: totalCollected,
-      totalPaid: totalCollected,
-      totalPackage: totalPkg,
-      grossPackage: totalPkg,
-      discount: 0,
-      officerName: defaultCollector.name,
-      collectorName: defaultCollector.name,
-      collectorRole: defaultCollector.role,
-      collectorBranch: branch,
-      receivingAccount: "Orbit Financial Central Account",
-      items: masterItems.length > 0 ? masterItems : [
-        {
-          sl: 1,
-          date: new Date().toLocaleDateString("en-GB"),
-          type: "Consolidated Total Deposits",
-          method: "Office Accounts",
-          reference: `REC-${cand.fileNo}`,
-          amount: totalCollected,
-          collector: `${defaultCollector.name} (${defaultCollector.role})`,
-          receivingAccount: "Orbit Financial Central Account",
-        }
-      ],
-    };
-
-    const individualReceipts: ReceiptData[] = paymentsList.map((p, idx) => {
-      const pCol = getCollectorDetails(p.collector || (cand as any).officer);
-      const pBranch = pCol.office || "Dhaka Head Office";
-      const recAcc = p.method === "Bank Transfer / Deposit"
-        ? "Orbit Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Orbit Merchant Wallet (bKash/Nagad)"
-        : p.method === "Bank Cheque"
-        ? "Company Clearing Account (Cheque)"
-        : `${pBranch} · Cash Drawer`;
-
-      return {
-        receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-        candidateName: cand.fullName,
-        candidateNo: cand.candidateNo,
-        fileNo: cand.fileNo,
-        passportNo: cand.passportNumber,
-        phone: cand.phone,
-        country: cand.country,
-        profession: cand.profession,
-        agent: agentData?.name,
-        paymentType: p.type || "Candidate Payment Deposit",
-        paymentMethod: p.method || "Cash at Office",
-        referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        amount: Number(p.amount),
-        totalPaid: cand.totalPaid,
-        totalPackage: totalPkg,
-        officerName: pCol.name,
-        collectorName: pCol.name,
-        collectorRole: pCol.role,
-        collectorBranch: pBranch,
-        receivingAccount: recAcc,
-      };
-    });
-
-    const fullList = individualReceipts.length > 0 ? [masterReceipt, ...individualReceipts] : [masterReceipt];
-    setActiveReceipt(masterReceipt);
-    setActiveReceipts(fullList);
-    setReceiptInitialIndex(0);
+    const index = paymentId ? Math.max(0, receipts.findIndex(receipt => receipt.sourcePaymentId === paymentId)) : 0;
+    setActiveReceipt(receipts[index]); setActiveReceipts(receipts); setReceiptInitialIndex(index);
   };
-
-  // Print receipt for a specific payment
-  const openPrintReceipt = (p: PaymentItem, cand: CandidateItem) => {
-    const rawCollector = p.collector || (cand as any).officer;
-    const collectorInfo = getCollectorDetails(rawCollector);
-    const branch = collectorInfo.office || "Dhaka Head Office";
-    const receivingAccount = p.method === "Bank Transfer / Deposit"
-      ? "Orbit Corporate Bank Account"
-      : p.method === "bKash / Nagad / MFS"
-      ? "Orbit Merchant Wallet (bKash/Nagad)"
-      : p.method === "Bank Cheque"
-      ? "Company Clearing Account (Cheque)"
-      : `${branch} · Cash Drawer`;
-
-    const totalPkg = cand.packageCost || 350000;
-    const singleReceipt: ReceiptData = {
-      receiptNo: p.reference || `REC-${p.paymentNo ? p.paymentNo.slice(-6) : Date.now().toString().slice(-6)}`,
-      date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-      candidateName: cand.fullName,
-      candidateNo: cand.candidateNo,
-      fileNo: cand.fileNo,
-      passportNo: cand.passportNumber,
-      phone: cand.phone,
-      country: cand.country,
-      profession: cand.profession,
-      agent: agentData?.name,
-      paymentType: p.type || "Candidate Payment Deposit",
-      paymentMethod: p.method || "Cash at Office",
-      referenceNo: p.reference || p.paymentNo,
-      amount: Number(p.amount),
-      totalPaid: cand.totalPaid,
-      totalPackage: totalPkg,
-      officerName: collectorInfo.name,
-      collectorName: collectorInfo.name,
-      collectorRole: collectorInfo.role,
-      collectorBranch: branch,
-      receivingAccount,
-    };
-
-    const paymentsList = cand.payments || [];
-    if (paymentsList.length > 0) {
-      const masterItems: ReceiptItem[] = paymentsList.map((item, idx) => {
-        const itemCol = getCollectorDetails(item.collector || (cand as any).officer);
-        const itemBranch = itemCol.office || "Dhaka Head Office";
-        const itemAcc = item.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
-          : item.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet (bKash/Nagad)"
-          : item.method === "Bank Cheque"
-          ? "Company Clearing Account (Cheque)"
-          : `${itemBranch} · Cash Drawer`;
-
-        return {
-          sl: idx + 1,
-          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
-          type: cleanPaymentType(item.type),
-          method: item.method || "Cash at Office",
-          reference: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          amount: Number(item.amount),
-          notes: `${itemCol.name} (${itemCol.role})`,
-          collector: `${itemCol.name} (${itemCol.role})`,
-          receivingAccount: itemAcc,
-        };
-      });
-
-      const masterReceipt: ReceiptData = {
-        isMasterReceipt: true,
-        receiptNo: `MR-${cand.fileNo ? cand.fileNo.replace("FILE-", "") : cand.candidateNo ? cand.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
-        date: new Date().toLocaleDateString("en-GB"),
-        candidateName: cand.fullName,
-        candidateNo: cand.candidateNo,
-        fileNo: cand.fileNo,
-        passportNo: cand.passportNumber,
-        phone: cand.phone,
-        country: cand.country,
-        profession: cand.profession,
-        agent: agentData?.name,
-        paymentType: "Master Statement (All Payments)",
-        paymentMethod: "Office Central Accounts",
-        referenceNo: `STMT-${cand.fileNo || cand.candidateNo}`,
-        amount: cand.totalPaid,
-        totalPaid: cand.totalPaid,
-        totalPackage: totalPkg,
-        grossPackage: totalPkg,
-        discount: 0,
-        officerName: collectorInfo.name,
-        collectorName: collectorInfo.name,
-        collectorRole: collectorInfo.role,
-        collectorBranch: branch,
-        receivingAccount: "Orbit Financial Central Account",
-        items: masterItems,
-      };
-
-      const individualReceipts: ReceiptData[] = paymentsList.map((item, idx) => {
-        const itemCol = getCollectorDetails(item.collector || (cand as any).officer);
-        const itemBranch = itemCol.office || "Dhaka Head Office";
-        const itemAcc = item.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
-          : item.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet (bKash/Nagad)"
-          : item.method === "Bank Cheque"
-          ? "Company Clearing Account (Cheque)"
-          : `${itemBranch} · Cash Drawer`;
-
-        return {
-          receiptNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
-          candidateName: cand.fullName,
-          candidateNo: cand.candidateNo,
-          fileNo: cand.fileNo,
-          passportNo: cand.passportNumber,
-          phone: cand.phone,
-          country: cand.country,
-          profession: cand.profession,
-          agent: agentData?.name,
-          paymentType: item.type || "Candidate Payment Deposit",
-          paymentMethod: item.method || "Cash at Office",
-          referenceNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          amount: Number(item.amount),
-          totalPaid: cand.totalPaid,
-          totalPackage: totalPkg,
-          officerName: itemCol.name,
-          collectorName: itemCol.name,
-          collectorRole: itemCol.role,
-          collectorBranch: itemBranch,
-          receivingAccount: itemAcc,
-        };
-      });
-
-      const targetIdx = paymentsList.findIndex(item => (item.id && item.id === p.id) || (item.reference && item.reference === p.reference));
-      const fullList = [masterReceipt, ...individualReceipts];
-      setActiveReceipt(singleReceipt);
-      setActiveReceipts(fullList);
-      setReceiptInitialIndex(targetIdx >= 0 ? targetIdx + 1 : 1);
-    } else {
-      setActiveReceipt(singleReceipt);
-      setActiveReceipts([singleReceipt]);
-      setReceiptInitialIndex(0);
-    }
-  };
+  const openMasterReceipt = (cand: CandidateItem) => showCandidateReceipts(cand);
+  const openPrintReceipt = (payment: PaymentItem, cand: CandidateItem) => showCandidateReceipts(cand, payment.id);
 
   // Open candidate payment deposits modal for a specific candidate
   const handleOpenPaymentModalForCandidate = (cand: CandidateItem) => {
@@ -1353,6 +1127,42 @@ export function AgentProfileDetail({
     return true;
   });
 
+  const ledgerTotalPages = Math.max(1, Math.ceil(filteredCandidates.length / ledgerPageSize));
+  const ledgerSafePage = Math.min(ledgerPage, ledgerTotalPages);
+  const ledgerStart = (ledgerSafePage - 1) * ledgerPageSize;
+  const pagedCandidates = filteredCandidates.slice(ledgerStart, ledgerStart + ledgerPageSize);
+
+  const dueRowsAll = [...(agentData.candidates || [])].sort((x, y) => (y.dueAmount || 0) - (x.dueAmount || 0));
+  const dueRows = dueSearch.trim()
+    ? dueRowsAll.filter((c) => {
+        const q = dueSearch.trim().toLowerCase();
+        return (c.fullName || "").toLowerCase().includes(q) || (c.fileNo || "").toLowerCase().includes(q);
+      })
+    : dueRowsAll;
+  const dueTotalPages = Math.max(1, Math.ceil(dueRows.length / duePageSize));
+  const dueSafePage = Math.min(duePage, dueTotalPages);
+  const dueStart = (dueSafePage - 1) * duePageSize;
+  const pagedDueRows = dueRows.slice(dueStart, dueStart + duePageSize);
+
+  const renderPager = (opts: { start: number; size: number; total: number; page: number; pages: number; onPage: (n: number) => void; onSize: (n: number) => void; label: string }) => (
+    <div className="agent-pager">
+      <span className="agent-pager-info">
+        Showing <b>{opts.total === 0 ? 0 : opts.start + 1}</b>–<b>{Math.min(opts.start + opts.size, opts.total)}</b> of <b>{opts.total}</b> {opts.label}
+      </span>
+      <div className="agent-pager-controls">
+        <label className="agent-pager-size">
+          <span>Per Page:</span>
+          <select aria-label="Rows per page" value={opts.size} onChange={(e) => { opts.onSize(Number(e.target.value)); opts.onPage(1); }}>
+            {[5, 10, 20, 50].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <button type="button" className="agent-pager-btn" disabled={opts.page <= 1} onClick={() => opts.onPage(opts.page - 1)}>← Previous</button>
+        <span className="agent-pager-page">Page {opts.page} of {opts.pages}</span>
+        <button type="button" className="agent-pager-btn" disabled={opts.page >= opts.pages} onClick={() => opts.onPage(opts.page + 1)}>Next →</button>
+      </div>
+    </div>
+  );
+
   const availableToAssign = agentData.availableCandidates.filter((c) => {
     const matchesSearch =
       !assignSearch ||
@@ -1511,6 +1321,76 @@ export function AgentProfileDetail({
 
   return (
     <div className="agent-profile-page country-design-page agent-detail-design-page" style={{ maxWidth: "1600px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "20px" }}>
+      <section className="print-report" aria-hidden="true">
+        <h1>Agent Statement</h1>
+        <div className="print-report-meta">
+          <span>Agent: <b>{agentData.name}</b> ({agentData.code})</span>
+          <span>Printed: {new Date().toLocaleString("en-GB")}</span>
+        </div>
+
+        <h2>Agent Information</h2>
+        <table className="kv">
+          <tbody>
+            <tr><th>Contact Person</th><td>{agentData.contactPerson || "-"}</td><th>Phone</th><td>{agentData.phone || "-"}</td></tr>
+            <tr><th>Email</th><td>{agentData.email || "-"}</td><th>Agreement Ref</th><td>{agentData.agreementKey || "-"}</td></tr>
+            <tr><th>Office Location</th><td colSpan={3}>{agentData.address || agentData.district || "-"}</td></tr>
+          </tbody>
+        </table>
+
+        <h2>Account Summary</h2>
+        <table className="kv">
+          <tbody>
+            <tr>
+              <th>Total Candidates</th><td>{totalCandidatesCount}</td>
+              <th>Completed</th><td>{completedCandidatesCount}</td>
+              <th>Running</th><td>{incompleteCandidatesCount}</td>
+            </tr>
+            <tr>
+              <th>Total Package</th><td>{(agentData.candidates || []).reduce((a, c) => a + (c.packageCost || 0), 0).toLocaleString()} BDT</td>
+              <th>Total Collected</th><td>{Number(totalCollectedBDT || 0).toLocaleString()} BDT</td>
+              <th>Total Due</th><td>{Number(totalDueBDT || 0).toLocaleString()} BDT</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2>Candidate-wise Statement</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>SL</th><th>Candidate</th><th>File No</th><th>Passport</th><th>Destination</th><th>Stage</th>
+              <th className="num">Package</th><th className="num">Paid</th><th className="num">Due</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(agentData.candidates || []).length === 0 ? (
+              <tr><td colSpan={9}>No candidates linked to this agent.</td></tr>
+            ) : (
+              (agentData.candidates || []).map((c, idx) => (
+                <tr key={c.fileId}>
+                  <td>{idx + 1}</td>
+                  <td>{c.fullName}</td>
+                  <td>{c.fileNo}</td>
+                  <td>{c.passportNumber || "-"}</td>
+                  <td>{c.country || "-"}</td>
+                  <td>{c.currentStage || c.status}</td>
+                  <td className="num">{(c.packageCost || 0).toLocaleString()}</td>
+                  <td className="num">{(c.totalPaid || 0).toLocaleString()}</td>
+                  <td className="num">{(c.dueAmount || 0).toLocaleString()}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={6}>Total</td>
+              <td className="num">{(agentData.candidates || []).reduce((a, c) => a + (c.packageCost || 0), 0).toLocaleString()}</td>
+              <td className="num">{(agentData.candidates || []).reduce((a, c) => a + (c.totalPaid || 0), 0).toLocaleString()}</td>
+              <td className="num">{(agentData.candidates || []).reduce((a, c) => a + (c.dueAmount || 0), 0).toLocaleString()}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </section>
+
       <div className="agent-detail-content">
       <nav className="agent-profile-breadcrumbs" aria-label="Breadcrumb">
         <Link href="/dashboard">DASHBOARD</Link><span aria-hidden="true">/</span>
@@ -1605,6 +1485,68 @@ export function AgentProfileDetail({
           </p>
         </div>
       </section>
+
+      {showDueTable && (
+        <section className="agent-detail-panel agent-due-table" aria-labelledby="agent-due-table-title">
+          <div className="agent-due-table-head">
+            <h3 id="agent-due-table-title">Candidate Payment &amp; Due</h3>
+            <span>{(agentData.candidates || []).length} candidates</span>
+          </div>
+          <div className="agent-due-table-search">
+            <div className="agent-due-table-searchbox">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                placeholder="Search candidate or file no..."
+                value={dueSearch}
+                onChange={(e) => { setDueSearch(e.target.value); setDuePage(1); }}
+                aria-label="Search due table"
+              />
+            </div>
+          </div>
+          <div className="agent-due-table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>SL</th>
+                  <th>Candidate</th>
+                  <th>File No</th>
+                  <th className="num">Package Amount</th>
+                  <th className="num">Total Amount (Paid)</th>
+                  <th className="num">Due Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dueRows.length === 0 ? (
+                  <tr><td colSpan={6} className="empty">{(agentData.candidates || []).length === 0 ? "No candidates linked to this agent." : "No candidates match your search."}</td></tr>
+                ) : (
+                  pagedDueRows.map((c, idx) => (
+                    <tr key={c.fileId}>
+                      <td>{dueStart + idx + 1}</td>
+                      <td><b>{c.fullName}</b></td>
+                      <td>{c.fileNo}</td>
+                      <td className="num">৳ {(c.packageCost || 0).toLocaleString()}</td>
+                      <td className="num paid">৳ {(c.totalPaid || 0).toLocaleString()}</td>
+                      <td className={`num ${(c.dueAmount || 0) > 0 ? "due" : "paid"}`}>
+                        {(c.dueAmount || 0) > 0 ? `৳ ${(c.dueAmount || 0).toLocaleString()}` : "Paid in full"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>Total</td>
+                  <td className="num">৳ {dueRows.reduce((a, c) => a + (c.packageCost || 0), 0).toLocaleString()}</td>
+                  <td className="num paid">৳ {dueRows.reduce((a, c) => a + (c.totalPaid || 0), 0).toLocaleString()}</td>
+                  <td className="num due">৳ {dueRows.reduce((a, c) => a + (c.dueAmount || 0), 0).toLocaleString()}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          {renderPager({ start: dueStart, size: duePageSize, total: dueRows.length, page: dueSafePage, pages: dueTotalPages, onPage: setDuePage, onSize: setDuePageSize, label: "Candidates" })}
+        </section>
+      )}
 
       {/* Country collections summary */}
       <section className="agent-country-breakdown agent-detail-panel" aria-labelledby="agent-country-breakdown-title">
@@ -2032,11 +1974,14 @@ export function AgentProfileDetail({
         {activeMainTab === "ledger" && (
           <div className="agent-ledger-panel" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
             {/* Filter Toolbar */}
-            <div className="agent-ledger-toolbar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+            <div className={`agent-ledger-toolbar${mobileFiltersOpen ? " is-filters-open" : ""}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+              <button type="button" className="agent-ledger-filter-toggle" aria-expanded={mobileFiltersOpen} onClick={() => setMobileFiltersOpen((open) => !open)}>
+                <Filter size={14} /> {mobileFiltersOpen ? "Hide filters" : "Filters"}{(completionTab !== "All" || docStatusFilter !== "All" || countryFilter !== "All") && <span className="agent-ledger-filter-dot" aria-hidden="true" />}
+              </button>
               <div className="agent-ledger-status-filters" style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                 <button aria-pressed={completionTab === "All"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setCompletionTab("All")}
+                  onClick={() => { setCompletionTab("All"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2054,7 +1999,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={completionTab === "Completed"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setCompletionTab("Completed")}
+                  onClick={() => { setCompletionTab("Completed"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2072,7 +2017,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={completionTab === "Incomplete"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setCompletionTab("Incomplete")}
+                  onClick={() => { setCompletionTab("Incomplete"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2090,7 +2035,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={completionTab === "Hold"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setCompletionTab("Hold")}
+                  onClick={() => { setCompletionTab("Hold"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2108,7 +2053,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={completionTab === "Returned"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setCompletionTab("Returned")}
+                  onClick={() => { setCompletionTab("Returned"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2126,7 +2071,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={docStatusFilter === "Missing"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setDocStatusFilter(docStatusFilter === "Missing" ? "All" : "Missing")}
+                  onClick={() => { setDocStatusFilter(docStatusFilter === "Missing" ? "All" : "Missing"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2144,7 +2089,7 @@ export function AgentProfileDetail({
 
                 <button aria-pressed={docStatusFilter === "Complete"} className="agent-detail-control agent-detail-filter"
                   type="button"
-                  onClick={() => setDocStatusFilter(docStatusFilter === "Complete" ? "All" : "Complete")}
+                  onClick={() => { setDocStatusFilter(docStatusFilter === "Complete" ? "All" : "Complete"); setLedgerPage(1); }}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
@@ -2168,7 +2113,7 @@ export function AgentProfileDetail({
                     <button aria-pressed={countryFilter === c} className="agent-detail-control agent-detail-filter"
                       key={c}
                       type="button"
-                      onClick={() => setCountryFilter(c)}
+                      onClick={() => { setCountryFilter(c); setLedgerPage(1); }}
                       style={{
                         padding: "4px 10px",
                         borderRadius: "6px",
@@ -2193,7 +2138,7 @@ export function AgentProfileDetail({
                     type="text"
                     aria-label="Search agent candidates"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => { setSearchQuery(e.target.value); setLedgerPage(1); }}
                     placeholder="Search candidate, passport, phone..."
                     style={{
                       height: "34px",
@@ -2211,7 +2156,7 @@ export function AgentProfileDetail({
               </div>
             </div>
 
-            <div className="agent-detail-result-count">Showing {filteredCandidates.length ? 1 : 0}–{filteredCandidates.length} of {agentData.candidates.length} Total Agent Candidates</div>
+            <div className="agent-detail-result-count">Showing {filteredCandidates.length ? ledgerStart + 1 : 0}–{Math.min(ledgerStart + ledgerPageSize, filteredCandidates.length)} of {filteredCandidates.length} Candidates ({agentData.candidates.length} total)</div>
             {/* Candidates Table */}
             <div className="agent-ledger-table-wrap agent-detail-table-scroll" style={{ overflowX: "auto" }}>
               <table className="agent-ledger-table agent-detail-table" style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
@@ -2228,7 +2173,7 @@ export function AgentProfileDetail({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredCandidates.map((cand, idx) => (
+                  {pagedCandidates.map((cand, idx) => (
                     <tr
                       className="agent-ledger-row"
                       key={cand.fileId}
@@ -2237,7 +2182,7 @@ export function AgentProfileDetail({
                       onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                     >
                       <td data-label="Row" style={{ padding: "12px 14px", fontWeight: 700, color: "var(--muted)" }}>
-                        {idx + 1}
+                        {ledgerStart + idx + 1}
                       </td>
 
                       <td data-label="Candidate & Contact" style={{ padding: "12px 14px" }}>
@@ -2531,7 +2476,7 @@ export function AgentProfileDetail({
                         <div>
                           <b style={{ fontSize: "13.5px", color: "#059669", display: "block" }}>{formatTk(cand.totalPaid)}</b>
                           <small style={{ fontSize: "10.5px", color: "var(--muted)", display: "block" }}>
-                            Package: {formatTk(cand.packageCost || 350000)}
+                            Package: {formatTk(cand.packageCost || 0)}
                           </small>
                           <div style={{ marginTop: "2px" }}>
                             {cand.dueAmount > 0 ? (
@@ -2688,6 +2633,7 @@ export function AgentProfileDetail({
               <span>{agentData.candidates.length} Total Agent Candidates</span>
               <span>{filteredCandidates.length} shown</span>
             </div>
+            {renderPager({ start: ledgerStart, size: ledgerPageSize, total: filteredCandidates.length, page: ledgerSafePage, pages: ledgerTotalPages, onPage: setLedgerPage, onSize: setLedgerPageSize, label: "Candidates" })}
           </div>
         )}
 
@@ -3641,7 +3587,7 @@ export function AgentProfileDetail({
                           referenceNo: `REC-${Date.now().toString().slice(-6)}`,
                           amount: 50000,
                           totalPaid: activeModalCandidate.totalPaid,
-                          totalPackage: activeModalCandidate.packageCost || 350000,
+                          totalPackage: activeModalCandidate.packageCost || 0,
                           officerName: agentData.contactPerson || agentData.name || "Accounts Department",
                         });
                       }
@@ -3660,7 +3606,7 @@ export function AgentProfileDetail({
                       cursor: "pointer",
                     }}
                   >
-                    <Printer size={13} /> 🖨️ Print Money Receipt
+                    <Printer size={13} /> Print Money Receipt
                   </button>
                 )}
 
@@ -3824,11 +3770,7 @@ export function AgentProfileDetail({
                           outline: "none",
                         }}
                       >
-                        <option value="Cash at Office">Cash at Office</option>
-                        <option value="Bank Transfer / Deposit">Bank Transfer / Deposit</option>
-                        <option value="bKash / Nagad / MFS">bKash / Nagad / MFS</option>
-                        <option value="Bank Cheque">Bank Cheque</option>
-                        <option value="Office Accounts">Office Accounts</option>
+                        {PAYMENT_METHODS.map(method => <option key={method} value={method}>{method}</option>)}
                       </select>
                     </div>
                   </div>
@@ -4003,7 +3945,7 @@ export function AgentProfileDetail({
                         {formatTk(activeModalCandidate.totalPaid)} <small style={{ fontSize: "13px", fontWeight: 700 }}>BDT</small>
                       </b>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", fontSize: "11px" }}>
-                        <span style={{ color: "#334155" }}>Contract Package: {formatTk(activeModalCandidate.packageCost || 350000)}</span>
+                        <span style={{ color: "#334155" }}>Contract Package: {formatTk(activeModalCandidate.packageCost || 0)}</span>
                         {activeModalCandidate.dueAmount > 0 ? (
                           <span style={{ fontWeight: 800, color: "#dc2626", background: "#fef2f2", padding: "1px 6px", borderRadius: "4px", border: "1px solid #fecdd3" }}>
                             Due: {formatTk(activeModalCandidate.dueAmount)}

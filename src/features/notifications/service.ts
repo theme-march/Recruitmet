@@ -5,6 +5,7 @@ import { can } from "@/lib/authorization";
 import { AppError } from "@/lib/errors";
 import type { AwaitedSession } from "@/lib/types";
 import { channelFor } from "./channels";
+import { canSeeNotification, visibleNotificationsWhere } from "./visibility";
 
 type Session = NonNullable<AwaitedSession>;
 
@@ -55,12 +56,21 @@ export async function sendNotification(id: string, session: Session) {
 
 export async function markRead(id: string, session: Session) {
   const row = await prisma.notification.findUnique({ where: { id } });
-  if (!row || row.recipient !== session.userId) {
+  if (!row || !canSeeNotification(session, row)) {
     throw new AppError("NOT_FOUND", "Notification not found.", 404);
   }
+  if (row.readAt) return row;
 
   return prisma.notification.update({
     where: { id },
     data: { status: "Read", readAt: new Date() },
   });
+}
+
+export async function markAllRead(session: Session) {
+  const result = await prisma.notification.updateMany({
+    where: { AND: [visibleNotificationsWhere(session), { readAt: null }] },
+    data: { status: "Read", readAt: new Date() },
+  });
+  return result.count;
 }

@@ -2,13 +2,18 @@ import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("work-calls", GETHandler);
 export const POST = withApiAccess("work-calls", POSTHandler);
 export const PATCH = withApiAccess("work-calls", PATCHHandler);
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { can } from "@/lib/authorization";
+import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
 import { Prisma } from "@prisma/client";
+import { uniqueSuffix, withUniqueRetry } from "@/lib/id-generator";
+
+const STAGE_ORDER = ["Passport Entry", "Medical", "Police Clearance", "Payment", "Takamul", "Mofa", "Biometrics", "Visa", "Manpower", "Flight"];
+const TERMINAL_FILE_STATUSES = ["RETURNED", "COMPLETED", "CANCELLED", "EXPIRED"];
 
 const optionalText = z.string().trim().max(500).optional().default("");
 const schema = z.object({
@@ -45,15 +50,14 @@ const schema = z.object({
   maritalStatus: optionalText,
   education: optionalText,
   passingYear: optionalText,
-  bankLoan: optionalText,
-  xBidesh: optionalText,
   email: z.union([z.literal(""), z.email()]).optional().default(""),
-  proposedRate: optionalText.default("350000"),
+  proposedRate: optionalText,
   priority: z.coerce.number().int().min(1).max(5).optional().default(3),
   officeVisit: optionalText.default("Scheduled"),
   callSource: optionalText.default("Direct"),
   agent: optionalText,
   agentId: optionalText,
+  assignedToId: optionalText,
   callPurpose: optionalText.default("Overseas Employment"),
   behaviorTag: optionalText.default("Highly Interested"),
   callStatus: optionalText.default("New"),
@@ -108,8 +112,11 @@ async function GETHandler(request: Request) {
         ...(callStatus ? { status: callStatus } : {}),
         ...(priority ? { priority } : {}),
         ...(phone ? { phone: { contains: phone } } : {}),
-        ...(q ? { OR: [{ leadNo: { contains: q } }, { fullName: { contains: q } }, { phone: { contains: q } }, { country: { contains: q } }] } : {}),
-        ...(!isSuper ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {}),
+        // Separate OR groups must be ANDed, otherwise the ownership OR overwrites the search OR.
+        AND: [
+          ...(q ? [{ OR: [{ leadNo: { contains: q } }, { fullName: { contains: q } }, { phone: { contains: q } }, { country: { contains: q } }] }] : []),
+          ...(!isSuper ? [{ OR: [{ assignedToId: session.userId }, { assignedToId: null }] }] : []),
+        ],
       },
       include: {
         assignedTo: true,
@@ -164,8 +171,6 @@ async function GETHandler(request: Request) {
         maritalStatus: String(personal.maritalStatus ?? "—"),
         education: String(personal.education ?? "—"),
         passingYear: String(personal.passingYear ?? ""),
-        bankLoan: String(personal.bankLoan ?? "Not Required"),
-        xBidesh: String(personal.xBidesh ?? "Not Registered"),
         email: String(personal.email ?? ""),
         interviewOption: String(interview.option ?? ""),
         interviewStatus: String(interview.status ?? "Not Scheduled"),
@@ -206,12 +211,24 @@ async function POSTHandler(request: Request) {
     if (!canCreate) throw new AppError("FORBIDDEN", "Add permission is required.", 403);
 
     const input = schema.parse(await request.json());
-    const targetAssignedToId = isManager ? session.userId : ((input as any).assignedToId || session.userId);
+    // A Processing Officer keeps their own candidate. Office Operations can hand the candidate to a Processing Officer
+    // (or leave it in the shared pool); anyone else defaults to themselves.
+    let targetAssignedToId: string | null = isManager ? session.userId : isFrontDesk ? null : session.userId;
+    if (!isManager && input.assignedToId) {
+      const officer = await prisma.user.findFirst({
+        where: { id: input.assignedToId, ...officeScope(session), status: "ACTIVE", agentId: null },
+        select: { id: true, role: { select: { name: true } } },
+      });
+      if (!officer || toAppRole(officer.role?.name || "") !== "PROCESSING_OFFICER") {
+        throw new AppError("OFFICER_INVALID", "Select an active Processing Officer from your office.", 422);
+      }
+      targetAssignedToId = officer.id;
+    }
 
     const schedule = input.interviewScheduleId ? await prisma.interviewSchedule.findUnique({ where: { id: input.interviewScheduleId } }) : null;
     if (input.interviewScheduleId && !schedule) throw new AppError("SCHEDULE_NOT_FOUND", "Selected interview schedule was not found.", 404);
     const primaryFollowUp = validDate(input.followUpDate) ?? validDate(input.followUp1);
-    const record = await prisma.$transaction(async (tx) => {
+    const record = await withUniqueRetry(() => prisma.$transaction(async (tx) => {
       let candidate = null;
       if (input.passportNo) {
         candidate = await tx.candidate.findFirst({ where: { passportNo: input.passportNo } });
@@ -226,11 +243,19 @@ async function POSTHandler(request: Request) {
           },
         });
       }
+      // nationalId and email are UNIQUE on Candidate: a person already registered under another phone/passport
+      // must be reused, otherwise the create below fails with a unique-constraint error.
+      if (!candidate && input.nid) {
+        candidate = await tx.candidate.findFirst({ where: { nationalId: input.nid } });
+      }
+      if (!candidate && input.email) {
+        candidate = await tx.candidate.findFirst({ where: { email: input.email } });
+      }
       const candDob = validDate(input.dob);
       if (!candidate) {
         candidate = await tx.candidate.create({
           data: {
-            candidateNo: `CAN-${Date.now().toString().slice(-7)}`,
+            candidateNo: `CAN-${uniqueSuffix(10)}`,
             fullName: input.fullName,
             phone: input.phone,
             preferredCountry: input.country,
@@ -247,6 +272,7 @@ async function POSTHandler(request: Request) {
             status: "ACTIVE",
             source: input.agent || input.callSource || "Direct",
             assignedToId: targetAssignedToId,
+            createdById: session.userId,
             officeId: session.user.officeId || null,
           },
         });
@@ -270,12 +296,15 @@ async function POSTHandler(request: Request) {
         });
       }
 
-      // Unconditionally create Processing File for candidate so they can be processed immediately
-      const fileNo = `FILE-${Math.floor(100000 + Math.random() * 900000)}`;
+      // Reuse the candidate's open (non-terminal) file; only open a new one when none exists.
       const countryNormalized = input.country.includes("Saudi") ? "Saudi Arabia" : input.country.includes("Dubai") ? "Dubai" : input.country;
-      const processingFile = await tx.processingFile.create({
+      const existingFile = await tx.processingFile.findFirst({
+        where: { candidateId: candidate.id, status: { notIn: TERMINAL_FILE_STATUSES as any } },
+        orderBy: { createdAt: "desc" },
+      });
+      const processingFile = existingFile ?? await tx.processingFile.create({
         data: {
-          fileNo,
+          fileNo: `FILE-${uniqueSuffix(10)}`,
           candidateId: candidate.id,
           country: countryNormalized,
           currentStage: "Passport Entry",
@@ -288,7 +317,7 @@ async function POSTHandler(request: Request) {
         },
       });
 
-      if (targetAssignedToId) {
+      if (!existingFile && targetAssignedToId) {
         await tx.fileAssignment.create({
           data: {
             fileId: processingFile.id,
@@ -300,6 +329,23 @@ async function POSTHandler(request: Request) {
       }
 
       if (input.passportNo) {
+        // The same bio-data shape the Passport Entry step saves in `remarks`, so that step opens already filled in
+        // with what was typed or OCR-scanned here: nobody enters it twice.
+        const passportMeta = JSON.stringify({
+          givenName: input.givenName || "",
+          surname: input.surname || "",
+          fullName: input.fullName || (input.givenName && input.surname ? `${input.givenName} ${input.surname}`.trim() : ""),
+          dob: input.dob || "",
+          age: input.age || "",
+          gender: input.gender || "",
+          nid: input.nid || "",
+          address: input.passportAddress || "",
+          placeOfBirth: input.placeOfBirth || "",
+          nationality: input.passportNationality || "BANGLADESHI",
+          fatherName: input.fatherName || "",
+          motherName: input.motherName || "",
+          passportStatus: input.passportStatus || "Available",
+        });
         const existingPp = await tx.passportProcess.findFirst({
           where: { passportNumber: input.passportNo },
         });
@@ -314,6 +360,7 @@ async function POSTHandler(request: Request) {
               issuePlace: input.placeOfBirth || null,
               nationality: input.passportNationality || "BANGLADESHI",
               verificationStatus: input.passportStatus === "Expired" ? "Rejected" : "Verified",
+              remarks: passportMeta,
             },
           }).catch(() => {});
         } else {
@@ -325,6 +372,7 @@ async function POSTHandler(request: Request) {
               issuePlace: input.placeOfBirth || existingPp.issuePlace,
               nationality: input.passportNationality || existingPp.nationality,
               verificationStatus: input.passportStatus === "Expired" ? "Rejected" : existingPp.verificationStatus,
+              remarks: passportMeta,
             },
           }).catch(() => {});
         }
@@ -345,7 +393,7 @@ async function POSTHandler(request: Request) {
       }
 
       const lead = await tx.workCall.create({ data: {
-        leadNo: `LEAD-${Date.now().toString().slice(-8)}`,
+        leadNo: `LEAD-${uniqueSuffix(10)}`,
         candidateId: candidate.id,
         fullName: input.fullName,
         phone: input.phone,
@@ -380,7 +428,7 @@ async function POSTHandler(request: Request) {
             nid: input.nid,
             address: input.passportAddress,
           },
-          personal: { district: input.district, maritalStatus: input.maritalStatus, education: input.education, passingYear: input.passingYear, bankLoan: input.bankLoan, xBidesh: input.xBidesh, email: input.email },
+          personal: { district: input.district, maritalStatus: input.maritalStatus, education: input.education, passingYear: input.passingYear, email: input.email },
           control: { officeVisit: input.officeVisit, behaviorTag: input.behaviorTag },
           policy: { workerComments: input.workerComments.filter(Boolean), executiveComments: input.executiveComments.filter(Boolean), adminComments: input.adminComments.filter(Boolean) },
         },
@@ -390,7 +438,26 @@ async function POSTHandler(request: Request) {
       await tx.auditLog.create({ data: { userId: session.userId, role: session.user.role.name, module: "call-center", recordId: lead.id, action: "CREATE_WORK_CALL", newValue: input, correlationId: crypto.randomUUID() } });
       await tx.activityLog.create({ data: { userId: session.userId, module: "call-center", recordId: lead.id, action: "CREATE", summary: `Created work call ${lead.leadNo}` } });
       return { lead, fileId: processingFile?.id };
-    });
+    }));
+    // Tell the Processing Officer a candidate was handed to them (it also lands on their dashboard through the file assignment).
+    if (targetAssignedToId && targetAssignedToId !== session.userId) {
+      await prisma.notification.create({
+        data: {
+          recipient: targetAssignedToId,
+          title: "New candidate assigned to you",
+          message: `${session.user.name} registered ${input.fullName} and assigned the file to you.`,
+          type: "CANDIDATE_ASSIGNED",
+          priority: "Normal",
+          channel: "In-app",
+          actionUrl: record.fileId ? `/file/${record.fileId}` : "/candidates",
+          status: "Unread",
+        },
+      }).catch(() => {});
+    }
+    // The candidate directory, dashboard and category lists are server-rendered: make them re-read the database.
+    revalidatePath("/candidates");
+    revalidatePath("/dashboard");
+
     return Response.json({ data: { id: record.lead.id, leadNo: record.lead.leadNo, candidateId: record.lead.candidateId, fileId: record.fileId } }, { status: 201 });
   } catch (error) { return errorResponse(error); }
 }
@@ -416,7 +483,11 @@ async function PATCHHandler(request: Request) {
     const input = updateSchema.parse(await request.json());
     const lead = await prisma.workCall.findUnique({ where: { id: input.id } });
     if (!lead) throw new AppError("NOT_FOUND", "Work call lead not found.", 404);
+    if (toAppRole(session.user.role?.name || "") !== "SUPER_ADMIN" && lead.assignedToId && lead.assignedToId !== session.userId) {
+      throw new AppError("FORBIDDEN", "Access Denied: this lead is assigned to another executive.", 403);
+    }
 
+    const updated = await prisma.$transaction(async (tx) => {
     const notes = jsonObject(lead.notes);
     const work = jsonObject(notes.work);
     const interview = jsonObject(notes.interview);
@@ -427,10 +498,25 @@ async function PATCHHandler(request: Request) {
       work.fileStatus = input.fileStatus;
       if (input.fileStatus === "Pre-Confirmed" || input.fileStatus === "Confirm" || input.fileStatus === "Received PP") {
         if (lead.candidateId) {
-          await prisma.processingFile.updateMany({
-            where: { candidateId: lead.candidateId },
-            data: { status: "ACTIVE", currentStage: input.fileStatus === "Received PP" ? "Medical" : "Passport Entry" },
+          const targetStage = input.fileStatus === "Received PP" ? "Medical" : "Passport Entry";
+          const targetIdx = STAGE_ORDER.indexOf(targetStage);
+          const openFiles = await tx.processingFile.findMany({
+            where: { candidateId: lead.candidateId, status: { notIn: TERMINAL_FILE_STATUSES as any } },
+            select: { id: true, currentStage: true, status: true, assignedToId: true, officeId: true },
           });
+          const isAdmin = toAppRole(session.user.role?.name || "") === "SUPER_ADMIN";
+          for (const f of openFiles) {
+            // Never move files owned by another officer or belonging to another office.
+            if (!isAdmin) {
+              if (f.assignedToId && f.assignedToId !== session.userId) continue;
+              if (f.officeId && f.officeId !== (session.user.officeId ?? null)) continue;
+            }
+            const curIdx = STAGE_ORDER.indexOf(f.currentStage);
+            // Never drag a file backwards, and never reactivate a held file.
+            if (curIdx >= 0 && curIdx < targetIdx && ["ACTIVE", "PENDING", "DRAFT"].includes(String(f.status))) {
+              await tx.processingFile.update({ where: { id: f.id }, data: { status: "ACTIVE", currentStage: targetStage } });
+            }
+          }
         }
       }
     }
@@ -444,7 +530,7 @@ async function PATCHHandler(request: Request) {
         // Update Interview Schedule
     if (input.interviewScheduleId !== undefined) {
       if (input.interviewScheduleId) {
-        const schedule = await prisma.interviewSchedule.findUnique({ where: { id: input.interviewScheduleId } });
+        const schedule = await tx.interviewSchedule.findUnique({ where: { id: input.interviewScheduleId } });
         if (schedule) {
           interview.scheduleId = schedule.id;
           interview.scheduleTitle = schedule.title;
@@ -456,9 +542,9 @@ async function PATCHHandler(request: Request) {
 
           let candId = lead.candidateId;
           if (!candId) {
-            const newCand = await prisma.candidate.create({
+            const newCand = await tx.candidate.create({
               data: {
-                candidateNo: `CAN-${Date.now().toString().slice(-7)}`,
+                candidateNo: `CAN-${uniqueSuffix(10)}`,
                 fullName: lead.fullName,
                 phone: lead.phone,
                 preferredCountry: lead.country || "Saudi Arabia",
@@ -466,20 +552,20 @@ async function PATCHHandler(request: Request) {
               },
             });
             candId = newCand.id;
-            await prisma.workCall.update({ where: { id: lead.id }, data: { candidateId: candId } });
+            await tx.workCall.update({ where: { id: lead.id }, data: { candidateId: candId } });
           } else {
-            await prisma.candidate.update({
+            await tx.candidate.update({
               where: { id: candId },
               data: { fullName: lead.fullName },
             });
           }
 
-          const existingInv = await prisma.interview.findFirst({
+          const existingInv = await tx.interview.findFirst({
             where: { candidateId: candId, scheduleId: schedule.id },
           });
 
           if (existingInv) {
-            await prisma.interview.update({
+            await tx.interview.update({
               where: { id: existingInv.id },
               data: {
                 title: schedule.title,
@@ -490,7 +576,7 @@ async function PATCHHandler(request: Request) {
               },
             });
           } else {
-            await prisma.interview.create({
+            await tx.interview.create({
               data: {
                 candidateId: candId,
                 scheduleId: schedule.id,
@@ -526,7 +612,7 @@ async function PATCHHandler(request: Request) {
     if (input.followUpDate) {
       followUpAt = validDate(input.followUpDate);
       if (followUpAt) {
-        await prisma.followUp.create({
+        await tx.followUp.create({
           data: {
             leadId: lead.id,
             assignedToId: session.userId,
@@ -539,7 +625,7 @@ async function PATCHHandler(request: Request) {
       }
     }
 
-    const updated = await prisma.workCall.update({
+    const updated = await tx.workCall.update({
       where: { id: input.id },
       data: {
         status: newStatus,
@@ -554,7 +640,7 @@ async function PATCHHandler(request: Request) {
       },
     });
 
-    await prisma.activityLog.create({
+    await tx.activityLog.create({
       data: {
         userId: session.userId,
         module: "call-center",
@@ -562,6 +648,8 @@ async function PATCHHandler(request: Request) {
         action: "UPDATE",
         summary: `Updated lead ${lead.leadNo}: File Status -> ${work.fileStatus}, Call Status -> ${newStatus}`,
       },
+    });
+    return updated;
     });
 
     return Response.json({ ok: true, data: updated, message: `Lead ${lead.leadNo} status updated!` });

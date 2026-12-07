@@ -14,7 +14,10 @@ const settingsSchema = z.object({
   companyEmail: z.string().trim().email().or(z.string().trim().max(100)).optional().default(DEFAULT_SETTINGS.companyEmail),
   companyPhone: z.string().trim().max(50).optional().default(DEFAULT_SETTINGS.companyPhone),
   companyAddress: z.string().trim().max(500).optional().default(DEFAULT_SETTINGS.companyAddress),
-  logoUrl: z.string().max(2_000_000).optional().default(""), // Supports base64 data URLs & URLs
+  logoUrl: z.string().max(2_000_000).optional().default("").refine(
+    (v) => v === "" || /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v) || /^https?:\/\/\S+$/i.test(v),
+    "Logo must be a PNG/JPEG/WebP/GIF image or an http(s) URL."
+  ), // data:image base64 or http(s) only
   primaryColor: z.string().trim().max(30).optional().default(DEFAULT_SETTINGS.primaryColor),
   softwareVersion: z.string().trim().max(30).optional().default(DEFAULT_SETTINGS.softwareVersion),
   autoBackupEnabled: z.boolean().optional().default(DEFAULT_SETTINGS.autoBackupEnabled),

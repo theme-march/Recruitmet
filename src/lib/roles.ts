@@ -2,7 +2,7 @@ export const APP_ROLES = {
   SUPER_ADMIN: "Super Administrator",
   PROCESSING_OFFICER: "Processing Officer",
   ACCOUNTS: "Accounts & Cashier",
-  CALL_CENTER: "Front Desk & Call Center",
+  CALL_CENTER: "Office Operations",
   AGENT: "Agent Partner",
 } as const;
 
@@ -23,6 +23,7 @@ export const allModuleIds = [
   "dashboard",
   "call-center",
   "passport-handover",
+  "embassy-submission",
   "expiry-tracker",
   "ksa",
   "dubai",
@@ -87,8 +88,7 @@ export function roleLabel(role?: AppRole | string) {
   if (role === "AGENT" || role === "Agent Partner" || role === "Agent") return "Agent Partner (Portal)";
   if (role === "PROCESSING_OFFICER" || role === "Processing Officer") return "Processing Officer";
   if (role === "ACCOUNTS" || role === "Accounts & Cashier") return "Accounts & Cashier";
-  if (role === "CALL_CENTER" || role === "Call Center" || role === "Call Center Officer" || role === "Office Operations") return "Office Operations";
-  if (role === "Front Desk & Call Center") return "Front Desk & Call Center";
+  if (role === "CALL_CENTER" || role === "Call Center" || role === "Call Center Officer" || role === "Office Operations" || role === "Front Desk & Call Center" || role === "Front Desk") return "Office Operations";
   return role;
 }
 

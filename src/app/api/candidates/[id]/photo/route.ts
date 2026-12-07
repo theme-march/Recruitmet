@@ -5,6 +5,8 @@ import {
   removeCandidateProfileImage,
   uploadCandidateProfileImage,
 } from "@/features/candidates/profile-image";
+import { prisma } from "@/lib/prisma";
+import { candidateAccessScope } from "@/lib/authorization";
 import { withApiAccess } from "@/lib/api-access";
 
 export const dynamic = "force-dynamic";
@@ -12,11 +14,20 @@ export const GET = withApiAccess("candidates/[id]/photo", GETHandler);
 export const POST = withApiAccess("candidates/[id]/photo", POSTHandler);
 export const DELETE = withApiAccess("candidates/[id]/photo", DELETEHandler);
 
+async function assertCandidateAccess(id: string, session: NonNullable<Awaited<ReturnType<typeof getSession>>>) {
+  const found = await prisma.candidate.findFirst({
+    where: { AND: [{ OR: [{ id }, { candidateNo: id }] }, candidateAccessScope(session)] },
+    select: { id: true },
+  });
+  if (!found) throw new AppError("NOT_FOUND", "Candidate not found.", 404);
+}
+
 async function GETHandler(_: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     const { id } = await params;
+    await assertCandidateAccess(id, session);
     const image = await getCandidateProfileImage(id, session);
     return new Response(image.bytes as BodyInit, {
       headers: {
@@ -37,6 +48,7 @@ async function POSTHandler(request: Request, { params }: { params: Promise<{ id:
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     const { id } = await params;
+    await assertCandidateAccess(id, session);
     const form = await request.formData();
     const file = form.get("file");
     if (!(file instanceof File)) throw new AppError("FILE_REQUIRED", "Select a profile photo to upload.", 422);
@@ -52,6 +64,7 @@ async function DELETEHandler(_: Request, { params }: { params: Promise<{ id: str
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     const { id } = await params;
+    await assertCandidateAccess(id, session);
     const removed = await removeCandidateProfileImage(id, session);
     return Response.json({ ok: true, removed });
   } catch (error) {

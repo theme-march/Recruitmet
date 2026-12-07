@@ -135,3 +135,12 @@ test("permanent file deletion keeps the record and removes references from its r
 test("invalid historical corrections are rejected without losing prior values",async()=>{
   const f=fixture();const r=(await f.history()).records[0];await assert.rejects(f.mutate(medical({recordMode:'edit',recordId:r.id,recordVersion:r.revision,result:'FIT',testDate:'2026-02-31'})));assert.equal(f.state.events.length,0);assert.equal((await f.history()).records[0].data.centerName,'Old Center');
 });
+
+test("recordCompleted rejects negative lookalikes and honours Dhaka end-of-day expiry", () => {
+  const base: StageRecord = { id: "r", stageKey: "MEDICAL", stageName: "Medical", saveAction: "update-medical", data: {}, documentIds: [], isCurrent: true, trashedAt: null, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", revision: 1, actorName: "Officer" };
+  for (const bad of ["Incomplete", "Not Fit", "Unverified", "No", "NOT_FIT"]) assert.equal(recordCompleted({ ...base, data: { result: bad } }), false, bad);
+  for (const good of ["Fit", "Verified", "Completed", "Approved"]) assert.equal(recordCompleted({ ...base, data: { result: good } }), true, good);
+  const today = new Date(Date.now() + 6 * 3600_000).toISOString().slice(0, 10); // today's date in Dhaka
+  assert.equal(recordCompleted({ ...base, data: { result: "Fit", expiryDate: today } }), true);
+  assert.equal(recordCompleted({ ...base, data: { result: "Fit", expiryDate: "2020-01-01" } }), false);
+});

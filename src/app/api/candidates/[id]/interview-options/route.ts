@@ -1,3 +1,4 @@
+import { uniqueSuffix } from "@/lib/id-generator";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { withApiAccess } from "@/lib/api-access";
@@ -96,7 +97,7 @@ async function PATCHHandler(
       } else {
         const createdCall = await tx.workCall.create({
           data: {
-            leadNo: `LEAD-${Date.now().toString().slice(-8)}`,
+            leadNo: `LEAD-${Date.now().toString().slice(-6)}${uniqueSuffix(4)}`,
             candidateId: candidate.id,
             fullName: candidate.fullName,
             phone: candidate.phone,

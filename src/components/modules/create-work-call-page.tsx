@@ -1,5 +1,8 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { resolveCandidateCountry, type CandidateCountry } from "@/lib/candidate-country-selection";
+import { BD_DISTRICTS, matchDistrict } from "@/lib/bd-districts";
 import { Check, FileText, FileUp, Globe, List, Loader2, MessageSquare, Minus, Plus, RefreshCw, RotateCw, ScanText, Send, Sparkles, Upload, User, UserPlus, Users, X, ZoomIn, ZoomOut } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -33,19 +36,81 @@ function isValidISODate(dateStr?: string | null): boolean {
 
 export function CreateWorkCallPage({ officerName }: { officerName: string }) {
   const router = useRouter();
-  const { allows } = useAccess();
+  const queryClient = useQueryClient();
+
+  // A new candidate changes the directory, sidebar counts, dashboard and category lists: drop every cached copy
+  // and re-render the server-fed pages, so nothing needs a manual reload.
+  const refreshAfterCreate = () => {
+    void queryClient.invalidateQueries();
+    router.refresh();
+  };
+  const { allows, isFrontDesk } = useAccess();
   const [saving, setSaving] = useState(false);
   const [agents, setAgents] = useState<AgentOption[]>([]);
   const [selectedAgent, setSelectedAgent] = useState("");
+  const [officers, setOfficers] = useState<Array<{ id: string; name: string }>>([]);
+  const [assignedOfficerId, setAssignedOfficerId] = useState("");
+  const [skills, setSkills] = useState<string[]>([]);
+  const [skillDraft, setSkillDraft] = useState("");
+  const addSkill = (raw: string) => {
+    const value = raw.trim().replace(/\s+/g, " ");
+    setSkillDraft("");
+    if (!value) return;
+    setSkills((prev) => (prev.some((x) => x.toLowerCase() === value.toLowerCase()) || prev.length >= 20 ? prev : [...prev, value]));
+  };
+
+  // Processing Officers this candidate can be handed to.
+  useEffect(() => {
+    // Only Office Operations hand candidates to a Processing Officer; officers keep what they register.
+    if (!isFrontDesk) return;
+    void fetch("/api/processing-officers")
+      .then((res) => (res.ok ? res.json() : { data: [] }))
+      .then((body) => setOfficers(Array.isArray(body?.data) ? body.data : []))
+      .catch(() => setOfficers([]));
+  }, [isFrontDesk]);
   const [showAgentModal, setShowAgentModal] = useState(false);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
 
   const [candidatePhotoFile, setCandidatePhotoFile] = useState<File | null>(null);
   const [candidateFullName, setCandidateFullName] = useState("");
-  const [selectedCountry, setSelectedCountry] = useState("Saudi Arabia");
-  const [customCountry, setCustomCountry] = useState("");
+  const [requestedCountry, setSelectedCountry] = useState("");
+  const countriesQuery = useQuery<CandidateCountry[]>({
+    queryKey: ["candidate-countries"],
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/countries", { cache: "no-store", signal });
+      if (!response.ok) throw new Error("Could not load countries");
+      const body = await response.json();
+      return (body.data as CandidateCountry[]).filter(country => country.active);
+    },
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  const dbCountries = countriesQuery.data ?? [];
+  const selectedCountry = resolveCandidateCountry(dbCountries, requestedCountry);
+  const [workCategory, setWorkCategory] = useState("");
+  const categoriesQuery = useQuery<string[]>({
+    queryKey: ["work-categories", selectedCountry],
+    enabled: Boolean(selectedCountry),
+    queryFn: async ({ signal }) => {
+      const response = await fetch(`/api/work-categories?country=${encodeURIComponent(selectedCountry)}`, { cache: "no-store", signal });
+      if (!response.ok) throw new Error("Could not load work categories");
+      const body = await response.json();
+      return Array.isArray(body.data) ? body.data : [];
+    },
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  const workCategories = categoriesQuery.data ?? [];
+  const selectedWorkCategory = workCategories.includes(workCategory) ? workCategory : "";
+  useEffect(() => { setWorkCategory(""); }, [selectedCountry]);
+
   const [phones, setPhones] = useState([""]);
+  const [presentDistrict, setPresentDistrict] = useState("");
+  const [presentAddress, setPresentAddress] = useState("");
+  const [maritalStatus, setMaritalStatus] = useState("Single");
+  // Personal-information fields the user has typed themselves are never overwritten by a later OCR scan.
+  const [personalTouched, setPersonalTouched] = useState({ district: false, address: false, marital: false });
   const [dob, setDob] = useState("");
   const [workerComments, setWorkerComments] = useState([""]);
   const [executiveComments, setExecutiveComments] = useState([""]);
@@ -89,6 +154,13 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
   const passportInputRef = useRef<HTMLInputElement>(null);
   const passportBackInputRef = useRef<HTMLInputElement>(null);
   const [passportBackFile, setPassportBackFile] = useState<File | null>(null);
+  // The scan is named after the holder: "<SURNAME>_<PASSPORTNO>.jpeg" (falls back to the original name until both are known).
+  const passportFileName = (file: File, suffix = ""): string => {
+    const clean = (value: string) => value.trim().replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toUpperCase();
+    const ext = /\.[A-Za-z0-9]{2,5}$/.exec(file.name)?.[0].toLowerCase() ?? "";
+    const base = [clean(surname), clean(passportNo)].filter(Boolean);
+    return base.length === 2 ? `${base.join("_")}${suffix}${ext}` : file.name;
+  };
   const [passportBackPreviewUrl, setPassportBackPreviewUrl] = useState<string | null>(null);
   const [activePreviewTab, setActivePreviewTab] = useState<"front" | "back">("front");
   const [mrzValidation, setMrzValidation] = useState<{
@@ -98,10 +170,60 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     expiryValid: boolean;
   } | null>(null);
 
+  const previewUrlsRef = useRef({ front: "", back: "" as string | null });
+  previewUrlsRef.current = { front: passportPreviewUrl, back: passportBackPreviewUrl };
+  useEffect(() => () => {
+    const { front, back } = previewUrlsRef.current;
+    if (front.startsWith("blob:")) URL.revokeObjectURL(front);
+    if (back?.startsWith("blob:")) URL.revokeObjectURL(back);
+  }, []);
+
+  // Clears the whole Passport Details section (scan, preview and every field it fills) so a new passport can be uploaded.
+  const resetPassportSection = () => {
+    if (isScanningOCR) return;
+    if (passportPreviewUrl.startsWith("blob:")) URL.revokeObjectURL(passportPreviewUrl);
+    if (passportBackPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(passportBackPreviewUrl);
+    setPassportFile(null);
+    setPassportPreviewUrl("");
+    setPassportBackFile(null);
+    setPassportBackPreviewUrl(null);
+    setActivePreviewTab("front");
+    setPreviewZoom(100);
+    setPreviewRotate(0);
+    setMrzValidation(null);
+    setPassportNo("");
+    setPassportExists(false);
+    setExistingCandInfo("");
+    setPassportStatus("Available");
+    setGivenName("");
+    setSurname("");
+    setCandidateFullName("");
+    setIssueDate("");
+    setExpiryDate("");
+    setDob("");
+    setGender("");
+    setPassportNationality("BANGLADESHI");
+    setPlaceOfBirth("");
+    setFatherName("");
+    setMotherName("");
+    setNid("");
+    setPassportAddress("");
+    setPrimaryPhone("");
+    setPresentDistrict("");
+    setPresentAddress("");
+    setMaritalStatus("Single");
+    setPersonalTouched({ district: false, address: false, marital: false });
+    // Clearing the input's value lets the very same file be chosen again.
+    if (passportInputRef.current) passportInputRef.current.value = "";
+    if (passportBackInputRef.current) passportBackInputRef.current.value = "";
+  };
+
   const handlePassportFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) { toast.error("Passport file must be 10 MB or smaller."); return; }
     setPassportFile(file);
+    if (passportPreviewUrl.startsWith("blob:")) URL.revokeObjectURL(passportPreviewUrl);
     const url = URL.createObjectURL(file);
     setPassportPreviewUrl(url);
     setActivePreviewTab("front");
@@ -111,7 +233,9 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
   const handlePassportBackFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) { toast.error("Passport file must be 10 MB or smaller."); return; }
     setPassportBackFile(file);
+    if (passportBackPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(passportBackPreviewUrl);
     const url = URL.createObjectURL(file);
     setPassportBackPreviewUrl(url);
     setActivePreviewTab("back");
@@ -128,12 +252,12 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     setIsScanningOCR(true);
     const toastId = toast.loading("Analyzing passport with OCR system...");
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const timeoutId = setTimeout(() => controller.abort(), 60000);
 
     try {
       const fd = new FormData();
-      if (file) fd.set("file", file);
-      if (backFile) fd.set("secondaryFile", backFile);
+      if (file || backFile) fd.set("file", (file || backFile)!);
+      if (file && backFile) fd.set("secondaryFile", backFile);
 
       const res = await fetch("/api/ocr/passport", {
         method: "POST",
@@ -175,8 +299,17 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
       if (d.fatherName?.trim()) setFatherName(d.fatherName.trim());
       if (d.motherName?.trim()) setMotherName(d.motherName.trim());
       if (d.nid?.trim()) setNid(d.nid.trim());
-      if (d.phone?.trim() && !primaryPhone) setPrimaryPhone(d.phone.trim());
+      // The passport "Telephone No." replaces whatever is in the Phone field.
+      if (d.phone?.trim()) setPrimaryPhone(d.phone.trim());
       if (d.address?.trim()) setPassportAddress(d.address.trim());
+
+      // Personal Information: reuse what the passport already told us.
+      if (d.address?.trim() && !personalTouched.address) setPresentAddress(d.address.trim());
+      if (!personalTouched.district) {
+        const district = matchDistrict(`${d.address ?? ""}`) || matchDistrict(`${d.placeOfBirth ?? ""}`);
+        if (district) setPresentDistrict(district);
+      }
+      if (d.spouseName?.trim() && !personalTouched.marital) setMaritalStatus("Married");
 
       toast.success(
         d.alreadyExists
@@ -246,17 +379,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     setZoomOrigin({ x, y });
   };
 
-  const [dbCountries, setDbCountries] = useState<Array<{ id: string; name: string; code: string; active: boolean }>>([]);
-
   useEffect(() => {
-    void fetch("/api/countries")
-      .then((res) => (res.ok ? res.json() : { data: [] }))
-      .then((body) => {
-        if (body?.data?.length) {
-          setDbCountries(body.data.filter((c: any) => c.active));
-        }
-      });
-
     void fetch("/api/agents?pageSize=500&status=Active&all=true")
       .then((res) => (res.ok ? res.json() : { data: [] }))
       .then((body) => {
@@ -308,10 +431,21 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!selectedCountry) {
+      toast.error("Choose an active target country before saving.");
+      return;
+    }
     setSaving(true);
     const form = new FormData(event.currentTarget);
     const payload = Object.fromEntries(form.entries()) as Record<string, unknown>;
     payload.country = selectedCountry;
+    payload.workCategory = selectedWorkCategory;
+    // A skill typed but not yet confirmed with Enter still counts.
+    const pendingSkill = skillDraft.trim();
+    const allSkills = pendingSkill && !skills.some((x) => x.toLowerCase() === pendingSkill.toLowerCase()) ? [...skills, pendingSkill] : skills;
+    payload.expertIn = allSkills.join(", ");
+    if (isFrontDesk && assignedOfficerId) payload.assignedToId = assignedOfficerId;
+    else delete payload.assignedToId;
     payload.interviewOption = "";
     payload.agent = selectedAgent || String(form.get("agent") || "") || "Direct";
     payload.callSource = selectedAgent ? "Agent Partner" : "Direct";
@@ -320,7 +454,6 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     payload.behaviorTag = "Highly Interested";
     payload.callStatus = "New";
     payload.officeVisit = "Scheduled";
-    payload.proposedRate = "350000";
     payload.additionalPhones = phones.filter(Boolean);
     payload.workerComments = workerComments;
     payload.executiveComments = executiveComments;
@@ -374,7 +507,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     if (passportFile && body.data?.fileId) {
       try {
         const docForm = new FormData();
-        docForm.set("file", passportFile);
+        docForm.set("file", new File([passportFile], passportFileName(passportFile), { type: passportFile.type }));
         docForm.set("fileId", body.data.fileId);
         docForm.set("type", "Passport");
         if (passportNo) docForm.set("number", passportNo);
@@ -391,7 +524,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
     if (passportBackFile && body.data?.fileId) {
       try {
         const backForm = new FormData();
-        backForm.set("file", passportBackFile);
+        backForm.set("file", new File([passportBackFile], passportFileName(passportBackFile, "_BACK"), { type: passportBackFile.type }));
         backForm.set("fileId", body.data.fileId);
         backForm.set("type", "Passport Back");
         if (passportNo) backForm.set("number", passportNo);
@@ -403,7 +536,8 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
 
     setSaving(false);
     toast.success(`Candidate ${body.data?.leadNo ? `(${body.data.leadNo})` : ""} registered successfully!`);
-    router.push(moduleItemPath("call-center", "Registration & interviews"));
+    refreshAfterCreate();
+    router.push("/candidates");
   }
 
   return (
@@ -473,7 +607,8 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
             )}
           </div>
 
-          <label>
+          <div className="work-form-grid">
+          <label style={isFrontDesk ? undefined : { gridColumn: "1 / -1" }}>
             <span>
               Select Agent Partner
             </span>
@@ -492,6 +627,25 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               </optgroup>
             </select>
           </label>
+          {isFrontDesk && (
+          <label>
+            <span>Assign to Processing Officer</span>
+            <select
+              name="assignedToId"
+              value={assignedOfficerId}
+              onChange={(e) => setAssignedOfficerId(e.target.value)}
+            >
+              <option value="">Unassigned (any Processing Officer can claim)</option>
+              {officers.map((o) => (
+                <option key={o.id} value={o.id}>{o.name}</option>
+              ))}
+            </select>
+            <small className="candidate-create-hint">
+              The chosen officer gets this candidate on their dashboard and desk, and is notified.
+            </small>
+          </label>
+          )}
+          </div>
 
           {selectedAgent && selectedAgent !== "Direct Office Candidate (No Agent)" && (
             <div className="candidate-create-agent-notice">
@@ -524,31 +678,44 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               <select
                 name="countrySelect"
                 required
+                disabled={countriesQuery.isPending || dbCountries.length === 0}
                 value={selectedCountry}
                 onChange={(e) => setSelectedCountry(e.target.value)}
               >
-                {dbCountries.length > 0 ? (
-                  dbCountries.map((dc) => (
-                    <option key={dc.id || dc.name} value={dc.name}>
-                      {getCountryFlagEmoji(dc.code, dc.name)} {dc.name} ({dc.code})
-                    </option>
-                  ))
-                ) : (
-                  <>
-                    <option value="Saudi Arabia">🇸🇦 Saudi Arabia (KSA)</option>
-                    <option value="Dubai">🇦🇪 Dubai (UAE)</option>
-                    <option value="Qatar">🇶🇦 Qatar (QA)</option>
-                    <option value="Kuwait">🇰🇼 Kuwait (KW)</option>
-                    <option value="Oman">🇴🇲 Oman (OM)</option>
-                    <option value="Bahrain">🇧🇭 Bahrain (BH)</option>
-                    <option value="Malaysia">🇲🇾 Malaysia (MY)</option>
-                    <option value="Singapore">🇸🇬 Singapore (SG)</option>
-                    <option value="Romania">🇷🇴 Romania (RO)</option>
-                  </>
-                )}
+                <option value="" disabled>
+                  {countriesQuery.isPending ? "Loading countries…" : "Select target country"}
+                </option>
+                {dbCountries.map((dc) => (
+                  <option key={dc.id} value={dc.name}>
+                    {getCountryFlagEmoji(dc.code, dc.name)} {dc.name} ({dc.code})
+                  </option>
+                ))}
               </select>
-              <small>
-                Target overseas destination pipeline where this candidate will be processed upon lead confirmation.
+            </label>
+            <label>
+              <span>Work Category</span>
+              <select
+                name="workCategory"
+                value={selectedWorkCategory}
+                onChange={(e) => setWorkCategory(e.target.value)}
+                disabled={!selectedCountry || categoriesQuery.isPending || categoriesQuery.isError || workCategories.length === 0}
+              >
+                <option value="">{!selectedCountry ? "Select a country first" : categoriesQuery.isPending ? "Loading work categories…" : categoriesQuery.isError ? "Could not load work categories" : workCategories.length ? "Select work category" : "No work category available"}</option>
+                {workCategories.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <small className="candidate-create-hint">
+                {!selectedCountry
+                  ? "Choose an active country from Country Setup."
+                  : categoriesQuery.isPending
+                    ? `Loading categories for ${selectedCountry}…`
+                    : categoriesQuery.isError
+                      ? "Could not load categories. Please retry."
+                      : workCategories.length
+                        ? `${workCategories.length} ${workCategories.length === 1 ? "category" : "categories"} available for ${selectedCountry}.`
+                        : `No category added for ${selectedCountry} yet. Add one in Works & Categories.`}
+                {categoriesQuery.isError && <button type="button" onClick={() => void categoriesQuery.refetch()}>Retry</button>}
               </small>
             </label>
           </div>
@@ -572,11 +739,23 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               </div>
             </div>
 
-            {mrzValidation && (mrzValidation.docNumberValid || mrzValidation.dobValid || mrzValidation.expiryValid) && (
-              <span className="candidate-create-autofill">
-                <Sparkles size={13} /> MRZ Verified &amp; Auto-Filled
-              </span>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {mrzValidation && (mrzValidation.docNumberValid || mrzValidation.dobValid || mrzValidation.expiryValid) && (
+                <span className="candidate-create-autofill">
+                  <Sparkles size={13} /> MRZ Verified &amp; Auto-Filled
+                </span>
+              )}
+              <button
+                type="button"
+                data-action-ui="neutral"
+                data-action-size="normal"
+                onClick={resetPassportSection}
+                disabled={isScanningOCR || saving}
+                title="Clear the passport scan and every field filled from it"
+              >
+                <RotateCw size={13} /> Reset
+              </button>
+            </div>
           </div>
 
           <div className="passport-ocr-layout">
@@ -586,37 +765,11 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               <div className="passport-upload-row">
                 <div className="passport-upload-header">
                   <span className="passport-upload-label">Upload Passport</span>
-                  {passportBackFile ? (
-                    <span className="passport-back-status">
-                      ✓ Back Page Added
-                      <button
-                        type="button"
-                        className="passport-back-remove-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setPassportBackFile(null);
-                          setPassportBackPreviewUrl(null);
-                          setActivePreviewTab("front");
-                        }}
-                        title="Remove back page"
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="passport-add-back-btn"
-                      onClick={() => passportBackInputRef.current?.click()}
-                    >
-                      + Add Back / Address Page (Optional)
-                    </button>
-                  )}
                 </div>
                 <input
                   ref={passportInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
                   className="hidden"
                   style={{ display: "none" }}
                   onChange={handlePassportFileSelect}
@@ -624,7 +777,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                 <input
                   ref={passportBackInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
                   className="hidden"
                   style={{ display: "none" }}
                   onChange={handlePassportBackFileSelect}
@@ -633,10 +786,10 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                   <div
                     className="passport-file-display"
                     onClick={() => passportInputRef.current?.click()}
-                    title={passportFile?.name || "Choose passport scan image"}
+                    title={passportFile ? passportFileName(passportFile) : "Choose passport PDF or scan image"}
                   >
                     <Upload size={14} className="passport-file-icon" />
-                    <span className="passport-file-text">{passportFile ? passportFile.name : "Choose passport file (JPEG, PNG, WebP)..."}</span>
+                    <span className="passport-file-text">{passportFile ? passportFileName(passportFile) : "Choose passport file (PDF, JPEG, PNG, WebP)..."}</span>
                   </div>
                   <button
                     type="button"
@@ -657,6 +810,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                     )}
                   </button>
                 </div>
+                <small className="candidate-create-hint">PDF, JPEG, PNG or WebP · maximum 10 MB. PDF OCR supports up to 2 pages.</small>
               </div>
 
               <label>
@@ -732,12 +886,11 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               {/* Row 3: Given Name, Surname, Sex */}
               <label>
                 <span className="passport-field-title">
-                  Given Name <span className="passport-req-text">(Required)</span>
+                  Given Name <span className="passport-opt-text">(Optional)</span>
                 </span>
                 <input
                   name="givenName"
                   placeholder="e.g. FAIAZ ATIF"
-                  required
                   value={givenName}
                   onChange={(e) => handleGivenNameChange(e.target.value)}
                 />
@@ -848,7 +1001,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
               {/* Row 6: NID Number, Permanent Address */}
               <label>
                 <span className="passport-field-title">
-                  NID Number <span className="passport-opt-text">(Optional)</span>
+                  Personal No <span className="passport-opt-text">(Optional)</span>
                 </span>
                 <input
                   name="nid"
@@ -866,6 +1019,53 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                   placeholder="eg 123 Main Street, Dhaka, Bangladesh"
                   value={passportAddress}
                   onChange={(e) => setPassportAddress(e.target.value)}
+                />
+              </label>
+
+              {/* Row 7: Telephone No, District, Address (the passport's emergency-contact block) */}
+              <label>
+                <span className="passport-field-title">
+                  Telephone No <span className="passport-req-text">(Required)</span>
+                </span>
+                <input
+                  name="phone"
+                  placeholder="e.g. 01700000000"
+                  required
+                  value={primaryPhone}
+                  onChange={(e) => setPrimaryPhone(e.target.value)}
+                />
+              </label>
+              <label>
+                <span className="passport-field-title">
+                  District <span className="passport-opt-text">(Optional)</span>
+                </span>
+                <input
+                  name="district"
+                  list="bd-district-options"
+                  value={presentDistrict}
+                  onChange={(e) => {
+                    setPresentDistrict(e.target.value);
+                    setPersonalTouched((t) => ({ ...t, district: true }));
+                  }}
+                  placeholder="Type or select district"
+                  autoComplete="off"
+                />
+                <datalist id="bd-district-options">
+                  {BD_DISTRICTS.map((d) => <option key={d} value={d} />)}
+                </datalist>
+              </label>
+              <label>
+                <span className="passport-field-title">
+                  Address <span className="passport-opt-text">(Optional)</span>
+                </span>
+                <input
+                  name="address"
+                  value={presentAddress}
+                  onChange={(e) => {
+                    setPresentAddress(e.target.value);
+                    setPersonalTouched((t) => ({ ...t, address: true }));
+                  }}
+                  placeholder="e.g. House 12, Road 4, Mirpur, Dhaka"
                 />
               </label>
 
@@ -945,7 +1145,9 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                 }}
               >
                 {(activePreviewTab === "back" ? passportBackPreviewUrl : passportPreviewUrl) ? (
-                  <img
+                  (activePreviewTab === "back" ? passportBackFile : passportFile)?.type === "application/pdf" ? (
+                    <iframe title="Passport PDF Preview" src={(activePreviewTab === "back" ? passportBackPreviewUrl : passportPreviewUrl)!} style={{ width: "100%", height: "600px", border: 0 }} />
+                  ) : <img
                     src={(activePreviewTab === "back" ? passportBackPreviewUrl : passportPreviewUrl)!}
                     alt="Passport Preview"
                     className="passport-preview-img"
@@ -982,7 +1184,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                   4. Personal Information
                 </h2>
                 <p>
-                  Candidate profile photo, contact details, educational background, and financial preferences.
+                  Candidate profile photo, email, additional phones, and educational background.
                 </p>
               </div>
             </div>
@@ -999,19 +1201,72 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
 
           <div className="work-form-grid">
             <label>
-              <span>Phone <sup>*</sup></span>
-              <input
-                name="phone"
-                placeholder="e.g. 01700000000"
-                required
-                value={primaryPhone}
-                onChange={(e) => setPrimaryPhone(e.target.value)}
-              />
+              <span>Email Address</span>
+              <input name="email" placeholder="email@example.com" type="email" />
             </label>
             <label>
-              <span>Expert In / Skill</span>
-              <input name="expertIn" placeholder="e.g. Electrician, Pipe Fitter, Driver" />
+              <span>Marital Status</span>
+              <select
+                name="maritalStatus"
+                value={maritalStatus}
+                onChange={(e) => {
+                  setMaritalStatus(e.target.value);
+                  setPersonalTouched((t) => ({ ...t, marital: true }));
+                }}
+              >
+                <option value="Single">Single</option>
+                <option value="Married">Married</option>
+                <option value="Divorced">Divorced</option>
+                <option value="Widowed">Widowed</option>
+              </select>
             </label>
+            <label>
+              <span>Last Education</span>
+              <input name="education" placeholder="e.g. SSC / HSC / Diploma" />
+            </label>
+            <label>
+              <span>Passing Year</span>
+              <input name="passingYear" placeholder="e.g. 2020" type="number" />
+            </label>
+            <div className="dynamic-field full">
+              <span>Other Skills <small style={{ color: "#8e8e93", fontWeight: 400 }}>(optional)</small></span>
+              {skills.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {skills.map((skill) => (
+                    <span
+                      key={skill}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 6px 4px 10px", borderRadius: 14, background: "#eaf2ff", color: "#007aff", fontSize: 12, fontWeight: 600 }}
+                    >
+                      {skill}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${skill}`}
+                        onClick={() => setSkills((prev) => prev.filter((x) => x !== skill))}
+                        style={{ display: "inline-grid", placeItems: "center", width: 18, height: 18, minHeight: 0, padding: 0, border: 0, borderRadius: 9, background: "#ffffff", color: "#007aff", cursor: "pointer" }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <input
+                value={skillDraft}
+                onChange={(e) => setSkillDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    // Enter must add the skill, not submit the whole candidate form.
+                    e.preventDefault();
+                    addSkill(skillDraft);
+                  } else if (e.key === "Backspace" && !skillDraft && skills.length) {
+                    setSkills((prev) => prev.slice(0, -1));
+                  }
+                }}
+                onBlur={() => addSkill(skillDraft)}
+                placeholder="Type a skill and press Enter (e.g. Pipe Fitter, Driver, Welding)"
+                aria-label="Add a skill"
+              />
+            </div>
             <div className="dynamic-field full">
               <span>Additional Phone Numbers</span>
               {phones.map((phone, index) => (
@@ -1031,64 +1286,6 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
                 <Plus size={15} /> Add Another Phone
               </button>
             </div>
-            <label>
-              <span>Email Address</span>
-              <input name="email" placeholder="email@example.com" type="email" />
-            </label>
-            <label>
-              <span>Present District</span>
-              <select name="district" defaultValue="Dhaka">
-                <option value="Dhaka">Dhaka</option>
-                <option value="Chattogram">Chattogram</option>
-                <option value="Cumilla">Cumilla</option>
-                <option value="Noakhali">Noakhali</option>
-                <option value="Sylhet">Sylhet</option>
-                <option value="Rajshahi">Rajshahi</option>
-                <option value="Khulna">Khulna</option>
-                <option value="Barishal">Barishal</option>
-                <option value="Rangpur">Rangpur</option>
-                <option value="Mymensingh">Mymensingh</option>
-              </select>
-            </label>
-            <label>
-              <span>Present Address (Optional)</span>
-              <input name="address" placeholder="e.g. House 12, Road 4, Mirpur, Dhaka" />
-            </label>
-            <label>
-              <span>Marital Status</span>
-              <select name="maritalStatus" defaultValue="Single">
-                <option value="Single">Single</option>
-                <option value="Married">Married</option>
-                <option value="Divorced">Divorced</option>
-                <option value="Widowed">Widowed</option>
-              </select>
-            </label>
-            <label>
-              <span>Last Education</span>
-              <input name="education" placeholder="e.g. SSC / HSC / Diploma" />
-            </label>
-            <label>
-              <span>Passing Year</span>
-              <input name="passingYear" placeholder="e.g. 2020" type="number" />
-            </label>
-            <label>
-              <span>Bank Loan</span>
-              <select name="bankLoan" defaultValue="Not Required">
-                <option value="Required">Required</option>
-                <option value="Not Required">Not Required</option>
-                <option value="Interested">Interested</option>
-                <option value="Not Eligible">Not Eligible</option>
-              </select>
-            </label>
-            <label>
-              <span>X-Bidesh Registration</span>
-              <select name="xBidesh" defaultValue="Not Registered">
-                <option value="Registered">Registered</option>
-                <option value="Not Registered">Not Registered</option>
-                <option value="Interested">Interested</option>
-                <option value="Not Interested">Not Interested</option>
-              </select>
-            </label>
           </div>
         </section>
 
@@ -1332,6 +1529,7 @@ export function CreateWorkCallPage({ officerName }: { officerName: string }) {
         isOpen={showBulkUpload}
         onClose={() => setShowBulkUpload(false)}
         onSuccess={() => {
+          refreshAfterCreate();
           router.push("/candidates");
         }}
       />

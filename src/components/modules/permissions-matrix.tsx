@@ -96,7 +96,7 @@ const moduleConfig: ModuleDefinition[] = [
   },
   {
     id: "office-vendor",
-    label: "Works & Demands",
+    label: "Works & Categories",
     desc: "Overseas recruitment quotas, visa demand letters, and foreign employer contracts",
     icon: Shield,
     hasExport: true,

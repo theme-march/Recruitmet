@@ -1,0 +1,73 @@
+@media screen and (max-width: 768px) {
+  .general-settings-page { padding-bottom: 0 !important; }
+  .general-settings-page .management-heading { margin-bottom: 14px !important; }
+  .general-settings-page .general-settings-tabs { margin-bottom: 16px !important; gap: 6px !important; padding: 6px !important; }
+  .general-settings-page .general-settings-tabs > button { min-height: 40px !important; height: auto !important; line-height: 18px; }
+  .general-settings-page .general-settings-brand-layout { gap: 14px !important; }
+  .general-settings-page .settings-brand-stack { gap: 14px !important; }
+  .general-settings-page .settings-brand-stack > div,
+  .general-settings-page .settings-live-preview > div,
+  .general-settings-page form > div:not(.general-settings-brand-layout):not(.general-settings-backup-grid) > div[style*="background: rgb(255, 255, 255)"] {
+    min-width: 0;
+    padding: 14px !important;
+    border-radius: 14px !important;
+  }
+  .general-settings-page .settings-live-preview { position: static !important; min-width: 0; }
+  .general-settings-page .settings-logo-layout { grid-template-columns: minmax(0, 1fr) !important; gap: 12px !important; }
+  .general-settings-page label[for="logo-file-input"] { width: 100%; justify-content: center; min-height: 40px; box-sizing: border-box; }
+  .general-settings-page .settings-logo-preview { display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left !important; padding: 10px; border-radius: 10px; background: #f8fafc; }
+  .general-settings-page .settings-logo-preview > span { margin: 0 !important; }
+  .general-settings-page .settings-logo-preview > div { width: 80px !important; height: 80px !important; margin: 0 !important; flex: 0 0 80px; }
+  .general-settings-page .settings-preview-brand { padding: 12px !important; gap: 10px !important; }
+  .general-settings-page .settings-preview-brand b,
+  .general-settings-page .settings-preview-brand small,
+  .general-settings-page .settings-preview-browser > span { white-space: normal !important; overflow-wrap: anywhere; }
+  .general-settings-page .settings-preview-browser > div { flex-shrink: 0; }
+}
+@media screen and (max-width: 600px) {
+  .general-settings-page .settings-brand-stack [style*="grid-template-columns: 1fr 1fr"] { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
+/* Compact, separate tab buttons rather than an oversized segmented panel. */
+@media screen and (max-width: 768px) {
+  .app-shell .main main .general-settings-page .general-settings-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px !important;
+    min-height: 0 !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 0 12px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  .app-shell .main main .general-settings-page .general-settings-tabs > button {
+    width: 100%;
+    min-width: 0;
+    min-height: 40px !important;
+    height: auto !important;
+    padding: 8px 6px !important;
+    border: 1px solid #e5e5ea !important;
+    border-radius: 10px !important;
+    background: #fff !important;
+    color: #424245 !important;
+    box-shadow: none !important;
+    gap: 6px !important;
+    font-size: 11.5px !important;
+    line-height: 18px !important;
+    justify-content: center;
+  }
+  .app-shell .main main .general-settings-page .general-settings-tabs > button[aria-pressed="true"] {
+    background: #007aff !important;
+    color: #fff !important;
+    border-color: #007aff !important;
+  }
+  .general-settings-tabs > button > svg { flex-shrink: 0; }
+}
+@media screen and (max-width: 768px) {
+  .app-shell .main main .general-settings-page { gap: 14px !important; }
+  .app-shell .main main .general-settings-page .management-heading,
+  .app-shell .main main .general-settings-page .general-settings-tabs { margin-bottom: 0 !important; }
+}

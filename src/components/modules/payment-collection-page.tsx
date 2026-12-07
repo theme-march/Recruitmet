@@ -30,10 +30,15 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { MoneyReceiptModal, type ReceiptData, cleanPaymentType, type ReceiptItem } from "@/components/modals/money-receipt-modal";
+import { MoneyReceiptModal, type ReceiptData, cleanPaymentType } from "@/components/modals/money-receipt-modal";
+import { buildPaymentReceipts } from "@/lib/payment-receipts";
+import type { RefundAmount } from "@/lib/payment-calculations";
 import { getCollectorDetails } from "@/lib/collector-info";
+import { PAYMENT_METHODS } from "@/lib/payment-methods";
 
 type PaymentEntry = {
+  currency?: string;
+  refunds?: RefundAmount[];
   id: string;
   paymentNo: string;
   amount: number;
@@ -287,10 +292,10 @@ export function PaymentCollectionPage() {
     totalNet: rows.reduce((sum, r) => sum + (r.paid - r.refunded), 0),
     totalDue: rows.reduce((sum, r) => sum + (r.dueAmount || 0), 0),
     totalAdvance: rows.reduce((sum, r) => sum + (r.advanceAmount || 0), 0),
-    totalPackageValue: rows.reduce((sum, r) => sum + (r.totalPackage || 350000), 0),
+    totalPackageValue: rows.reduce((sum, r) => sum + (r.totalPackage || 0), 0),
     totalDiscount: rows.reduce((sum, r) => sum + (r.discount || 0), 0),
-    paidCount: rows.filter((r) => r.paid > 0).length,
-    pendingCount: rows.filter((r) => r.paid === 0).length,
+    paidCount: rows.filter((r) => r.netPaid > 0).length,
+    pendingCount: rows.filter((r) => r.netPaid === 0).length,
   };
 
   const totalCollected = summary.totalCollected;
@@ -314,340 +319,138 @@ export function PaymentCollectionPage() {
     setPage(1);
   };
 
-  const download = () => {
-    const headers = [
-      "SL",
-      "Candidate ID",
-      "File No",
-      "Candidate Name",
-      "Passport No",
-      "Phone",
-      "Target Country",
-      "Agent / Source Partner",
-      "Company / Employer",
-      "Profession / Trade",
-      "Processing Stage",
-      "Payment Status",
-      "Agreed Package (BDT)",
-      "Discount (BDT)",
-      "Net Package (BDT)",
-      "Total Paid (BDT)",
-      "Refunded (BDT)",
-      "Net Paid (BDT)",
-      "Outstanding Due (BDT)",
-      "Advance Extra (BDT)",
-      "Last Payment Date",
-      "Next Due Date",
-      "Assigned Officer",
-      "Office Branch",
-    ];
+  const [exporting, setExporting] = useState(false);
 
-    const csvRows = rows.map((r, idx) => [
-      idx + 1,
-      `"${r.candidateNo}"`,
-      `"${r.fileNo}"`,
-      `"${r.name.replace(/"/g, '""')}"`,
-      `"${r.passport}"`,
-      `"${r.phone}"`,
-      `"${r.country}"`,
-      `"${(r.agent || "Direct Walk-in").replace(/"/g, '""')}"`,
-      `"${(r.company || "").replace(/"/g, '""')}"`,
-      `"${(r.profession || "").replace(/"/g, '""')}"`,
-      `"${r.currentStage}"`,
-      `"${r.paymentStatus}"`,
-      r.grossPackage || r.totalPackage || 350000,
-      r.discount || 0,
-      r.totalPackage || 350000,
-      r.paid,
-      r.refunded,
-      r.netPaid,
-      r.dueAmount || 0,
-      r.advanceAmount || 0,
-      `"${r.lastPaymentAt ? new Date(r.lastPaymentAt).toLocaleDateString("en-GB") : "N/A"}"`,
-      `"${r.dueDate ? new Date(r.dueDate).toLocaleDateString("en-GB") : "N/A"}"`,
-      `"${(r.officer || "Unassigned").replace(/"/g, '""')}"`,
-      `"${(r.office || "Head Office").replace(/"/g, '""')}"`,
-    ]);
+  // Excel workbook for every file matching the current filters (all pages):
+  //  - "Candidates": one row per file with package, payments and dues (no repeated or derivable columns)
+  //  - "Payments": one row per payment transaction
+  //  - "Summary": the totals shown in the page cards
+  const download = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const all: Row[] = [];
+      let nextPage = 1;
+      let totalPages = 1;
+      let latest: Data | undefined;
+      do {
+        const params = new URLSearchParams({
+          q: appliedQuery,
+          status,
+          country,
+          agent,
+          stage,
+          desk: deskFilter,
+          ...(accountantFilter ? { accountant: accountantFilter } : {}),
+          page: String(nextPage),
+          pageSize: "100",
+        });
+        const response = await fetch(`/api/payment-collection?${params}`, { cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load payment records for export");
+        latest = (await response.json()) as Data;
+        all.push(...latest.data);
+        totalPages = latest.meta.totalPages;
+        nextPage += 1;
+      } while (nextPage <= totalPages && nextPage <= 50);
 
-    const csvContent = [headers.join(","), ...csvRows.map((row) => row.join(","))].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `payment-collection-report-${new Date().toISOString().slice(0, 10)}.csv`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
+      if (!all.length) {
+        toast.info("There are no payment records to export.");
+        return;
+      }
 
-  const openMasterReceipt = (row: Row) => {
-    const paymentsList = row.payments || [];
-    const rawCollector = (paymentsList.length > 0 && paymentsList[paymentsList.length - 1].collector) || row.assignedAccountantName || row.officer;
-    const defaultCollector = getCollectorDetails(rawCollector);
-    const branch = defaultCollector.office || row.office || "Dhaka Head Office";
-    const totalPkg = row.totalPackage || (/dubai/i.test(row.country) ? 300000 : 350000);
-    const totalCollected = row.paid || paymentsList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+      const day = (value?: string | null) => (value ? new Date(value).toISOString().slice(0, 10) : "");
+      const stamp = (payment: PaymentEntry) => new Date(payment.collectedAt || payment.createdAt).getTime();
 
-    const masterItems: ReceiptItem[] = paymentsList.map((p, idx) => {
-      const pCol = getCollectorDetails(p.collector || row.officer);
-      const pBranch = pCol.office || row.office || "Dhaka Head Office";
-      const recAcc = p.method === "Bank Transfer / Deposit"
-        ? "Orbit Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Orbit Merchant Wallet (bKash/Nagad)"
-        : p.method === "Bank Cheque"
-        ? "Company Clearing Account (Cheque)"
-        : `${pBranch} · Cash Drawer`;
+      // Sheet 1 - the payment ledger: one row per payment, newest first. Filter by Agent / Received By / Method in Excel.
+      const paymentRows = all
+        .flatMap((r) => {
+          const ordered = [...(r.payments ?? [])].sort((a, b) => stamp(a) - stamp(b));
+          return ordered.map((payment, index) => ({
+            time: stamp(payment),
+            row: {
+              Date: day(payment.collectedAt || payment.createdAt),
+              "Payment No": payment.paymentNo,
+              "Candidate ID": r.candidateNo,
+              Candidate: r.name,
+              "File No": r.fileNo,
+              "Agent / Source": r.agent || "Direct Walk-in",
+              "Step No": index + 1,
+              "Payment Step": cleanPaymentType(payment.type),
+              "Amount (BDT)": payment.amount,
+              Method: payment.method || "",
+              Reference: payment.reference || "",
+              "Received By": payment.collector || "Not recorded",
+              Status: payment.status || "",
+            },
+          }));
+        })
+        .sort((a, b) => b.time - a.time)
+        .map((entry) => entry.row);
 
-      return {
-        sl: idx + 1,
-        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-        type: cleanPaymentType(p.type),
-        method: p.method || "Cash at Office",
-        reference: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        amount: Number(p.amount),
-        notes: `${pCol.name} (${pCol.role})`,
-        collector: `${pCol.name} (${pCol.role})`,
-        receivingAccount: recAcc,
+      // Sheet 2 - balance per candidate (money position only; no passport/company/office details).
+      const balanceRows = all.map((r, index) => ({
+        SL: index + 1,
+        "Candidate ID": r.candidateNo,
+        Candidate: r.name,
+        Phone: r.phone,
+        "Agent / Source": r.agent || "Direct Walk-in",
+        "Target Country": r.country,
+        Stage: r.currentStage,
+        "Payment Status": r.paymentStatus,
+        "Total Package (BDT)": r.grossPackage ?? r.totalPackage ?? 0,
+        "Discount (BDT)": r.discount || 0,
+        "Net Payable (BDT)": r.totalPackage ?? 0,
+        "Gross Collected (BDT)": r.paid,
+        "Net Paid (BDT)": r.netPaid,
+        "Refunded (BDT)": r.refunded,
+        "Due (BDT)": r.dueAmount || 0,
+        "Advance (BDT)": r.advanceAmount || 0,
+        "Last Payment": day(r.lastPaymentAt),
+        "Next Due Date": day(r.dueDate),
+        Accountant: r.assignedAccountantName || "Unassigned",
+      }));
+
+      const XLSX = await import("xlsx");
+      const sheetOf = (rows: Array<Record<string, unknown>>, widths: number[], emptyHeader: string, emptyText: string) => {
+        const sheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ [emptyHeader]: emptyText }]);
+        sheet["!cols"] = widths.map((wch) => ({ wch }));
+        return sheet;
       };
-    });
-
-    const masterReceipt: ReceiptData = {
-      isMasterReceipt: true,
-      receiptNo: `MR-${row.fileNo ? row.fileNo.replace("FILE-", "") : row.candidateNo ? row.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
-      date: new Date().toLocaleDateString("en-GB"),
-      candidateName: row.name,
-      candidateNo: row.candidateNo,
-      fileNo: row.fileNo,
-      passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
-      phone: row.phone,
-      country: row.country,
-      profession: row.profession,
-      agent: row.agent || "Direct Office Walk-in",
-      company: row.company || "Awaiting Sponsor",
-      currentStage: row.currentStage || "Active",
-      paymentType: "Master Statement (All Payments)",
-      paymentMethod: "Office Central Accounts",
-      referenceNo: `STMT-${row.fileNo || row.candidateNo}`,
-      amount: totalCollected,
-      totalPaid: totalCollected,
-      totalPackage: totalPkg,
-      grossPackage: row.grossPackage || totalPkg,
-      discount: row.discount || 0,
-      officerName: defaultCollector.name,
-      collectorName: defaultCollector.name,
-      collectorRole: defaultCollector.role,
-      collectorBranch: branch,
-      receivingAccount: "Orbit Financial Central Account",
-      items: masterItems.length > 0 ? masterItems : [
-        {
-          sl: 1,
-          date: new Date().toLocaleDateString("en-GB"),
-          type: "Consolidated Total Deposits",
-          method: "Office Accounts",
-          reference: `REC-${row.fileNo}`,
-          amount: totalCollected,
-          collector: `${defaultCollector.name} (${defaultCollector.role})`,
-          receivingAccount: "Orbit Financial Central Account",
-        }
-      ],
-    };
-
-    const individualReceipts: ReceiptData[] = paymentsList.map((p, idx) => {
-      const pCol = getCollectorDetails(p.collector || row.officer);
-      const pBranch = pCol.office || row.office || "Dhaka Head Office";
-      const recAcc = p.method === "Bank Transfer / Deposit"
-        ? "Orbit Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Orbit Merchant Wallet (bKash/Nagad)"
-        : p.method === "Bank Cheque"
-        ? "Company Clearing Account (Cheque)"
-        : `${pBranch} · Cash Drawer`;
-
-      return {
-        receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-        candidateName: row.name,
-        candidateNo: row.candidateNo,
-        fileNo: row.fileNo,
-        passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
-        phone: row.phone,
-        country: row.country,
-        profession: row.profession,
-        agent: row.agent || "Direct Office Walk-in",
-        company: row.company || "Awaiting Sponsor",
-        currentStage: row.currentStage || "Active",
-        grossPackage: row.grossPackage || totalPkg,
-        discount: row.discount || 0,
-        paymentType: p.type || "Candidate Payment Deposit",
-        paymentMethod: p.method || "Cash at Office",
-        referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        amount: Number(p.amount),
-        totalPaid: row.paid,
-        totalPackage: totalPkg,
-        officerName: pCol.name,
-        collectorName: pCol.name,
-        collectorRole: pCol.role,
-        collectorBranch: pBranch,
-        receivingAccount: recAcc,
-      };
-    });
-
-    const fullList = individualReceipts.length > 0 ? [masterReceipt, ...individualReceipts] : [masterReceipt];
-    setActiveReceipt(masterReceipt);
-    setActiveReceipts(fullList);
-    setReceiptInitialIndex(0);
-  };
-
-  const openPrintReceipt = (p: PaymentEntry, row: Row) => {
-    const rawCollector = p.collector || row.officer;
-    const collectorInfo = getCollectorDetails(rawCollector);
-    const branch = collectorInfo.office || row.office || "Dhaka Head Office";
-    const receivingAccount = p.method === "Bank Transfer / Deposit"
-      ? "Orbit Corporate Bank Account"
-      : p.method === "bKash / Nagad / MFS"
-      ? "Orbit Merchant Wallet (bKash/Nagad)"
-      : p.method === "Bank Cheque"
-      ? "Company Clearing Account (Cheque)"
-      : `${branch} · Cash Drawer`;
-
-    const totalPkg = row.totalPackage || (/dubai/i.test(row.country) ? 300000 : 350000);
-    const totalCollected = row.paid + (p.id ? 0 : Number(p.amount));
-
-    const singleReceipt: ReceiptData = {
-      receiptNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${Date.now().toString().slice(-6)}`),
-      date: new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-      candidateName: row.name,
-      candidateNo: row.candidateNo,
-      fileNo: row.fileNo,
-      passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
-      phone: row.phone,
-      country: row.country,
-      profession: row.profession,
-      agent: row.agent || "Direct Office Walk-in",
-      company: row.company || "Awaiting Sponsor",
-      currentStage: row.currentStage || "Active",
-      grossPackage: row.grossPackage || totalPkg,
-      discount: row.discount || 0,
-      paymentType: p.type || "Registration & Medical Processing Fee",
-      paymentMethod: p.method || "Cash at Office",
-      referenceNo: p.reference || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${Date.now().toString().slice(-6)}`),
-      amount: Number(p.amount),
-      totalPaid: totalCollected,
-      totalPackage: totalPkg,
-      officerName: collectorInfo.name,
-      collectorName: collectorInfo.name,
-      collectorRole: collectorInfo.role,
-      collectorBranch: branch,
-      receivingAccount,
-    };
-
-    const paymentsList = row.payments || [];
-    if (paymentsList.length > 0) {
-      const masterItems: ReceiptItem[] = paymentsList.map((item, idx) => {
-        const itemCol = getCollectorDetails(item.collector || row.officer);
-        const itemBranch = itemCol.office || row.office || "Dhaka Head Office";
-        const itemAcc = item.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
-          : item.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet (bKash/Nagad)"
-          : item.method === "Bank Cheque"
-          ? "Company Clearing Account (Cheque)"
-          : `${itemBranch} · Cash Drawer`;
-
-        return {
-          sl: idx + 1,
-          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
-          type: cleanPaymentType(item.type),
-          method: item.method || "Cash at Office",
-          reference: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          amount: Number(item.amount),
-          notes: `${itemCol.name} (${itemCol.role})`,
-          collector: `${itemCol.name} (${itemCol.role})`,
-          receivingAccount: itemAcc,
-        };
-      });
-
-      const masterReceipt: ReceiptData = {
-        isMasterReceipt: true,
-        receiptNo: `MR-${row.fileNo ? row.fileNo.replace("FILE-", "") : row.candidateNo ? row.candidateNo.replace("CAN-", "") : Date.now().toString().slice(-6)}`,
-        date: new Date().toLocaleDateString("en-GB"),
-        candidateName: row.name,
-        candidateNo: row.candidateNo,
-        fileNo: row.fileNo,
-        passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
-        phone: row.phone,
-        country: row.country,
-        profession: row.profession,
-        agent: row.agent || "Direct Office Walk-in",
-        company: row.company || "Awaiting Sponsor",
-        currentStage: row.currentStage || "Active",
-        paymentType: "Master Statement (All Payments)",
-        paymentMethod: "Office Central Accounts",
-        referenceNo: `STMT-${row.fileNo || row.candidateNo}`,
-        amount: row.paid,
-        totalPaid: row.paid,
-        totalPackage: totalPkg,
-        grossPackage: row.grossPackage || totalPkg,
-        discount: row.discount || 0,
-        officerName: collectorInfo.name,
-        collectorName: collectorInfo.name,
-        collectorRole: collectorInfo.role,
-        collectorBranch: branch,
-        receivingAccount: "Orbit Financial Central Account",
-        items: masterItems,
-      };
-
-      const individualReceipts: ReceiptData[] = paymentsList.map((item, idx) => {
-        const itemCol = getCollectorDetails(item.collector || row.officer);
-        const itemBranch = itemCol.office || row.office || "Dhaka Head Office";
-        const itemAcc = item.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
-          : item.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet (bKash/Nagad)"
-          : item.method === "Bank Cheque"
-          ? "Company Clearing Account (Cheque)"
-          : `${itemBranch} · Cash Drawer`;
-
-        return {
-          receiptNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          date: new Date(item.createdAt || Date.now()).toLocaleDateString("en-GB"),
-          candidateName: row.name,
-          candidateNo: row.candidateNo,
-          fileNo: row.fileNo,
-          passportNo: row.passport !== "Not entered" ? row.passport : "N/A",
-          phone: row.phone,
-          country: row.country,
-          profession: row.profession,
-          agent: row.agent || "Direct Office Walk-in",
-          company: row.company || "Awaiting Sponsor",
-          currentStage: row.currentStage || "Active",
-          grossPackage: row.grossPackage || totalPkg,
-          discount: row.discount || 0,
-          paymentType: item.type || "Candidate Payment Deposit",
-          paymentMethod: item.method || "Cash at Office",
-          referenceNo: item.reference || (item.paymentNo ? `REC-${item.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-          amount: Number(item.amount),
-          totalPaid: row.paid,
-          totalPackage: totalPkg,
-          officerName: itemCol.name,
-          collectorName: itemCol.name,
-          collectorRole: itemCol.role,
-          collectorBranch: itemBranch,
-          receivingAccount: itemAcc,
-        };
-      });
-
-      const targetIdx = paymentsList.findIndex(item => (item.id && item.id === p.id) || (item.reference && item.reference === p.reference));
-      const fullList = [masterReceipt, ...individualReceipts];
-      setActiveReceipt(singleReceipt);
-      setActiveReceipts(fullList);
-      setReceiptInitialIndex(targetIdx >= 0 ? targetIdx + 1 : 1);
-    } else {
-      setActiveReceipt(singleReceipt);
-      setActiveReceipts([singleReceipt]);
-      setReceiptInitialIndex(0);
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        book,
+        sheetOf(paymentRows, [12, 18, 16, 24, 18, 20, 8, 28, 14, 18, 22, 22, 11], "Date", "No payments recorded for the selected candidates"),
+        "Payments",
+      );
+      XLSX.utils.book_append_sheet(
+        book,
+        sheetOf(balanceRows, [5, 16, 24, 15, 20, 14, 20, 14, 16, 13, 16, 13, 13, 13, 13, 13, 13, 20], "SL", "No candidates"),
+        "Candidate Balance",
+      );
+      XLSX.writeFile(book, `payment-collection-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success(`${all.length} candidate${all.length === 1 ? "" : "s"} and ${paymentRows.length} payment${paymentRows.length === 1 ? "" : "s"} exported to Excel.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export payment records.");
+    } finally {
+      setExporting(false);
     }
   };
+
+  const showReceipts = (row: Row, paymentId?: string, extraPayment?: PaymentEntry) => {
+    const payments = [...(row.payments || [])];
+    if (extraPayment && !payments.some(p => p.id === extraPayment.id)) payments.push(extraPayment);
+    const receipts = buildPaymentReceipts(payments.map(payment => ({ ...payment, type: cleanPaymentType(payment.type) })), {
+      candidateName: row.name, candidateNo: row.candidateNo, fileNo: row.fileNo,
+      passportNo: row.passport, phone: row.phone, country: row.country, profession: row.profession,
+      agent: row.agent, company: row.company, currentStage: row.currentStage,
+      totalPackage: row.totalPackage, grossPackage: row.grossPackage ?? row.totalPackage, discount: row.discount,
+      collectorName: row.assignedAccountantName || row.officer, collectorBranch: row.office,
+    });
+    const index = paymentId ? Math.max(0, receipts.findIndex(receipt => receipt.sourcePaymentId === paymentId)) : 0;
+    setActiveReceipt(receipts[index]); setActiveReceipts(receipts); setReceiptInitialIndex(index);
+  };
+  const openMasterReceipt = (row: Row) => showReceipts(row);
+  const openPrintReceipt = (payment: PaymentEntry, row: Row) => showReceipts(row, payment.id, payment);
 
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
@@ -691,7 +494,7 @@ export function PaymentCollectionPage() {
           <p>Track candidate financial deposits, installment records, and payment stages.</p>
         </div>
         <div className="country-design-actions">
-          <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={download}><CountryDesignIcon name="Download" /> Download CSV</button>
+          <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={download} disabled={exporting} title="Download all matching records as an Excel workbook"><CountryDesignIcon name="Download" /> {exporting ? "Exporting…" : "Download Excel"}</button>
         </div>
       </div>
 
@@ -820,8 +623,8 @@ export function PaymentCollectionPage() {
             <tbody style={{ opacity: result.isFetching ? 0.75 : 1, transition: "opacity 0.15s ease" }}>
               {rows.map((row, index) => {
                 const isExpanded = expanded === row.id;
-                const due = row.dueAmount ?? Math.max(0, (row.totalPackage || 350000) - row.paid);
-                const advance = row.advanceAmount ?? Math.max(0, row.paid - (row.totalPackage || 350000));
+                const due = row.dueAmount ?? Math.max(0, (row.totalPackage || 0) - row.netPaid);
+                const advance = row.advanceAmount ?? Math.max(0, row.netPaid - (row.totalPackage || 0));
                 const paymentTone = row.advanceAmount && row.advanceAmount > 0 ? "advance" : row.paymentStatus === "PAID" ? "paid" : row.paymentStatus === "PARTIAL" ? "partial" : "pending";
                 return (
                   <Fragment key={row.id}>
@@ -830,6 +633,10 @@ export function PaymentCollectionPage() {
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                           <button
                             type="button"
+                            data-action-ui="secondary"
+                            data-action-size="icon"
+                            className="payment-ledger-toggle"
+                            aria-expanded={isExpanded}
                             onClick={() => setExpanded(isExpanded ? null : row.id)}
                             aria-label={isExpanded ? "Collapse payment details" : "Expand payment details"}
                             title={isExpanded ? "Collapse ledger" : "View payment history & details"}
@@ -886,7 +693,7 @@ export function PaymentCollectionPage() {
                       <td><span className={`country-design-status payment-design-status ${paymentTone}`}>{row.advanceAmount && row.advanceAmount > 0 ? "ADVANCE" : row.paymentStatus}</span></td>
                       <td>
                         <div className="country-design-cell financial payment-design-financial">
-                          <b>{money(row.paid)}</b>
+                          <b>{money(row.netPaid)}</b>
                           {due > 0 ? (
                             <span className="country-design-due">Due: ৳ {due.toLocaleString()}</span>
                           ) : advance > 0 ? (
@@ -903,14 +710,14 @@ export function PaymentCollectionPage() {
                       </td>
                       <td>
                         <div className="country-design-cell financial">
-                          <b>{money(row.totalPackage || 350000)}</b>
+                          <b>{money(row.totalPackage || 0)}</b>
                           {row.discount && row.discount > 0 ? (
                             <small style={{ color: "#059669", fontWeight: 700, fontSize: "10.5px" }}>
                               Disc: -৳ {row.discount.toLocaleString()}
                             </small>
                           ) : (
                             <small style={{ color: "var(--muted)", fontSize: "10px" }}>
-                              Gross: ৳ {(row.grossPackage || row.totalPackage || 350000).toLocaleString()}
+                              Gross: ৳ {(row.grossPackage || row.totalPackage || 0).toLocaleString()}
                             </small>
                           )}
                           {row.packageTitle && (
@@ -1122,7 +929,7 @@ export function PaymentCollectionPage() {
                               {row.nationalId && <span>🆔 NID: <b>{row.nationalId}</b></span>}
                               {row.discount && row.discount > 0 ? (
                                 <span style={{ color: "#059669", fontWeight: 700 }}>
-                                  🏷️ Agreed Contract: ৳ {(row.grossPackage || 350000).toLocaleString()} (Special Discount: ৳ {row.discount.toLocaleString()})
+                                  🏷️ Agreed Contract: ৳ {(row.grossPackage || 0).toLocaleString()} (Special Discount: ৳ {row.discount.toLocaleString()})
                                 </span>
                               ) : null}
                             </div>
@@ -1238,7 +1045,7 @@ export function PaymentCollectionPage() {
                                 </div>
                               ) : (
                                 <div style={{ padding: "10px 14px", background: "#fef3c7", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "11.5px", color: "#92400e" }}>
-                                  No deposit installments recorded yet. Outstanding balance is ৳ {(row.dueAmount ?? row.totalPackage ?? 350000).toLocaleString()} BDT.
+                                  No deposit installments recorded yet. Outstanding balance is ৳ {(row.dueAmount ?? row.totalPackage ?? 0).toLocaleString()} BDT.
                                 </div>
                               )}
                             </div>
@@ -1259,7 +1066,7 @@ export function PaymentCollectionPage() {
           {rows.map((row) => (
             <div key={row.id} className="payment-mobile-card">
               {/* Top Row: Candidate Name, Phone, Country, Status Badge */}
-              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px" }}>
+              <div className="payment-mobile-header" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px" }}>
                 <div>
                   <h3 style={{ fontSize: "14px", fontWeight: 800, color: "var(--ink)", margin: 0 }}>
                     {row.name}
@@ -1360,15 +1167,15 @@ export function PaymentCollectionPage() {
                     Paid (BDT)
                   </span>
                   <div style={{ fontSize: "15px", fontWeight: 900, color: "#15803d" }}>
-                    {money(row.paid)}
+                    {money(row.netPaid)}
                   </div>
-                  {(row.dueAmount ?? Math.max(0, (row.totalPackage || 350000) - row.paid)) > 0 ? (
+                  {(row.dueAmount ?? Math.max(0, (row.totalPackage || 0) - row.netPaid)) > 0 ? (
                     <span style={{ fontSize: "10px", color: "#dc2626", fontWeight: 700 }}>
-                      Due: ৳ {(row.dueAmount ?? Math.max(0, (row.totalPackage || 350000) - row.paid)).toLocaleString()}
+                      Due: ৳ {(row.dueAmount ?? Math.max(0, (row.totalPackage || 0) - row.netPaid)).toLocaleString()}
                     </span>
                   ) : (
                     <span style={{ fontSize: "10px", color: "#7c3aed", fontWeight: 700 }}>
-                      + ৳ {(row.advanceAmount ?? Math.max(0, row.paid - (row.totalPackage || 350000))).toLocaleString()} Adv
+                      + ৳ {(row.advanceAmount ?? Math.max(0, row.netPaid - (row.totalPackage || 0))).toLocaleString()} Adv
                     </span>
                   )}
                   {row.lastPaymentAt && (
@@ -1383,7 +1190,7 @@ export function PaymentCollectionPage() {
                     Net Package
                   </span>
                   <div style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)" }}>
-                    ৳ {(row.totalPackage || 350000).toLocaleString()}
+                    ৳ {(row.totalPackage || 0).toLocaleString()}
                   </div>
                   {row.discount && row.discount > 0 ? (
                     <span style={{ fontSize: "10px", color: "#059669", fontWeight: 700, display: "block" }}>
@@ -1449,11 +1256,13 @@ export function PaymentCollectionPage() {
                       gap: "4px",
                     }}
                   >
-                    <Printer size={13} />
+                    <Printer size={13} /> Statement
                   </button>
                 )}
 
                 <Link
+                  data-action-ui="secondary"
+                  data-action-size="normal"
                   prefetch={true}
                   href={`/file/${row.id}`}
                   style={{
@@ -1723,11 +1532,7 @@ export function PaymentCollectionPage() {
                           outline: "none",
                         }}
                       >
-                        <option value="Cash at Office">Cash at Office</option>
-                        <option value="Bank Transfer / Deposit">Bank Transfer / Deposit</option>
-                        <option value="bKash / Nagad / MFS">bKash / Nagad / MFS</option>
-                        <option value="Bank Cheque">Bank Cheque</option>
-                        <option value="Office Accounts">Office Accounts</option>
+                        {PAYMENT_METHODS.map(method => <option key={method} value={method}>{method}</option>)}
                       </select>
                     </div>
                   </div>
@@ -1925,17 +1730,17 @@ export function PaymentCollectionPage() {
                       TOTAL AMOUNT PAID
                     </span>
                     <b style={{ fontSize: "22px", fontWeight: 900, color: "#15803d", display: "block", marginTop: "2px" }}>
-                      ৳ {selectedFile.paid.toLocaleString()} <small style={{ fontSize: "13px", fontWeight: 700 }}>BDT</small>
+                      ৳ {selectedFile.netPaid.toLocaleString()} <small style={{ fontSize: "13px", fontWeight: 700 }}>BDT</small>
                     </b>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", fontSize: "11px", flexWrap: "wrap" }}>
-                      <span style={{ color: "#334155" }}>Contract Package: ৳ {(selectedFile.totalPackage || (/dubai/i.test(selectedFile.country) ? 300000 : 350000)).toLocaleString()}</span>
-                      {(selectedFile.dueAmount ?? Math.max(0, (selectedFile.totalPackage || (/dubai/i.test(selectedFile.country) ? 300000 : 350000)) - selectedFile.paid)) > 0 ? (
+                      <span style={{ color: "#334155" }}>Contract Package: ৳ {(selectedFile.totalPackage || 0).toLocaleString()}</span>
+                      {(selectedFile.dueAmount ?? Math.max(0, (selectedFile.totalPackage || 0) - selectedFile.netPaid)) > 0 ? (
                         <span style={{ fontWeight: 800, color: "#dc2626", background: "#fef2f2", padding: "1px 6px", borderRadius: "4px", border: "1px solid #fecdd3" }}>
-                          Due: ৳ {(selectedFile.dueAmount ?? Math.max(0, (selectedFile.totalPackage || (/dubai/i.test(selectedFile.country) ? 300000 : 350000)) - selectedFile.paid)).toLocaleString()}
+                          Due: ৳ {(selectedFile.dueAmount ?? Math.max(0, (selectedFile.totalPackage || 0) - selectedFile.netPaid)).toLocaleString()}
                         </span>
-                      ) : (selectedFile.advanceAmount ?? Math.max(0, selectedFile.paid - (selectedFile.totalPackage || (/dubai/i.test(selectedFile.country) ? 300000 : 350000)))) > 0 ? (
+                      ) : (selectedFile.advanceAmount ?? Math.max(0, selectedFile.netPaid - (selectedFile.totalPackage || 0))) > 0 ? (
                         <span className="master-modal-accent" style={{ fontWeight: 800, color: "#7c3aed", background: "#f5f3ff", padding: "1px 6px", borderRadius: "4px", border: "1px solid #ddd6fe" }}>
-                          ● Advance Extra: + ৳ {(selectedFile.advanceAmount ?? Math.max(0, selectedFile.paid - (selectedFile.totalPackage || (/dubai/i.test(selectedFile.country) ? 300000 : 350000)))).toLocaleString()} BDT
+                          ● Advance Extra: + ৳ {(selectedFile.advanceAmount ?? Math.max(0, selectedFile.netPaid - (selectedFile.totalPackage || 0))).toLocaleString()} BDT
                         </span>
                       ) : (
                         <span style={{ fontWeight: 800, color: "#059669", background: "#ecfdf5", padding: "1px 6px", borderRadius: "4px", border: "1px solid #a7f3d0" }}>

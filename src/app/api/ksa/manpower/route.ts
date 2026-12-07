@@ -1,3 +1,4 @@
+import { ledgerTotals } from "@/lib/payment-calculations";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/manpower", GETHandler);
 import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
@@ -31,7 +32,7 @@ async function GETHandler(request: Request) {
         office: { select: { id: true, name: true } },
         manpower: { take: 1, orderBy: { createdAt: "desc" } },
         visas: { take: 1, orderBy: { createdAt: "desc" } },
-        payments: { orderBy: { createdAt: "desc" } },
+        payments: { orderBy: { createdAt: "desc" }, include: { refunds: true } },
       },
     });
 
@@ -62,7 +63,7 @@ async function GETHandler(request: Request) {
       const manpower = file.manpower[0];
       const requirements = req(manpower?.requirements);
       const visa = file.visas[0];
-      const secondPayment = file.payments.filter((pay) => /second|final/i.test(pay.type) && String(pay.status) === "PAID").reduce((sum, p) => sum + Number(p.amount), 0) || file.payments.reduce((sum, p) => sum + (p.status === "PAID" ? Number(p.amount) : 0), 0);
+      const secondPayment = ledgerTotals(file.payments.filter(pay => /second|final/i.test(pay.type))).netPaid || ledgerTotals(file.payments).netPaid;
       const fallbackPassport = file.candidate.calls[0]?.notes && typeof file.candidate.calls[0].notes === "object" && !Array.isArray(file.candidate.calls[0].notes) ? String(((file.candidate.calls[0].notes as Record<string, unknown>).passport as Record<string, unknown>)?.passportNumber || "") : "";
       const passNo = file.passport?.passportNumber || file.candidate.passportNo || fallbackPassport || "0123654789";
       const agent = file.agent || file.candidate.calls[0]?.source || "Facebook";

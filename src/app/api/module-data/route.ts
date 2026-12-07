@@ -1,6 +1,7 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("module-data", GETHandler);
-import { can, officeScope, processingFileDeskScope, candidateDeskScope } from "@/lib/authorization";
+import { can, workCallScope, officeScope, processingFileDeskScope, candidateDeskScope, isSuperAdmin } from "@/lib/authorization";
+import { paymentScope } from "@/lib/data-scope";
 import { AppError, errorResponse } from "@/lib/errors";
 import { pageResult, parsePagination } from "@/lib/pagination";
 import { prisma } from "@/lib/prisma";
@@ -9,9 +10,11 @@ import type { Prisma } from "@prisma/client";
 
 const fileModules = new Set(["files", "ksa", "dubai", "other-country"]);
 const nonStageTabs = new Set(["All Files", "All Candidates", "New Files", "Active Files", "Completed Files", "Hold Files", "Return Files", "Expired Files", "File Details", "Passport Management", "Passport List"]);
-const countryFor = (moduleId: string) => moduleId === "ksa" ? "Saudi Arabia" : moduleId === "dubai" ? "Dubai" : moduleId === "other-country" ? "Other Country" : undefined;
-const dateAtStart = (value: string | null) => (value ? new Date(`${value}T00:00:00`) : undefined);
-const dateAtEnd = (value: string | null) => (value ? new Date(`${value}T23:59:59.999`) : undefined);
+// Same alias lists as workflowCountryWhere in src/lib/workflow-country.ts
+const countryFor = (moduleId: string) => moduleId === "ksa" ? { in: ["Saudi", "Saudi Arabia", "KSA"] } : moduleId === "dubai" ? { in: ["Dubai", "UAE", "United Arab Emirates"] } : moduleId === "other-country" ? { in: ["Other", "Other Country"] } : undefined;
+const validDate = (date: Date) => (Number.isNaN(date.getTime()) ? undefined : date);
+const dateAtStart = (value: string | null) => (value ? validDate(new Date(`${value}T00:00:00`)) : undefined);
+const dateAtEnd = (value: string | null) => (value ? validDate(new Date(`${value}T23:59:59.999`)) : undefined);
 
 async function GETHandler(request: Request) {
   try {
@@ -67,6 +70,7 @@ async function GETHandler(request: Request) {
       const followUpFrom = dateAtStart(url.searchParams.get("followUpFrom"));
       const followUpTo = dateAtEnd(url.searchParams.get("followUpTo"));
       const where: Prisma.WorkCallWhereInput = {
+        ...(isSuperAdmin(session) ? {} : { AND: [workCallScope(session)] }),
         ...(p.q ? { OR: [{ fullName: { contains: p.q } }, { phone: { contains: p.q } }, { leadNo: { contains: p.q } }] } : {}),
         ...(callStatus ? { status: callStatus } : {}),
         ...(priority ? { priority } : {}),
@@ -160,6 +164,7 @@ async function GETHandler(request: Request) {
 
     if (moduleId === "accounts") {
       const where: Prisma.PaymentWhereInput = {
+        AND: [paymentScope(session)],
         ...(p.q ? { OR: [{ paymentNo: { contains: p.q } }, { candidate: { fullName: { contains: p.q } } }] } : {}),
       };
       const [rows, total] = await Promise.all([
@@ -188,6 +193,7 @@ async function GETHandler(request: Request) {
 
     if (moduleId === "documents") {
       const where: Prisma.DocumentWhereInput = {
+        ...(isSuperAdmin(session) ? {} : { candidate: { is: officeScope(session) } }),
         ...(p.q ? { OR: [{ documentNo: { contains: p.q } }, { candidate: { fullName: { contains: p.q } } }] } : {}),
       };
       const [rows, total] = await Promise.all([
@@ -216,6 +222,7 @@ async function GETHandler(request: Request) {
 
     if (moduleId === "flights") {
       const where: Prisma.FlightWhereInput = {
+        ...(isSuperAdmin(session) ? {} : { passengers: { some: { file: { is: officeScope(session) } } } }),
         ...(p.q ? { OR: [{ flightNo: { contains: p.q } }, { airline: { contains: p.q } }] } : {}),
       };
       const [rows, total] = await Promise.all([
@@ -243,9 +250,10 @@ async function GETHandler(request: Request) {
     }
 
     if (moduleId === "partners") {
+      const where: Prisma.DemandWhereInput = { company: officeScope(session) };
       const [rows, total] = await Promise.all([
-        prisma.demand.findMany({ skip: p.skip, take: p.take, orderBy: { createdAt: "desc" }, include: { company: true } }),
-        prisma.demand.count(),
+        prisma.demand.findMany({ where, skip: p.skip, take: p.take, orderBy: { createdAt: "desc" }, include: { company: true } }),
+        prisma.demand.count({ where }),
       ]);
       return Response.json(
         pageResult(
@@ -320,6 +328,8 @@ async function GETHandler(request: Request) {
     }
 
     if (moduleId === "common") {
+      // Audit log is Super Admin only: "common" is not a permission module and must not inherit country-module grants.
+      if (!isSuperAdmin(session)) throw new AppError("FORBIDDEN", "Audit log access requires a Super Administrator.", 403);
       const [rows, total] = await Promise.all([
         prisma.auditLog.findMany({ skip: p.skip, take: p.take, orderBy: { createdAt: "desc" }, include: { user: true } }),
         prisma.auditLog.count(),

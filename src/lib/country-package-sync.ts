@@ -1,5 +1,7 @@
 import { prisma } from "./prisma.ts";
 
+type PackageDb = Pick<typeof prisma, "countryPackage">;
+
 export function matchesCountry(countryName: string, countryCode: string, targetStr: string): boolean {
   const cn = (countryName || "").trim().toLowerCase();
   const code = (countryCode || "").trim().toLowerCase();
@@ -14,8 +16,10 @@ export function matchesCountry(countryName: string, countryCode: string, targetS
   if (cn.includes("dubai") || code === "ae" || code === "uae") {
     return tn.includes("dubai") || tn.includes("uae") || tn.includes("emirates") || tn === "ae";
   }
-  if (cn.includes("oman") || code === "om") {
-    return tn.includes("oman") || tn === "om";
+  // Word-boundary match: a plain substring test also matches "Romania".
+  const isOman = (v: string) => /\boman\b/.test(v);
+  if (isOman(cn) || code === "om") {
+    return isOman(tn) || tn === "om";
   }
   if (cn.includes("qatar") || code === "qa") {
     return tn.includes("qatar") || tn === "qa";
@@ -24,7 +28,26 @@ export function matchesCountry(countryName: string, countryCode: string, targetS
     return tn.includes("malta") || tn === "mt";
   }
 
-  return tn.includes(cn) || cn.includes(tn);
+  // Whole-word containment only ("Saudi" vs "Saudi Arabia" style); never raw substrings like "man" in "Romania".
+  const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const [shorter, longer] = cn.length <= tn.length ? [cn, tn] : [tn, cn];
+  return shorter.length >= 4 && new RegExp(`(^|[^a-z0-9])${escape(shorter)}($|[^a-z0-9])`).test(longer);
+}
+
+// Statuses the demand PATCH/POST can set that must not be sold as a package.
+const REMOVE_PACKAGE_STATUSES = ["Expired", "Cancelled"];
+const INACTIVE_PACKAGE_STATUSES = ["Draft", "On Hold", "Completed"];
+
+/** Packages created for a demand carry an exact "[Demand: <demandNo>]" marker in their description. */
+async function findDemandPackage(demandNo: string, db: PackageDb = prisma) {
+  const marker = `[Demand: ${demandNo}]`;
+  const candidates = await db.countryPackage.findMany({
+    where: { OR: [{ description: { contains: marker } }, { description: { contains: `(${demandNo})` } }] },
+  });
+  return candidates.find((pkg) => {
+    const description = pkg.description ?? "";
+    return description.includes(marker) || description.includes(`(${demandNo})`);
+  }) ?? null;
 }
 
 /**
@@ -61,21 +84,21 @@ export async function syncDemandToCountryPackage(demandId: string) {
       `${demand.company?.name || "Company"} ${demand.profession || "Work Demand"}`
     ).trim();
 
-    // Find any existing package created for this demand
-    const existingPackage = await prisma.countryPackage.findFirst({
-      where: {
-        OR: [
-          { description: { contains: demandIdentifier } },
-          { description: { contains: demandTag } },
-        ],
-      },
-    });
+    const existingPackage = await findDemandPackage(demandIdentifier);
 
-    // If demand rate is 0 or demand is Expired / Cancelled, remove package if exists
-    if (rate <= 0 || demand.status === "Expired" || demand.status === "Cancelled") {
+    // A cleared/zero rate or an Expired/Cancelled demand must not leave a sellable package behind.
+    if (!(rate > 0) || REMOVE_PACKAGE_STATUSES.includes(demand.status)) {
       if (existingPackage) {
-        await prisma.countryPackage.delete({ where: { id: existingPackage.id } }).catch(() => {});
+        await prisma.countryPackage.delete({ where: { id: existingPackage.id } }).catch((error) => {
+          console.error(`Could not remove package for demand ${demandIdentifier}; deactivating instead.`, error);
+          return prisma.countryPackage.update({ where: { id: existingPackage.id }, data: { active: false } });
+        });
       }
+      return;
+    }
+    const sellable = !INACTIVE_PACKAGE_STATUSES.includes(demand.status);
+    if (!sellable) {
+      if (existingPackage) await prisma.countryPackage.update({ where: { id: existingPackage.id }, data: { active: false } });
       return;
     }
 
@@ -136,22 +159,17 @@ export async function syncDemandToCountryPackage(demandId: string) {
 /**
  * Removes the corresponding CountryPackage when a Demand is deleted
  */
-export async function removeDemandCountryPackage(demandNo: string) {
+export async function removeDemandCountryPackage(demandNo: string, db?: PackageDb) {
+  if (!demandNo) return;
+  // With a caller-supplied transaction client errors propagate so the demand delete rolls back too.
+  if (db) {
+    const existingPackage = await findDemandPackage(demandNo, db);
+    if (existingPackage) await db.countryPackage.delete({ where: { id: existingPackage.id } });
+    return;
+  }
   try {
-    if (!demandNo) return;
-    const demandTag = `[Demand: ${demandNo}]`;
-    const existingPackage = await prisma.countryPackage.findFirst({
-      where: {
-        OR: [
-          { description: { contains: demandNo } },
-          { description: { contains: demandTag } },
-        ],
-      },
-    });
-
-    if (existingPackage) {
-      await prisma.countryPackage.delete({ where: { id: existingPackage.id } });
-    }
+    const existingPackage = await findDemandPackage(demandNo);
+    if (existingPackage) await prisma.countryPackage.delete({ where: { id: existingPackage.id } });
   } catch (error) {
     console.error(`Failed to remove country package for demand ${demandNo}:`, error);
   }

@@ -2,6 +2,7 @@ import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("admin/master-data", GETHandler);
 export const POST = withApiAccess("admin/master-data", POSTHandler);
 import { getSession } from "@/lib/session";
+import { uniqueSuffix, withUniqueRetry } from "@/lib/id-generator";
 import { prisma } from "@/lib/prisma";
 import { AppError, errorResponse } from "@/lib/errors";
 import { z } from "zod";
@@ -50,20 +51,20 @@ async function POSTHandler(request: Request) {
     // Ensure company exists or create
     let company = await prisma.company.findFirst({ where: { name: input.companyName } });
     if (!company) {
-      company = await prisma.company.create({
+      company = await withUniqueRetry(() => prisma.company.create({
         data: {
-          code: `CMP-${Date.now().toString().slice(-4)}`,
+          code: `CMP-${uniqueSuffix(8)}`,
           name: input.companyName,
           country: input.country,
         },
-      });
+      }));
     }
+    const companyId = company.id;
 
-    const demandNo = `DEM-${Date.now().toString().slice(-6)}`;
-    const demand = await prisma.demand.create({
+    const demand = await withUniqueRetry(() => prisma.demand.create({
       data: {
-        demandNo,
-        companyId: company.id,
+        demandNo: `DEM-${uniqueSuffix(8)}`,
+        companyId,
         title: input.title,
         profession: input.profession,
         country: input.country,
@@ -71,7 +72,7 @@ async function POSTHandler(request: Request) {
         status: "ACTIVE",
       },
       include: { company: true },
-    });
+    }));
 
     await prisma.auditLog.create({
       data: {

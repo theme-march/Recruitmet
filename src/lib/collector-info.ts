@@ -1,6 +1,6 @@
 export type CollectorInfo = {
   name: string;
-  role: "Super Administrator" | "Processing Officer" | "Accounts & Cashier" | "Front Desk & Call Center";
+  role: "Super Administrator" | "Processing Officer" | "Accounts & Cashier" | "Office Operations";
   email: string;
   office: string;
 };
@@ -65,8 +65,8 @@ export function getCollectorDetails(rawCollector?: string | null): CollectorInfo
 
   if (lower.includes("fatima")) {
     return {
-      name: "Fatima Begum (Front Desk)",
-      role: "Front Desk & Call Center",
+      name: "Fatima Begum (Office Operations)",
+      role: "Office Operations",
       email: "frontdesk@orbit.com",
       office: "Dhaka Head Office",
     };

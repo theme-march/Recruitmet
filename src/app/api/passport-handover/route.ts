@@ -1,3 +1,4 @@
+import { clientSafeMessage } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
@@ -38,7 +39,7 @@ async function GETHandler(request: NextRequest) {
   } catch (error: any) {
     console.error("Failed to list passport handovers:", error);
     return NextResponse.json(
-      { error: error?.message || "Failed to list passport handovers" },
+      { error: clientSafeMessage(error, "Failed to list passport handovers") },
       { status: 500 }
     );
   }
@@ -59,8 +60,8 @@ async function POSTHandler(request: NextRequest) {
   } catch (error: any) {
     console.error("Failed to create passport handover:", error);
     return NextResponse.json(
-      { error: error?.message || "Failed to create passport handover" },
-      { status: 400 }
+      { error: clientSafeMessage(error, "Failed to create passport handover") },
+      { status: error?.status ?? 400 }
     );
   }
 }

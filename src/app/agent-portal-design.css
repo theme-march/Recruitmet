@@ -1114,3 +1114,71 @@
     background: #ffffff !important;
   }
 }
+
+/* ---- Print Roster: plain report ---- */
+.print-report { display: none; }
+@page roster { size: A4 landscape; margin: 12mm; }
+@page { margin: 12mm; }
+.print-report.print-roster { page: roster; }
+@media print {
+  html body:has(.print-report) .dashboard-exec-hero,
+  html body:has(.print-report) .dashboard-kpi-grid,
+  html body:has(.print-report) .dashboard-activity-section { display: none !important; }
+  html body .print-report {
+    display: block !important;
+    color: #000;
+    background: #fff;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  .print-report h1 { font-size: 18px; margin: 0 0 4px; border-bottom: 2px solid #000; padding-bottom: 4px; }
+  .print-report-meta,
+  .print-report-summary { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 11px; margin: 4px 0; }
+  .print-report-summary { margin-bottom: 10px; }
+  .print-report table { width: 100%; border-collapse: collapse; font-size: 10px; }
+  .print-report th,
+  .print-report td { border: 1px solid #000; padding: 4px 6px; text-align: left; vertical-align: top; }
+  .print-report th { background: #e5e5e5 !important; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .print-report .num { text-align: right; white-space: nowrap; }
+  .print-report thead { display: table-header-group; }
+  .print-report tr { break-inside: avoid; }
+  .print-report tfoot td { font-weight: 700; background: #f2f2f2 !important; }
+}
+
+/* ---- Candidate dossier print: plain report ---- */
+@media print {
+  .portal-dossier { display: block !important; max-width: none !important; padding: 0 !important; }
+  .portal-dossier > *:not(.print-report) { display: none !important; }
+  .print-report h2 { font-size: 12px; margin: 14px 0 4px; text-transform: uppercase; letter-spacing: .03em; }
+  .print-report table.kv th { width: 16%; background: #f2f2f2 !important; }
+  .print-report table { margin-bottom: 4px; }
+}
+
+/* ---- Agent statement print: plain report ---- */
+@media print {
+  .agent-profile-page { display: block !important; max-width: none !important; }
+  .agent-profile-page > *:not(.print-report) { display: none !important; }
+  .agent-profile-page .print-report table.kv th { width: 14%; background: #f2f2f2 !important; }
+}
+
+/* ---- Agent profile: candidate payment & due table ---- */
+.agent-due-table { background: #fff; border: 1px solid #e5e5ea; border-radius: 16px; padding: 0; overflow: hidden; }
+.agent-due-table-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; }
+.agent-due-table-head h3 { margin: 0; font-size: 16px; font-weight: 700; color: #0f172a; }
+.agent-due-table-head span { font-size: 12px; font-weight: 600; color: #64748b; background: #f2f2f7; padding: 4px 10px; border-radius: 12px; }
+.agent-due-table-scroll { overflow-x: auto; }
+.agent-due-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.agent-due-table th { text-align: left; padding: 10px 20px; background: #f8fafc; color: #64748b; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; border-top: 1px solid #e5e5ea; border-bottom: 1px solid #e5e5ea; white-space: nowrap; }
+.agent-due-table td { padding: 12px 20px; border-bottom: 1px solid #f1f5f9; color: #334155; }
+.agent-due-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agent-due-table .paid { color: #16a34a; font-weight: 600; }
+.agent-due-table .due { color: #dc2626; font-weight: 700; }
+.agent-due-table .empty { text-align: center; color: #64748b; padding: 28px; }
+.agent-due-table tfoot td { background: #f8fafc; font-weight: 700; color: #0f172a; border-bottom: 0; }
+@media print { .agent-due-table { display: none !important; } }
+
+/* ---- Candidate profile statement print ---- */
+@media print {
+  .file-workspace-page { display: block !important; }
+  .file-workspace-page > *:not(.print-report) { display: none !important; }
+  .file-workspace-page .print-report table.kv th { width: 14%; background: #f2f2f2 !important; }
+}

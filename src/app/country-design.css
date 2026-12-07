@@ -169,10 +169,15 @@
   font-weight: 500;
   white-space: nowrap;
 }
-.country-design-tabs > button.selected {
+.country-design-tabs > button.selected,
+.country-design-tabs button.selected,
+.country-design-tabs button[aria-pressed="true"] {
   color: white;
   background: #007aff;
+  font-weight: 600;
 }
+.country-design-tabs button { cursor: pointer; transition: background-color .15s ease, color .15s ease; }
+.country-design-tabs button:not(.selected):not([aria-pressed="true"]):hover { background: #e0e0e5; }
 .country-design-tabs > .agents-tab {
   border-radius: 10px;
   font-weight: 600;
@@ -267,6 +272,17 @@
   position: absolute;
   right: 12px;
   top: calc(50% - 5px);
+  pointer-events: none;
+}
+/* Icon-component chevrons (lucide svg) sit in the same spot as the image arrow. */
+.country-design-select > svg {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  color: #8e8e93;
   pointer-events: none;
 }
 .country-design-page-size {

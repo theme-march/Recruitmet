@@ -438,6 +438,7 @@ model ProcessingFile {
   visas          VisaProcess[]
   manpower       ManpowerProcess[]
   reprocess      ReprocessRequest[]
+  embassyBatchItems EmbassyBatchItem[]
   contractPackage Decimal?            @db.Decimal(14, 2)
   discount        Decimal?            @default(0) @db.Decimal(14, 2)
   packageTitle    String?
@@ -449,6 +450,7 @@ model ProcessingFile {
   updatedAt      DateTime            @updatedAt
 
   @@index([country, currentStage, status])
+  @@index([assignedToId, status])
 }
 
 model PassportProcess {
@@ -622,6 +624,8 @@ model Payment {
   refunds     Refund[]
 
   @@index([status, dueDate])
+  @@index([fileId, status])
+  @@index([collectedAt])
 }
 
 model PaymentItem {
@@ -821,6 +825,8 @@ model HoldReturn {
   owner           String?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+
+  @@index([fileId, status])
 }
 
 model ReprocessRequest {
@@ -937,7 +943,6 @@ model Demand {
   currency          String?
   visaQuantity      Int?
   visaRate          Decimal?         @db.Decimal(14, 2)
-  commissionPerFile Decimal?         @db.Decimal(14, 2)
   deadline          DateTime?
   expiryDate        DateTime?
   requirements      Json?
@@ -1352,4 +1357,49 @@ model PassportHandoverItem {
 
   @@index([passportNumber])
   @@index([status])
+}
+
+model EmbassyBatch {
+  id              String            @id @default(cuid())
+  batchNo         String            @unique
+  centerName      String
+  country         String            @default("Saudi Arabia")
+  submissionDate  DateTime          @default(now())
+  expectedReturn  DateTime?
+  tokenNumber     String?
+  submittedBy     String?
+  contactPhone    String?
+  status          String            @default("AT_EMBASSY")
+  candidateCount  Int               @default(0)
+  docsSummary     String?
+  remarks         String?           @db.Text
+  createdById     String?
+  items           EmbassyBatchItem[]
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([status, submissionDate])
+  @@index([country])
+}
+
+model EmbassyBatchItem {
+  id             String         @id @default(cuid())
+  batchId        String
+  batch          EmbassyBatch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  fileId         String
+  file           ProcessingFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  candidateName  String
+  passportNumber String
+  mofaNumber     String?
+  profession     String?
+  status         String         @default("SUBMITTED")
+  visaNumber     String?
+  stampedDate    DateTime?
+  returnDate     DateTime?
+  remarks        String?        @db.Text
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([batchId, status])
+  @@index([fileId])
 }

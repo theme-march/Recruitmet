@@ -2,8 +2,15 @@ import { withApiAccess } from "@/lib/api-access";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { can, isSuperAdmin } from "@/lib/authorization";
+import { can, isSuperAdmin, officeScope, processingFileDeskScope, requireFilePermission } from "@/lib/authorization";
+import { AppError } from "@/lib/errors";
+import { HOLD_STATUS_ACTIVE, HOLD_TYPE, RETURN_STATUS_RETURNED, isHoldType, isReturnType } from "@/features/exceptions/constants";
+import { Prisma } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { recordDeposit } from "@/features/payments/service";
+import { assertExceptionAllowed, placeExceptionInTx } from "@/features/exceptions/service";
+import { withUniqueRetry } from "@/lib/id-generator";
 
 const input = z.object({
   resource: z.enum([
@@ -24,9 +31,27 @@ const input = z.object({
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const required = (data: Record<string, unknown>, key: string) => {
   const value = text(data[key]);
-  if (!value) throw new Error(`${key} is required`);
+  if (!value) throw new AppError("FIELD_REQUIRED", `${key} is required`, 400);
   return value;
 };
+const toDate = (value: string, key = "date") => {
+  const result = new Date(value);
+  if (Number.isNaN(result.getTime())) throw new AppError("DATE_INVALID", `${key} is not a valid date`, 400);
+  return result;
+};
+const suffix = () => randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase();
+// Generated identifiers can still collide: retry with a fresh suffix, but only for collisions on a generated key.
+const withIdRetry = <T,>(run: () => Promise<T>, attempts = 4) => withUniqueRetry(() => run(), attempts);
+
+// Same forward-only ordering the payments service and file workflow use.
+const STAGE_ORDER = ["Passport Entry", "Medical", "Police Clearance", "Payment", "Takamul", "Mofa", "Biometrics", "Visa", "Manpower", "Flight"];
+const stageIndex = (value: string | null | undefined) => STAGE_ORDER.findIndex((stage) => stage.toLowerCase() === (value ?? "").trim().toLowerCase());
+
+async function findScopedFileByNo(session: NonNullable<Awaited<ReturnType<typeof getSession>>>, fileNo: string) {
+  const file = await prisma.processingFile.findFirst({ where: { AND: [{ fileNo }, processingFileDeskScope(session)] } });
+  if (!file) throw new AppError("NOT_FOUND", "File number not found", 404);
+  return file;
+}
 
 async function POSTHandler(request: Request) {
   const session = await getSession();
@@ -47,9 +72,9 @@ async function POSTHandler(request: Request) {
     let record: { id: string };
 
     if (resource === "lead") {
-      record = await prisma.workCall.create({
+      record = await withIdRetry(() => prisma.workCall.create({
         data: {
-          leadNo: `LEAD-${Date.now().toString().slice(-8)}`,
+          leadNo: `LEAD-${suffix()}`,
           fullName: required(data, "fullName"),
           phone: required(data, "phone"),
           alternatePhones: text(data.alternatePhone) ? [text(data.alternatePhone)] : undefined,
@@ -60,7 +85,7 @@ async function POSTHandler(request: Request) {
           purpose: text(data.purpose) || "Overseas employment",
           priority: Number(data.priority) || 3,
           status: text(data.interviewOption) || "New",
-          followUpAt: data.date ? new Date(text(data.date)) : null,
+          followUpAt: data.date ? toDate(text(data.date), "date") : null,
           notes: {
             subCategory: text(data.subCategory),
             interviewOption: text(data.interviewOption),
@@ -68,17 +93,17 @@ async function POSTHandler(request: Request) {
           },
           assignedToId: session.userId,
         },
-      });
+      }));
     } else if (resource === "candidate") {
-      record = await prisma.candidate.create({
+      record = await withIdRetry(() => { const sfx = suffix(); return prisma.candidate.create({
         data: {
-          candidateNo: `CAN-${Date.now().toString().slice(-8)}`,
-          registrationNo: `REG-${Date.now().toString().slice(-8)}`,
+          candidateNo: `CAN-${sfx}`,
+          registrationNo: `REG-${sfx}`,
           fullName: required(data, "fullName"),
           phone: required(data, "phone"),
           passportNo: text(data.passportNo) || null,
           nationalId: text(data.nationalId) || null,
-          dob: data.dateOfBirth ? new Date(text(data.dateOfBirth)) : null,
+          dob: data.dateOfBirth ? toDate(text(data.dateOfBirth), "dateOfBirth") : null,
           profession: text(data.profession),
           preferredCountry: text(data.country),
           source: text(data.source) || "Registration",
@@ -94,62 +119,84 @@ async function POSTHandler(request: Request) {
             ],
           },
         },
-      });
+      }); });
     } else if (resource === "interviewSchedule") {
       record = await prisma.interviewSchedule.create({
         data: {
           title: required(data, "title"),
           company: text(data.company) || null,
           profession: text(data.profession) || null,
-          scheduledAt: new Date(required(data, "scheduledAt")),
+          scheduledAt: toDate(required(data, "scheduledAt"), "scheduledAt"),
           venue: text(data.venue) || null,
           meetingUrl: text(data.meetingUrl) || null,
           interviewer: text(data.interviewer) || null,
-          capacity: Number(required(data, "capacity")),
+          capacity: (() => { const n = Number(required(data, "capacity")); if (!Number.isInteger(n) || n < 0) throw new AppError("FIELD_INVALID", "capacity must be a whole number", 400); return n; })(),
           instructions: text(data.instructions) || null,
           status: "Scheduled",
         },
       });
     } else if (resource === "file") {
+      const lookup = required(data, "candidate");
       const candidate = await prisma.candidate.findFirst({
         where: {
-          OR: [
-            { candidateNo: text(data.candidate) },
-            { passportNo: text(data.candidate) },
-            { phone: text(data.candidate) },
+          AND: [
+            { OR: [{ candidateNo: lookup }, { passportNo: lookup }, { phone: lookup }] },
+            officeScope(session),
           ],
         },
       });
-      if (!candidate) throw new Error("Candidate ID, passport or phone not found");
+      if (!candidate) throw new AppError("NOT_FOUND", "Candidate ID, passport or phone not found", 404);
+
+      const requestedStage = text(data.stage);
+      if (requestedStage && stageIndex(requestedStage) < 0) throw new AppError("STAGE_INVALID", `Unknown stage "${requestedStage}".`, 400);
+      const canonicalStage = requestedStage ? STAGE_ORDER[stageIndex(requestedStage)] : "";
 
       const existingFile = await prisma.processingFile.findFirst({
         where: {
-          candidateId: candidate.id,
-          status: { notIn: ["RETURNED", "CANCELLED", "ARCHIVED"] },
+          AND: [
+            { candidateId: candidate.id, status: { notIn: ["RETURNED", "CANCELLED", "ARCHIVED", "EXPIRED"] } },
+            officeScope(session),
+          ],
         },
       });
 
       if (existingFile) {
+        // Permission follows the file's real country, never the client-supplied one.
+        await requireFilePermission(session, existingFile, "Add");
         if (!isSuperAdmin(session) && existingFile.assignedToId && existingFile.assignedToId !== session.userId) {
-          throw new Error("Access Denied: This candidate file is assigned to another Processing Officer.");
+          throw new AppError("FORBIDDEN", "Access Denied: This candidate file is assigned to another Processing Officer.", 403);
         }
-        record = await prisma.processingFile.update({
-          where: { id: existingFile.id },
+        required(data, "country");
+        if (["COMPLETED", "HOLD"].includes(existingFile.status) && canonicalStage) {
+          throw new AppError("FILE_LOCKED", `A ${existingFile.status.toLowerCase()} file cannot be moved to another stage here.`, 409);
+        }
+        // Forward-only: a stage may never be moved backwards through this endpoint.
+        if (canonicalStage && stageIndex(existingFile.currentStage) >= 0 && stageIndex(canonicalStage) < stageIndex(existingFile.currentStage)) {
+          throw new AppError("STAGE_BACKWARD", "A file cannot be moved back to an earlier stage here.", 409);
+        }
+        const updated = await prisma.processingFile.updateMany({
+          where: { id: existingFile.id, status: existingFile.status },
           data: {
-            country: required(data, "country"),
-            currentStage: text(data.stage) || existingFile.currentStage,
+            // Country is never changed here, and a HOLD file must be released through the hold workflow.
+            currentStage: canonicalStage || existingFile.currentStage,
             company: text(data.company) || existingFile.company,
             profession: text(data.profession) || candidate.profession,
-            status: "ACTIVE",
+            ...(existingFile.status === "HOLD" || existingFile.status === "COMPLETED" ? {} : { status: "ACTIVE" as const }),
           },
         });
+        if (updated.count !== 1) throw new AppError("FILE_CHANGED", "The file changed while saving. Refresh and try again.", 409);
+        record = { id: existingFile.id };
       } else {
-        record = await prisma.processingFile.create({
+        const countryInput = required(data, "country");
+        const countryRow = await prisma.country.findFirst({ where: { name: countryInput } });
+        const country = countryRow?.name ?? countryInput;
+        await requireFilePermission(session, { country }, "Add");
+        record = await withIdRetry(() => prisma.processingFile.create({
           data: {
-            fileNo: `${text(data.country).slice(0, 3).toUpperCase() || "OTH"}-${Date.now().toString().slice(-8)}`,
+            fileNo: `${country.slice(0, 3).toUpperCase() || "OTH"}-${suffix()}`,
             candidateId: candidate.id,
-            country: required(data, "country"),
-            currentStage: text(data.stage) || "Passport Entry",
+            country,
+            currentStage: canonicalStage || "Passport Entry",
             company: text(data.company),
             profession: text(data.profession) || candidate.profession,
             officeId: session.user.officeId,
@@ -157,99 +204,97 @@ async function POSTHandler(request: Request) {
             status: "ACTIVE",
             workflowEvents: {
               create: {
-                stage: text(data.stage) || "Passport Entry",
+                stage: canonicalStage || "Passport Entry",
                 status: "In Progress",
                 completedBy: session.user.name,
               },
             },
           },
-        });
+        }));
       }
     } else if (resource === "payment") {
-      const file = await prisma.processingFile.findUnique({
-        where: { fileNo: required(data, "fileNo") },
-      });
-      if (!file) throw new Error("File number not found");
+      const file = await findScopedFileByNo(session, required(data, "fileNo"));
       const collectedAt = text(data.collectedAt);
-
-      record = await prisma.payment.create({
-        data: {
-          paymentNo: `PAY-${Date.now().toString().slice(-8)}`,
-          invoiceNo: text(data.invoiceNo) || `INV-${Date.now().toString().slice(-8)}`,
-          fileId: file.id,
-          candidateId: file.candidateId,
-          type: text(data.type) || "First Payment",
-          amount: Number(data.amount),
-          currency: text(data.currency) || "BDT",
-          method: text(data.method) || "Cash",
-          reference: text(data.reference),
-          dueDate: text(data.dueDate) ? new Date(text(data.dueDate)) : null,
-          collectedAt: collectedAt ? new Date(collectedAt) : new Date(),
-          collector: session.user.name,
-          note: text(data.note),
-          status: collectedAt || !text(data.dueDate) ? "PAID" : "DUE",
-        },
-      });
+      const amount = Number(data.amount);
+      if (!Number.isFinite(amount) || amount <= 0) throw new AppError("AMOUNT_INVALID", "amount must be a number greater than zero", 400);
+      const currency = (text(data.currency) || "BDT").toUpperCase();
+      if (!/^[A-Z]{3}$/.test(currency)) throw new AppError("CURRENCY_INVALID", "currency must be a 3-letter ISO code", 400);
+      // Status is decided by the payments service (collected = PAID); a client can never choose it.
+      // Uncollected/due payments are not recorded through this endpoint.
+      const requestedStatus = text(data.status).toUpperCase();
+      if ((requestedStatus && requestedStatus !== "PAID") || (text(data.dueDate) && !collectedAt)) {
+        throw new AppError("PAYMENT_NOT_COLLECTED", "Only collected payments can be recorded here. Use the payments module for dues.", 422);
+      }
+      const key = request.headers.get("idempotency-key")?.trim()
+        || createHash("sha256").update(JSON.stringify(["records", session.userId, file.id, text(data.type) || "First Payment", amount, currency, text(data.method) || "Cash", text(data.reference), collectedAt])).digest("hex");
+      record = await recordDeposit({
+        fileId: file.id,
+        type: text(data.type) || "First Payment",
+        amount,
+        currency,
+        method: text(data.method) || "Cash",
+        reference: text(data.reference) || undefined,
+        collectedAt: collectedAt ? toDate(collectedAt, "collectedAt") : undefined,
+        dueDate: text(data.dueDate) ? toDate(text(data.dueDate), "dueDate") : undefined,
+        note: text(data.note) || undefined,
+      }, key, session);
     } else if (resource === "document") {
-      const file = await prisma.processingFile.findUnique({
-        where: { fileNo: required(data, "fileNo") },
-      });
-      if (!file) throw new Error("File number not found");
+      const file = await findScopedFileByNo(session, required(data, "fileNo"));
 
-      record = await prisma.document.create({
+      record = await withIdRetry(() => prisma.document.create({
         data: {
-          documentNo: `DOC-${Date.now().toString().slice(-8)}`,
+          documentNo: `DOC-${suffix()}`,
           fileId: file.id,
           candidateId: file.candidateId,
           type: required(data, "type"),
           number: text(data.number),
           fileName: text(data.fileName),
           url: text(data.fileName),
-          issueDate: text(data.issueDate) ? new Date(text(data.issueDate)) : null,
-          expiryDate: data.date ? new Date(text(data.date)) : null,
+          issueDate: text(data.issueDate) ? toDate(text(data.issueDate), "issueDate") : null,
+          expiryDate: data.date ? toDate(text(data.date), "date") : null,
           remarks: text(data.remarks),
           status: "UPLOADED",
         },
-      });
+      }));
     } else if (resource === "flight") {
       record = await prisma.flight.create({
         data: {
           flightNo: required(data, "flightNo"),
           airline: required(data, "airline"),
           pnr: text(data.pnr),
-          departureAt: new Date(required(data, "date")),
-          arrivalAt: text(data.arrivalAt) ? new Date(text(data.arrivalAt)) : null,
+          departureAt: toDate(required(data, "date"), "date"),
+          arrivalAt: text(data.arrivalAt) ? toDate(text(data.arrivalAt), "arrivalAt") : null,
           departureAirport: text(data.from) || "DAC",
           destination: required(data, "country"),
           status: "Scheduled",
         },
       });
     } else if (resource === "exception") {
-      const file = await prisma.processingFile.findUnique({
-        where: { fileNo: required(data, "fileNo") },
-      });
-      if (!file) throw new Error("File number not found");
-      const kind = text(data.type) || "Hold";
+      const file = await findScopedFileByNo(session, required(data, "fileNo"));
+      const rawKind = text(data.type) || HOLD_TYPE;
+      if (!isHoldType(rawKind) && !isReturnType(rawKind)) throw new AppError("TYPE_INVALID", "type must be Hold or Return", 400);
+      const isReturn = isReturnType(rawKind);
+      assertExceptionAllowed(file, isReturn ? "Return" : "Hold");
+      if (!(await can(session, "exceptions", isReturn ? "Return" : "Hold"))) {
+        throw new AppError("FORBIDDEN", `${isReturn ? "Return" : "Hold"} permission is required.`, 403);
+      }
+      const financialImpact = text(data.financialImpact) ? Number(data.financialImpact) : null;
+      if (financialImpact !== null && !Number.isFinite(financialImpact)) throw new AppError("FIELD_INVALID", "financialImpact must be a number", 400);
+      const reason = required(data, "reason");
 
       record = await prisma.$transaction(async (tx) => {
-        const entry = await tx.holdReturn.create({
-          data: {
-            fileId: file.id,
-            type: kind.toUpperCase(),
-            previousStage: file.currentStage,
-            reason: required(data, "reason"),
-            expectedRelease: text(data.expectedRelease) ? new Date(text(data.expectedRelease)) : null,
-            financialImpact: text(data.financialImpact) ? Number(data.financialImpact) : null,
-            note: text(data.note),
-            status: kind === "Return" ? "Returned" : "On Hold",
-            owner: session.user.name,
-          },
-        });
-        await tx.processingFile.update({
-          where: { id: file.id },
-          data: { status: kind === "Return" ? "RETURNED" : "HOLD" },
-        });
-        return entry;
+        // Re-read under the transaction so a concurrent hold/return cannot be applied twice.
+        const fresh = await tx.processingFile.findFirst({ where: { AND: [{ id: file.id }, officeScope(session)] } });
+        if (!fresh) throw new AppError("NOT_FOUND", "File number not found", 404);
+        return placeExceptionInTx(tx, fresh, {
+          type: isReturn ? "Return" : "Hold",
+          reason,
+          note: text(data.note),
+          expectedRelease: text(data.expectedRelease) ? toDate(text(data.expectedRelease), "expectedRelease") : null,
+          financialImpact,
+          owner: session.user.name,
+          status: isReturn ? RETURN_STATUS_RETURNED : HOLD_STATUS_ACTIVE,
+        }, session);
       });
     } else if (resource === "notification") {
       record = await prisma.notification.create({
@@ -301,10 +346,11 @@ async function POSTHandler(request: Request) {
 
     return NextResponse.json({ ok: true, id: record.id }, { status: 201 });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unable to create record" },
-      { status: 400 }
-    );
+    if (error instanceof AppError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    console.error("[records POST]", error);
+    return NextResponse.json({ error: "Unable to create record" }, { status: 400 });
   }
 }
 

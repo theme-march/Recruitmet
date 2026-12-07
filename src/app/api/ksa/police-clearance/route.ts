@@ -29,24 +29,6 @@ async function GETHandler(request: Request) {
       },
     });
 
-    for (const file of files) {
-      if (!file.police.length) {
-        const pcc = await prisma.policeClearance.create({
-          data: {
-            fileId: file.id,
-            applicationNumber: `PCC-${file.fileNo}`,
-            applicationDate: new Date(),
-            issueDate: new Date(),
-            expiryDate: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
-            result: "Clear / Verified",
-            status: "Approved",
-            certificateKey: `CERT-PCC-${file.candidate.candidateNo}`,
-          },
-        }).catch(() => null);
-        if (pcc) file.police.push(pcc);
-      }
-    }
-
     const rows = files.flatMap((file) => {
       const police = file.police[0];
       const fallbackPassport = file.candidate.calls[0]?.notes && typeof file.candidate.calls[0].notes === "object" && !Array.isArray(file.candidate.calls[0].notes) ? String(((file.candidate.calls[0].notes as Record<string, unknown>).passport as Record<string, unknown>)?.passportNumber || "") : "";
@@ -87,21 +69,29 @@ async function POSTHandler(request: Request) {
     if (!(await can(session, "ksa", "Create"))) throw new AppError("FORBIDDEN", "Create permission is required.", 403);
 
     const body = await request.json();
-    const { fileId, applicationNumber, applicationDate, issueDate, expiryDate, result, status } = body;
+    const { fileId, applicationNumber, applicationDate, issueDate, expiryDate, result, status, certificateKey } = body ?? {};
+    if (typeof fileId !== "string" || !fileId) throw new AppError("FIELD_REQUIRED", "fileId is required.", 422);
 
-    const file = await prisma.processingFile.findUnique({ where: { id: fileId }, include: { candidate: true } });
+    // Result, status and dates must come from the caller; nothing is fabricated.
+    const missing = ["result", "status", "applicationDate", "issueDate", "expiryDate"].filter((key) => !String((body ?? {})[key] ?? "").trim());
+    if (missing.length) throw new AppError("FIELD_REQUIRED", `${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} required.`, 422);
+    const parse = (value: unknown, key: string) => { const d = new Date(String(value)); if (Number.isNaN(d.getTime())) throw new AppError("DATE_INVALID", `${key} is not a valid date.`, 422); return d; };
+
+    const file = await prisma.processingFile.findFirst({
+      where: { AND: [{ id: fileId }, processingFileDeskScope(session), { country: { contains: "Saudi" } }] },
+    });
     if (!file) throw new AppError("NOT_FOUND", "File not found.", 404);
 
     const pcc = await prisma.policeClearance.create({
       data: {
         fileId: file.id,
         applicationNumber: applicationNumber || `PCC-${file.fileNo}`,
-        applicationDate: applicationDate ? new Date(applicationDate) : new Date(),
-        issueDate: issueDate ? new Date(issueDate) : new Date(),
-        expiryDate: expiryDate ? new Date(expiryDate) : new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
-        result: result || "Clear / Verified",
-        status: status || "Approved",
-        certificateKey: `CERT-PCC-${file.candidate.candidateNo}`,
+        applicationDate: parse(applicationDate, "applicationDate"),
+        issueDate: parse(issueDate, "issueDate"),
+        expiryDate: parse(expiryDate, "expiryDate"),
+        result: String(result).trim(),
+        status: String(status).trim(),
+        certificateKey: typeof certificateKey === "string" && certificateKey.trim() ? certificateKey.trim() : null,
       },
     });
 

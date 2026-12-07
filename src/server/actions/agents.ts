@@ -6,11 +6,12 @@ import { requirePermission, requireSuperAdmin } from "@/lib/authorization";
 import { assertPortalEmailAvailable } from "@/lib/agent-portal-account";
 import { getSession } from "@/lib/session";
 import bcrypt from "bcryptjs";
+import { generateStrongPassword, withUniqueRetry } from "@/lib/id-generator";
+import { nextAgentCode } from "@/lib/agent-code";
 import type { ServerActionResult } from "./files";
 
 export type CreateAgentInput = {
   name: string;
-  code?: string;
   contactPerson?: string;
   phone: string;
   email?: string;
@@ -28,7 +29,7 @@ export type CreateAgentInput = {
  */
 export async function createAgentAction(
   input: CreateAgentInput
-): Promise<ServerActionResult<{ id: string; code: string; name: string }>> {
+): Promise<ServerActionResult<{ id: string; code: string; name: string; generatedPortalPassword?: string }>> {
   try {
     const session = await getSession();
     if (!session) {
@@ -44,15 +45,14 @@ export async function createAgentAction(
       return { success: false, error: "A valid phone number is required." };
     }
 
-    // Auto-generate code if missing
-    let code = (input.code || "").trim();
-    if (!code) {
-      const count = await prisma.agent.count();
-      code = `AGT-${String(count + 101).padStart(3, "0")}`;
+    if (input.portalPassword?.trim() && input.portalPassword.trim().length < 10) {
+      return { success: false, error: "Portal password must be at least 10 characters." };
     }
 
     if (input.enablePortalLogin && (input.portalEmail || input.email)) await assertPortalEmailAvailable(input.portalEmail || input.email!);
-    const agent = await prisma.agent.create({
+    const agent = await withUniqueRetry(async () => {
+      const code = nextAgentCode(await prisma.agent.findMany({ select: { code: true } }));
+      return prisma.agent.create({
       data: {
         code,
         name: input.name.trim(),
@@ -65,13 +65,18 @@ export async function createAgentAction(
         commissionRule: { agentNotes: [], documents: [] },
         agreementKey: input.agreementKey?.trim() || `AGR-${code}`,
       },
+      });
     });
+    const code = agent.code;
+    let generatedPortalPassword: string | undefined;
 
     // Portal login provisioning
     if (input.enablePortalLogin) {
       const loginEmail = (input.portalEmail || input.email || "").trim().toLowerCase();
       if (loginEmail) {
-        const rawPassword = input.portalPassword?.trim() || "Agent@2026";
+        const providedPassword = input.portalPassword?.trim();
+        const rawPassword = providedPassword || generateStrongPassword();
+        if (!providedPassword) generatedPortalPassword = rawPassword;
         const passwordHash = await bcrypt.hash(rawPassword, 10);
         const username = `agt_${code.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
 
@@ -92,8 +97,8 @@ export async function createAgentAction(
           update: {
             name: agent.name,
             username,
-            passwordHash,
-            status: input.status === "Active" ? "ACTIVE" : "INACTIVE",
+            ...(providedPassword ? { passwordHash } : {}),
+            status: (input.status ?? "Active") === "Active" ? "ACTIVE" : "INACTIVE",
             roleId: agentRole.id,
             agentId: agent.id,
           },
@@ -102,7 +107,7 @@ export async function createAgentAction(
             email: loginEmail,
             username,
             passwordHash,
-            status: input.status === "Active" ? "ACTIVE" : "INACTIVE",
+            status: (input.status ?? "Active") === "Active" ? "ACTIVE" : "INACTIVE",
             roleId: agentRole.id,
             agentId: agent.id,
           },
@@ -117,7 +122,7 @@ export async function createAgentAction(
 
     return {
       success: true,
-      data: { id: agent.id, code: agent.code, name: agent.name },
+      data: { id: agent.id, code: agent.code, name: agent.name, ...(generatedPortalPassword ? { generatedPortalPassword } : {}) },
       message: `Agent "${agent.name}" (${agent.code}) registered successfully.`,
     };
   } catch (err: unknown) {

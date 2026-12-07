@@ -138,7 +138,6 @@ export async function POST(request: Request) {
 
     const response = NextResponse.json({
       ok: true,
-      token,
       user: {
         name: user.name,
         role: user.role.name,
@@ -146,6 +145,7 @@ export async function POST(request: Request) {
       },
     });
 
+    response.cookies.delete("orbit_impersonator");
     response.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: "lax",

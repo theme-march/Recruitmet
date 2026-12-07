@@ -6,8 +6,8 @@ export const paymentCreateSchema = z
     fileId: z.string().min(10),
     type: z.enum(["First Payment", "Second Payment", "Adjustment"]),
     amount: moneySchema,
-    currency: z.string().length(3).default("BDT"),
-    method: z.string().min(2).max(50),
+    currency: z.string().trim().length(3).transform(v => v.toUpperCase()).pipe(z.literal("BDT", { message: "Only BDT payments are supported; no exchange rate is configured." })).default("BDT"),
+    method: z.string().trim().min(2).max(50),
     transactionNumber: z.string().min(3).max(100),
     dueDate: z.coerce.date().optional(),
     note: z.string().max(1000).optional(),
@@ -34,7 +34,7 @@ export const paymentCreateSchema = z
 
 export const refundSchema = z.object({
   amount: moneySchema,
-  reason: z.string().min(3).max(500),
-  method: z.string().min(2).max(50),
-  transactionRef: z.string().min(3).max(100),
+  reason: z.string().trim().min(3).max(500),
+  method: z.string().trim().min(2).max(50),
+  transactionRef: z.string().trim().min(3).max(100),
 });

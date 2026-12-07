@@ -2,7 +2,8 @@ import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("demands/[id]", GETHandler);
 export const PATCH = withApiAccess("demands/[id]", PATCHHandler);
 export const DELETE = withApiAccess("demands/[id]", DELETEHandler);
-import { can } from "@/lib/authorization";
+import { can, officeScope, requireSuperAdmin } from "@/lib/authorization";
+import { randomUUID } from "node:crypto";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -15,8 +16,8 @@ async function GETHandler(request: Request, { params }: { params: Promise<{ id: 
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
 
     const { id } = await params;
-    const demand = await prisma.demand.findUnique({
-      where: { id },
+    const demand = await prisma.demand.findFirst({
+      where: { id, company: officeScope(session) },
       include: {
         company: { include: { office: true } },
         processingFiles: { include: { candidate: true }, take: 10 },
@@ -34,42 +35,65 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-    if (!(await can(session, "office-vendor", "Update"))) {
-      throw new AppError("FORBIDDEN", "Permission required to edit Works & Demands. Please contact a Super Administrator.", 403);
-    }
+    requireSuperAdmin(session);
 
     const { id } = await params;
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError("BODY_INVALID", "A JSON object body is required.", 422);
 
-    const existing = await prisma.demand.findUnique({ where: { id } });
+    const existing = await prisma.demand.findFirst({ where: { id, company: officeScope(session) } });
     if (!existing) throw new AppError("NOT_FOUND", "Demand not found.", 404);
 
-    const prevReq = (existing.requirements ?? {}) as Record<string, unknown>;
-    const updatedSaleQty = body.saleVisaQuantity !== undefined ? Number(body.saleVisaQuantity) : Number(prevReq.saleVisaQuantity ?? 0);
-    const updatedVisaQty = body.visaQuantity !== undefined ? Number(body.visaQuantity) : (existing.visaQuantity ?? existing.quantity);
-
-    let calculatedStatus = "Approved";
-    if (body.deadline && new Date(body.deadline) < new Date()) {
-      calculatedStatus = "Expired";
-    } else if (updatedSaleQty >= updatedVisaQty && updatedVisaQty > 0) {
-      calculatedStatus = "Completed";
-    } else if (updatedSaleQty > 0) {
-      calculatedStatus = "Active";
+    if (body.country !== undefined && String(body.country).trim().toLowerCase() !== existing.country.toLowerCase()) {
+      const activeCountries = await prisma.country.findMany({ where: { active: true }, select: { name: true } });
+      if (!activeCountries.some((c) => c.name.toLowerCase() === String(body.country).trim().toLowerCase()))
+        throw new AppError("COUNTRY_INACTIVE", "Select an active country from Country Setup.", 422);
     }
-    const finalStatus = body.status ? String(body.status) : calculatedStatus;
+
+    const num = (key: string) => {
+      if (body[key] === undefined) return undefined;
+      const value = Number(body[key]);
+      if (body[key] === null || body[key] === "" || !Number.isFinite(value) || value < 0)
+        throw new AppError("NUMBER_INVALID", `${key} must be a valid non-negative number.`, 422);
+      return value;
+    };
+    const visaQtyInput = num("visaQuantity");
+    const saleQtyInput = num("saleVisaQuantity");
+    const salaryInput = num("salary");
+    const visaRateInput = num("visaRate");
+    let deadlineInput: Date | null | undefined = undefined;
+    if (body.deadline !== undefined) {
+      if (body.deadline) {
+        deadlineInput = new Date(body.deadline);
+        if (Number.isNaN(deadlineInput.getTime())) throw new AppError("DEADLINE_INVALID", "Deadline must be a valid date.", 422);
+      } else deadlineInput = null;
+    }
+    const knownStatuses = ["Draft", "Approved", "Active", "Completed", "Expired", "On Hold"];
+    if (body.status && !knownStatuses.includes(String(body.status)))
+      throw new AppError("STATUS_INVALID", `status must be one of: ${knownStatuses.join(", ")}.`, 422);
+
+    const prevReq = (existing.requirements ?? {}) as Record<string, unknown>;
+    const updatedSaleQty = saleQtyInput !== undefined ? saleQtyInput : Number(prevReq.saleVisaQuantity ?? 0);
+    const updatedVisaQty = visaQtyInput !== undefined ? visaQtyInput : (existing.visaQuantity ?? existing.quantity);
+    if ((saleQtyInput !== undefined || visaQtyInput !== undefined) && updatedSaleQty > updatedVisaQty)
+      throw new AppError("QUANTITY_INVALID", "Assigned quantity cannot exceed visa quantity.", 422);
+
+    // Visa quota / deadline no longer drive status: keep what the user chose.
+    const finalStatus = body.status ? String(body.status) : existing.status;
 
     let companyIdToUpdate: string | undefined = undefined;
     if (body.companyName && typeof body.companyName === "string" && body.companyName.trim()) {
       const cName = body.companyName.trim();
       let matchedComp = await prisma.company.findFirst({
-        where: { name: cName },
+        where: { AND: [{ name: cName }, officeScope(session)] },
       });
       if (!matchedComp) {
         matchedComp = await prisma.company.create({
           data: {
-            code: `CMP-${Date.now().toString().slice(-4)}`,
+            code: `CMP-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`,
             name: cName,
             country: body.country ? String(body.country).trim() : existing.country,
+            officeId: session.user.officeId ?? null,
           },
         });
       }
@@ -82,12 +106,13 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         companyId: companyIdToUpdate,
         country: body.country !== undefined ? String(body.country).trim() : undefined,
         profession: body.profession !== undefined ? body.profession : undefined,
-        visaQuantity: body.visaQuantity !== undefined ? Number(body.visaQuantity) : undefined,
+        visaQuantity: visaQtyInput,
+        // Keep the legacy quantity column in step with the visa quantity.
+        quantity: visaQtyInput,
         assignedQuantity: updatedSaleQty,
-        salary: body.salary !== undefined ? Number(body.salary) : undefined,
-        visaRate: body.visaRate !== undefined ? Number(body.visaRate) : undefined,
-        commissionPerFile: body.commissionPerFile !== undefined ? Number(body.commissionPerFile) : undefined,
-        deadline: body.deadline !== undefined ? (body.deadline ? new Date(body.deadline) : null) : undefined,
+        salary: salaryInput,
+        visaRate: visaRateInput,
+        deadline: deadlineInput,
         status: finalStatus,
         requirements: {
           ...prevReq,
@@ -112,16 +137,19 @@ async function DELETEHandler(request: Request, { params }: { params: Promise<{ i
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-    if (!(await can(session, "office-vendor", "Delete"))) {
-      throw new AppError("FORBIDDEN", "Permission required to delete Works & Demands. Please contact a Super Administrator.", 403);
-    }
+    requireSuperAdmin(session);
 
     const { id } = await params;
-    const existing = await prisma.demand.findUnique({ where: { id } });
-    if (existing) {
-      await removeDemandCountryPackage(existing.demandNo);
-    }
-    await prisma.demand.delete({ where: { id } });
+    const existing = await prisma.demand.findFirst({ where: { id, company: officeScope(session) } });
+    if (!existing) throw new AppError("NOT_FOUND", "Demand not found.", 404);
+    const linkedFiles = await prisma.processingFile.count({ where: { demandId: id } });
+    if (linkedFiles > 0)
+      throw new AppError("DEMAND_IN_USE", `This work category is linked to ${linkedFiles} candidate file(s) and cannot be deleted.`, 409);
+    // Delete the demand first so an FK failure cannot orphan it from its country package.
+    await prisma.$transaction(async (tx) => {
+      await tx.demand.delete({ where: { id } });
+      await removeDemandCountryPackage(existing.demandNo, tx);
+    });
 
     return Response.json({ ok: true, message: "Demand deleted successfully!" });
   } catch (error) {

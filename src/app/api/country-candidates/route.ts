@@ -1,5 +1,7 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("country-candidates", GETHandler);
+import { RecordStatus } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -21,6 +23,7 @@ async function GETHandler(request: Request) {
     const officerId = searchParams.get("officer") || "";
     const desk = searchParams.get("desk") || ""; // 'my' | 'unassigned' | 'all'
     const agent = searchParams.get("agent") || "";
+    const category = (searchParams.get("category") || "").trim();
     const page = Math.max(1, Number(searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(5, Number(searchParams.get("pageSize")) || 20));
 
@@ -41,7 +44,14 @@ async function GETHandler(request: Request) {
     }
 
     if (status && status !== "all") {
-      andClauses.push({ status: status });
+      if (!Object.values(RecordStatus).includes(status as RecordStatus)) {
+        throw new AppError("VALIDATION_ERROR", "Invalid status filter.", 422);
+      }
+      andClauses.push({ status: status as RecordStatus });
+    }
+
+    if (category && category !== "all") {
+      andClauses.push({ profession: category });
     }
 
     if (isProcessingOfficer) {
@@ -116,7 +126,7 @@ async function GETHandler(request: Request) {
       where.AND = andClauses;
     }
 
-    const [files, officers, agents, rawStats, paymentTotals] = await Promise.all([
+    const [files, officers, agents, rawStats, paymentTotals, categoryRows] = await Promise.all([
       prisma.processingFile.findMany({
         where,
         orderBy: { updatedAt: "desc" },
@@ -206,17 +216,22 @@ async function GETHandler(request: Request) {
           candidate: { select: { source: true } },
         },
       }),
-      // Sum in the database instead of transferring every payment twice.
-      prisma.payment.groupBy({
-        by: ["fileId"],
-        where: { file: { is: where } },
-        _sum: { amount: true },
+      // Read refunds with each payment so the country ledger uses the same net balance.
+      prisma.payment.findMany({
+        where: { file: { is: where }, status: { in: ["PAID", "PARTIAL", "REFUNDED"] }, currency: "BDT" },
+        select: { fileId: true, amount: true, status: true, refunds: { select: { amount: true, status: true } } },
+      }),
+      // Work categories present in this country's files (before the category filter itself), for the filter dropdown.
+      prisma.processingFile.findMany({
+        where: { ...scope, ...countryWhere },
+        distinct: ["profession"],
+        select: { profession: true },
+        orderBy: { profession: "asc" },
       }),
     ]);
     const total = rawStats.length;
-    const paidByFile = new Map(paymentTotals.map((payment) => [
-      payment.fileId, Number(payment._sum.amount ?? 0),
-    ]));
+    const paidByFile = new Map<string | null, number>();
+    for (const payment of paymentTotals) paidByFile.set(payment.fileId, roundMoney((paidByFile.get(payment.fileId) || 0) + ledgerTotals([payment]).netPaid));
 
     // KPI Metrics calculation
     let totalDeposited = 0;
@@ -301,7 +316,7 @@ async function GETHandler(request: Request) {
       const paid = paidByFile.get(file.id) ?? 0;
       const rawGross = (file as any).contractPackage !== null && (file as any).contractPackage !== undefined
         ? Number((file as any).contractPackage)
-        : (/dubai/i.test(file.country) ? 300000 : 350000);
+        : 0;
       const rawDisc = Number((file as any).discount || 0);
       const totalCost = Math.max(0, rawGross - rawDisc);
       const balance = Math.max(0, totalCost - paid);
@@ -364,6 +379,7 @@ async function GETHandler(request: Request) {
         totalDeposited,
       },
       filters: {
+        categories: categoryRows.map((r) => (r.profession ?? "").trim()).filter(Boolean),
         officers,
         accountants: officers.filter((u) => (u.role?.name || "").toLowerCase().includes("account") || (u.role?.name || "").toLowerCase().includes("cashier")),
         managers: officers.filter((u) => !(u.role?.name || "").toLowerCase().includes("account")),

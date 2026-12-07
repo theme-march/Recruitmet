@@ -1,0 +1,9 @@
+.email-setup-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: 20px; align-items: start; }
+.email-setup-stack { display: grid; gap: 16px; min-width: 0; }
+.email-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+.email-span-2 { grid-column: span 2; }
+.email-test-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.email-test-row input { flex: 1; min-width: 220px; padding: 10px 12px; border: 1px solid #e5e5ea; border-radius: 10px; font: inherit; }
+@media (max-width: 700px) { .email-grid-3 { grid-template-columns: 1fr !important; } .email-span-2 { grid-column: auto; } }
+.email-compose { position: sticky; top: 20px; }
+@media (max-width: 1000px) { .email-setup-layout { grid-template-columns: 1fr; } .email-compose { position: static; } }

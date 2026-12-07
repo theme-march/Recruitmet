@@ -1,4 +1,14 @@
 "use client";
+import { ledgerTotals, paymentAmounts } from "@/lib/payment-calculations";
+import { buildPaymentReceipts } from "@/lib/payment-receipts";
+
+import "./candidate-complete-dossier.css";
+import { CandidateCompleteDossier } from "@/components/modules/candidate-complete-dossier";
+import { FlightRouteFields } from "@/components/modules/flight-route-fields";
+import { confirmAction } from "@/components/ui/confirm-dialog";
+import { PassportPhotoDialog } from "@/components/modals/passport-photo-dialog";
+import { isPassportPhotoStage } from "@/lib/passport-photo";
+import { selectPackageForCategory } from "@/lib/package-selection";
 import { PaymentTransactionHistory } from "@/components/modules/payment-transaction-history";
 import { WorkflowRecordHistory } from "@/components/modules/workflow-record-history";
 import { hydrateStageRecordForm } from "@/components/modules/workflow-record-editor";
@@ -73,7 +83,8 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useMemo } from "react";
 import { toast } from "sonner";
 import { CandidateProfileImageField } from "@/components/modules/candidate-profile-image-field";
-import { MoneyReceiptModal, type ReceiptData, type ReceiptItem, cleanPaymentType } from "@/components/modals/money-receipt-modal";
+import { MoneyReceiptModal, type ReceiptData, cleanPaymentType } from "@/components/modals/money-receipt-modal";
+import { renameUpload } from "@/lib/upload-name";
 import { DocumentViewerModal, type DocumentViewerData } from "@/components/modals/document-viewer-modal";
 import { TransferHistoryModal } from "@/components/modules/transfer-history-modal";
 import {
@@ -83,8 +94,9 @@ import {
   getCountryFlagEmoji,
 } from "@/lib/country-pipeline";
 import { parseStageDescription } from "@/components/modules/country-pipeline-detail";
+import { PAYMENT_METHODS } from "@/lib/payment-methods";
 
-type ProcessingFileData = {
+export type ProcessingFileData = {
   stageHistory?: WorkflowHistory;
   id: string;
   fileNo: string;
@@ -132,10 +144,16 @@ type ProcessingFileData = {
       leadNo: string;
       fullName: string;
       phone: string;
+      country?: string;
+      workCategory?: string;
+      source?: string;
+      alternatePhones?: string[];
+      notes?: unknown;
+      updatedAt?: string;
       purpose?: string;
       priority: number;
       status: string;
-      assignedTo?: { id: string; name: string };
+      assignedTo?: { id: string; name: string; phone?: string };
       createdAt: string;
       followUps?: Array<{ id: string; dueAt: string; purpose: string; status: string; note?: string }>;
       callRecords?: Array<{ id: string; startedAt: string; durationSec?: number; outcome: string; note?: string }>;
@@ -289,6 +307,25 @@ type ProcessingFileData = {
     reason?: string;
     createdAt: string;
   }>;
+  embassyBatchItems?: Array<{
+    id: string;
+    batchId: string;
+    status: string;
+    visaNumber?: string;
+    stampedDate?: string;
+    returnDate?: string;
+    remarks?: string;
+    createdAt?: string;
+    batch?: {
+      id?: string;
+      batchNo: string;
+      centerName: string;
+      country?: string;
+      submissionDate?: string;
+      tokenNumber?: string;
+      remarks?: string;
+    };
+  }>;
   documents?: Array<{
     id: string;
     type: string;
@@ -410,7 +447,9 @@ function FileUploadField({
   fileId,
   canScan,
   onScanBusy,
+  passportPhoto = false,
 }: {
+  passportPhoto?: boolean;
   label: string;
   category: string;
   attachedFile?: { url: string; fileName: string; size: string };
@@ -424,6 +463,8 @@ function FileUploadField({
   const inputRef = useRef<HTMLInputElement>(null);
   const selectedFile = useRef<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [pendingPhoto, setPendingPhoto] = useState<File | null>(null);
+  useEffect(() => () => onScanBusy(false), [onScanBusy]);
   const { scan, scanning, notice } = useWorkflowDocumentOCR(fileId, onScanBusy);
   const selectFile = async (file: File) => {
     if (!canScan || scanning || uploading) return;
@@ -431,12 +472,21 @@ function FileUploadField({
       toast.error("Choose a JPG, PNG, WebP, or PDF document up to 10MB.");
       return;
     }
+    if (passportPhoto) {
+      if (!file.type.startsWith("image/")) { toast.error("Choose a JPG, PNG or WebP photo."); return; }
+      setPendingPhoto(file);
+      onScanBusy(true);
+      return;
+    }
+    await attachFile(file);
+  };
+  const attachFile = async (file: File) => {
     const form = inputRef.current?.form || null;
     setUploading(true); onScanBusy(true);
     try {
       await onFileSelect(file);
       selectedFile.current = file;
-      if (form?.isConnected) await scan(file, form);
+      if (!passportPhoto && form?.isConnected) await scan(file, form);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Document upload failed. Please retry.");
     } finally { setUploading(false); onScanBusy(false); }
@@ -444,11 +494,14 @@ function FileUploadField({
 
   return (
     <div className="file-upload-field">
+      {pendingPhoto && <PassportPhotoDialog file={pendingPhoto}
+        onCancel={() => { setPendingPhoto(null); onScanBusy(false); }}
+        onConfirm={async photo => { setPendingPhoto(null); await attachFile(photo); }} /> }
       <div className="file-upload-header">
         <span className="file-upload-label">
           <Paperclip size={14} className="text-indigo-600" /> {label}
         </span>
-        <span className="file-upload-hint">PDF, JPG, PNG, WebP (Max 10MB)</span>
+        <span className="file-upload-hint">{passportPhoto ? "JPG, PNG, WebP (Max 10MB)" : "PDF, JPG, PNG, WebP (Max 10MB)"}</span>
       </div>
 
       {attachedFile ? (
@@ -465,7 +518,7 @@ function FileUploadField({
             </div>
           </div>
           <div className="file-actions-row">
-            <button data-action-ui="primary" data-action-size="compact" type="button" disabled={scanning || !canScan} onClick={async () => {
+            {!passportPhoto && <button data-action-ui="primary" data-action-size="compact" type="button" disabled={scanning || !canScan} onClick={async () => {
               setUploading(true); onScanBusy(true);
               try {
                 let file = selectedFile.current;
@@ -480,7 +533,7 @@ function FileUploadField({
               finally { setUploading(false); onScanBusy(false); }
             }}>
               {scanning ? <Loader2 size={14} className="animate-spin" /> : <ScanText size={14} />} {scanning ? "Scanning..." : "OCR Auto-fill"}
-            </button>
+            </button>}
             <button data-action-ui="secondary" data-action-size="compact" type="button" className="btn-file-view" onClick={onPreview}>
               <Eye size={14} /> View File
             </button>
@@ -504,8 +557,8 @@ function FileUploadField({
               <UploadCloud size={20} className="text-indigo-500" />
             </div>
             <div className="dropzone-text">
-              <strong>Click to upload or drag &amp; drop document scan</strong>
-              <span>Upload a document to automatically fill this stage’s form</span>
+              <strong>{passportPhoto ? "Click to upload or drag & drop photo" : "Click to upload or drag & drop document scan"}</strong>
+              <span>{passportPhoto ? "Choose whether to keep the original or make it passport size" : "Upload a document to automatically fill this stage’s form"}</span>
             </div>
             <span data-action-ui="secondary" data-action-size="normal" className="btn-browse-file">Browse File</span>
           </div>
@@ -513,12 +566,12 @@ function FileUploadField({
       )}
 
       <p role="status" aria-live="polite" style={{ margin: "10px 0", fontSize: "13px", color: "var(--muted)" }}>
-        {uploading && !scanning ? "Uploading document..." : scanning ? "Scanning document and extracting form details..." : notice || "OCR fills matching fields. Review extracted details before saving."}
+        {uploading && !scanning ? "Uploading document..." : scanning ? "Scanning document and extracting form details..." : passportPhoto ? "Choose a photo, then save this stage to store it." : notice || "OCR fills matching fields. Review extracted details before saving."}
       </p>
       <input
         ref={inputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,application/pdf"
+        accept={passportPhoto ? "image/jpeg,image/png,image/webp" : "image/jpeg,image/png,image/webp,application/pdf"}
         disabled={scanning || !canScan}
         style={{ display: "none" }}
         onChange={(e) => {
@@ -529,6 +582,21 @@ function FileUploadField({
       />
     </div>
   );
+}
+
+// wa.me needs international digits only; Bangladeshi local numbers (01XXXXXXXXX) get the 880 country code.
+function whatsappDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  return /^01\d{9}$/.test(digits) ? `88${digits}` : digits;
+}
+
+// Whole years between an ISO date (YYYY-MM-DD) and today, by calendar comparison.
+function ageFromISODate(dateStr: string): number {
+  const [y, m, d] = dateStr.slice(0, 10).split("-").map(Number);
+  const now = new Date();
+  let age = now.getFullYear() - y;
+  if (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) age -= 1;
+  return age;
 }
 
 function isValidISODate(dateStr?: string | null): boolean {
@@ -942,6 +1010,111 @@ function BiometricStageCard({
   );
 }
 
+
+// ---- Workflow stage form validation -------------------------------------
+const textOf = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
+const dateOf = (v: unknown) => {
+  const t = textOf(v);
+  if (!t) return null;
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? undefined : d; // undefined = not a real date
+};
+
+/** Returns a list of human-readable problems; empty list means the stage form is valid. */
+function validateStagePayload(action: string, payload: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
+  const required = (key: string, label: string) => { if (!textOf(payload[key])) errors.push(`${label} is required.`); };
+  const date = (key: string, label: string, opts: { notFuture?: boolean } = {}) => {
+    const d = dateOf(payload[key]);
+    if (d === undefined) errors.push(`${label} is not a valid date.`);
+    else if (d && opts.notFuture && d > endOfToday) errors.push(`${label} cannot be in the future.`);
+    return d;
+  };
+  const after = (startKey: string, endKey: string, startLabel: string, endLabel: string, allowSame = false) => {
+    const a = dateOf(payload[startKey]), b = dateOf(payload[endKey]);
+    if (a && b && (allowSame ? b < a : b <= a)) errors.push(`${endLabel} must be ${allowSame ? "on or " : ""}after ${startLabel}.`);
+  };
+  const pattern = (key: string, label: string, re: RegExp, hint: string) => {
+    const v = textOf(payload[key]);
+    if (v && !re.test(v)) errors.push(`${label} ${hint}.`);
+  };
+
+  switch (action) {
+    case "update-passport": {
+      required("passportNumber", "Passport number");
+      pattern("passportNumber", "Passport number", /^[A-Za-z0-9]{6,9}$/, "must be 6–9 letters/digits with no spaces");
+      date("issueDate", "Passport issue date", { notFuture: true });
+      date("expiryDate", "Passport expiry date");
+      after("issueDate", "expiryDate", "issue date", "Expiry date");
+      date("dob", "Date of birth", { notFuture: true });
+      pattern("nid", "National ID", /^(\d{10}|\d{13}|\d{17})$/, "must be 10, 13 or 17 digits");
+      const age = textOf(payload.ageVal ?? payload.age);
+      if (age && (!/^\d+$/.test(age) || Number(age) < 14 || Number(age) > 70)) errors.push("Age must be between 14 and 70.");
+      break;
+    }
+    case "update-medical":
+      required("centerName", "Medical center");
+      required("result", "Medical result");
+      date("reportDate", "Report date", { notFuture: true });
+      date("testDate", "Test date", { notFuture: true });
+      date("expiryDate", "Medical expiry date");
+      after("testDate", "expiryDate", "test date", "Expiry date");
+      break;
+    case "update-fit-card":
+      required("fitCardNumber", "Fit card number");
+      date("fitCardUpdate", "Fit card issue date", { notFuture: true });
+      date("expiryDate", "Fit card expiry date");
+      after("fitCardUpdate", "expiryDate", "issue date", "Expiry date");
+      break;
+    case "update-police":
+      required("applicationNumber", "Application number");
+      date("issueDate", "Issue date", { notFuture: true });
+      break;
+    case "record-payment": {
+      required("type", "Payment title");
+      const amount = Number(payload.amount);
+      if (!Number.isFinite(amount) || amount <= 0) errors.push("Deposit amount must be greater than 0.");
+      else if (amount > 100000000) errors.push("Deposit amount looks too large — please check it.");
+      break;
+    }
+    case "update-takamul":
+      required("registrationNumber", "Registration number");
+      date("examDate", "Exam date", { notFuture: true });
+      date("expiryDate", "Expiry date");
+      after("examDate", "expiryDate", "exam date", "Expiry date");
+      break;
+    case "update-mofa":
+      required("mofaNumber", "MOFA number");
+      date("issueDate", "MOFA issue date", { notFuture: true });
+      break;
+    case "update-approval":
+      required("applicationNo", "Application number");
+      break;
+    case "update-evisa":
+      required("visaNumber", "Visa number");
+      date("issueDate", "Visa issue date", { notFuture: true });
+      date("expiryDate", "Visa expiry date");
+      after("issueDate", "expiryDate", "issue date", "Expiry date");
+      break;
+    case "update-manpower":
+      required("reference", "Manpower reference / smart card no");
+      break;
+    case "book-flight":
+      required("airline", "Airline");
+      required("flightNumber", "Flight number");
+      required("departureDate", "Departure date");
+      date("departureDate", "Departure date");
+      date("arrivalDate", "Arrival date");
+      after("departureDate", "arrivalDate", "departure", "Arrival", true);
+      pattern("pnr", "PNR", /^[A-Za-z0-9]{5,8}$/, "must be 5–8 letters/digits");
+      break;
+    default:
+      break;
+  }
+  return errors;
+}
+
 export function FileProcessingWorkspace({
   fileId,
   initialData,
@@ -949,7 +1122,7 @@ export function FileProcessingWorkspace({
   fileId?: string;
   initialData?: ProcessingFileData;
 } = {}) {
-  const { allows, isSuperAdmin, isAccountant, userId } = useAccess();
+  const { allows, isSuperAdmin, isAccountant, isProcessingManager, isFrontDesk, userId } = useAccess();
   const paymentRequest = usePaymentRequest();
   const queryClient = useQueryClient();
   const params = useParams();
@@ -976,9 +1149,25 @@ export function FileProcessingWorkspace({
   const [recordEditor, setRecordEditor] = useState<{ stageKey: string; recordId?: string; isNew?: boolean; nonce?: number } | null>(null);
   const stageFormRef = useRef<HTMLDivElement>(null);
   const [draftDocumentIds, setDraftDocumentIds] = useState<string[]>([]);
+  // Files chosen in the current form. They stay in the browser and are uploaded together with the record when Save is clicked.
+  const pendingUploadsRef = useRef<Record<string, { file: File; docType: string }>>({});
+  // Object URLs created for local previews, keyed by slot, so replaced/unmounted ones are revoked.
+  const blobUrlsRef = useRef<Record<string, string>>({});
+  const makeBlobUrl = (slot: string, blob: Blob) => {
+    const previous = blobUrlsRef.current[slot];
+    if (previous) URL.revokeObjectURL(previous);
+    const next = URL.createObjectURL(blob);
+    blobUrlsRef.current[slot] = next;
+    return next;
+  };
+  useEffect(() => () => {
+    Object.values(blobUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
+    blobUrlsRef.current = {};
+  }, []);
+  const nameUpload = (picked: File, category: string) =>
+    renameUpload(picked, category, file?.candidate.fullName, passportNoVal || file?.candidate.passportNo || file?.passport?.passportNumber);
   const [activeTab, setActiveTab] = useState<string>("Passport Entry");
   const initialStageLoadedRef = useRef(false);
-  const [activeDossierSection, setActiveDossierSection] = useState<string>("all");
   
   // Modals state
   const [saving, setSaving] = useState(false);
@@ -994,6 +1183,10 @@ export function FileProcessingWorkspace({
 
   // Counter Cashier Direct Collection state
   const [showCollectModal, setShowCollectModal] = useState(false);
+  // In-app alert shown when a payment is larger than what is still due.
+  const [overpayAlert, setOverpayAlert] = useState<{ entered: number; due: number; proceed: () => void } | null>(null);
+  // In-app "are you sure you want to save?" step for every workflow stage form.
+  const [saveConfirm, setSaveConfirm] = useState<{ title: string; proceed: () => void } | null>(null);
   const [collectAmount, setCollectAmount] = useState<number>(0);
   const [collectType, setCollectType] = useState<string>("First Payment (Medical Deposit)");
   const [collectMethod, setCollectMethod] = useState<string>("Cash at Office");
@@ -1075,11 +1268,12 @@ export function FileProcessingWorkspace({
 
   const handleOpenPackageModal = () => {
     if (!file) return;
-    const currentGross = Number(file.grossPackage ?? file.contractPackage) || (/dubai/i.test(file.country) ? 300000 : 350000);
+    const currentGross = Number(file.grossPackage ?? file.contractPackage) || 0;
     const currentDisc = Number(file.discount || 0);
     setPkgDraftPackage(currentGross);
     setPkgDraftDiscount(currentDisc);
     setPkgDraftTitle(file.packageTitle || "");
+    setCountryPackagesList([]);
     setShowPackageModal(true);
 
     fetch(`/api/country-packages?country=${encodeURIComponent(file.country)}`)
@@ -1088,22 +1282,22 @@ export function FileProcessingWorkspace({
         if (res.data && res.data.length > 0) {
           setCountryPackagesList(res.data);
           // If candidate doesn't have a specific packageTitle set yet,
-          // automatically select the default baseline package for this country!
+          // select the matching work-category package, then the country default.
           if (!file.packageTitle) {
-            const defaultPkg = res.data.find((p: any) => p.isDefault) || res.data[0];
+            const defaultPkg = selectPackageForCategory(res.data as Array<{ name: string; price: number; isDefault: boolean }>, file.profession || file.candidate.profession);
             if (defaultPkg) {
               setPkgDraftTitle(defaultPkg.name);
-              if (!file.contractPackage) {
+              if (file.contractPackage === null || file.contractPackage === undefined) {
                 setPkgDraftPackage(Number(defaultPkg.price));
               }
             }
           }
         }
       })
-      .catch(() => {});
+      .catch(() => toast.error("Could not load country packages. Enter the package amount manually."));
   };
 
-  const handleSelectPackagePreset = (pkg: { name: string; price: number }) => {
+  const handleSelectPackagePreset = async (pkg: { name: string; price: number }) => {
     const currentTitle = (pkgDraftTitle || "").trim();
     const currentRate = Number(pkgDraftPackage) || 0;
     const isAlreadyActive = Boolean(
@@ -1116,14 +1310,13 @@ export function FileProcessingWorkspace({
       return;
     }
 
-    const confirmMsg =
-      `Package Change Confirmation:\n\n` +
-      `Do you want to switch to this package for this candidate?\n\n` +
-      `• New Package: ${pkg.name}\n` +
-      `• New Rate: ${Number(pkg.price).toLocaleString()} BDT\n\n` +
-      `Click 'OK' to update the rate and package title.`;
-
-    if (window.confirm(confirmMsg)) {
+    const confirmed = await confirmAction({
+      title: "Change package?",
+      message: "The rate and package title will be updated for this candidate.",
+      details: [["New package", pkg.name], ["New rate", `${Number(pkg.price).toLocaleString()} BDT`]],
+      confirmLabel: "Change package",
+    });
+    if (confirmed) {
       setPkgDraftPackage(Number(pkg.price));
       setPkgDraftTitle(pkg.name);
       toast.success(`Package changed to "${pkg.name}" (${Number(pkg.price).toLocaleString()} BDT)!`, {
@@ -1207,12 +1400,22 @@ export function FileProcessingWorkspace({
   };
 
   const handleReviewDiscount = async (requestId: string, decision: "APPROVE" | "REJECT") => {
-    if (decision === "APPROVE" && !window.confirm("Are you sure you want to approve this discount request and apply it to the candidate's contract package?")) {
-      return;
-    }
-    if (decision === "REJECT" && !window.confirm("Are you sure you want to decline this discount request?")) {
-      return;
-    }
+    const confirmed = await confirmAction(
+      decision === "APPROVE"
+        ? {
+            title: "Approve discount request?",
+            message: "The discount will be applied to this candidate's contract package.",
+            confirmLabel: "Approve discount",
+            tone: "success",
+          }
+        : {
+            title: "Decline discount request?",
+            message: "The requester will be notified that the discount was not approved.",
+            confirmLabel: "Decline request",
+            tone: "danger",
+          },
+    );
+    if (!confirmed) return;
 
     setReviewingDiscount(true);
     try {
@@ -1241,7 +1444,13 @@ export function FileProcessingWorkspace({
   };
 
   const handleCancelDiscountRequest = async (requestId: string) => {
-    if (!window.confirm("Cancel this pending discount request?")) return;
+    if (!(await confirmAction({
+      title: "Cancel discount request?",
+      message: "This pending discount request will be withdrawn.",
+      confirmLabel: "Cancel request",
+      cancelLabel: "Keep it",
+      tone: "danger",
+    }))) return;
     try {
       const res = await fetch(`/api/files/${id}`, {
         method: "PATCH",
@@ -1263,6 +1472,8 @@ export function FileProcessingWorkspace({
 
   // Physical file attachments map (Category -> { url, fileName, size, documentId? })
   const [attachedFiles, setAttachedFiles] = useState<Record<string, { url: string; fileName: string; size: string; documentId?: string }>>({});
+  // Bumped after each saved stage record so the form is cleared even when no record was being edited.
+  const [formResetNonce, setFormResetNonce] = useState(0);
 
   const [workflowOCRBusy, setWorkflowOCRBusy] = useState(false);
 
@@ -1315,8 +1526,7 @@ export function FileProcessingWorkspace({
   const handleDobChange = (val: string) => {
     setDobVal(val);
     if (val && isValidISODate(val)) {
-      const diffMs = Date.now() - new Date(val).getTime();
-      const ageYears = Math.abs(new Date(diffMs).getUTCFullYear() - 1970);
+      const ageYears = ageFromISODate(val);
       if (!isNaN(ageYears) && ageYears > 0 && ageYears < 120) {
         setAgeVal(String(ageYears));
       }
@@ -1354,8 +1564,8 @@ export function FileProcessingWorkspace({
     const toastId = toast.loading("Analyzing passport with OCR system...");
     try {
       const fd = new FormData();
-      if (fileTarget) fd.set("file", fileTarget);
-      if (backTarget) fd.set("secondaryFile", backTarget);
+      if (fileTarget || backTarget) fd.set("file", (fileTarget || backTarget)!);
+      if (fileTarget && backTarget) fd.set("secondaryFile", backTarget);
 
       const res = await fetch("/api/ocr/passport", { method: "POST", body: fd });
       const json = await res.json();
@@ -1374,8 +1584,7 @@ export function FileProcessingWorkspace({
       }
       if (d.dob && isValidISODate(d.dob)) {
         setDobVal(d.dob);
-        const diffMs = Date.now() - new Date(d.dob).getTime();
-        const ageYears = Math.abs(new Date(diffMs).getUTCFullYear() - 1970);
+        const ageYears = ageFromISODate(d.dob);
         if (!isNaN(ageYears) && ageYears > 0 && ageYears < 120) setAgeVal(String(ageYears));
       }
       if (d.issueDate && isValidISODate(d.issueDate)) setIssueDateVal(d.issueDate);
@@ -1405,67 +1614,31 @@ export function FileProcessingWorkspace({
 
   const handleDroppedFile = async (f: File, type: "front" | "back") => {
     if (!file) return;
+    if (f.size > 10 * 1024 * 1024) { toast.error("Passport file must be 10 MB or smaller."); return; }
     if (type === "front") {
       setPassportFile(f);
-      const url = URL.createObjectURL(f);
+      const url = makeBlobUrl("passport", f);
       setPassportPreviewUrl(url);
 
-      try {
-        const docForm = new FormData();
-        docForm.set("file", f);
-        docForm.set("fileId", file.id);
-        docForm.set("type", "Passport");
-        if (passportNoVal) docForm.set("number", passportNoVal);
-        if (expiryDateVal) docForm.set("expiryDate", expiryDateVal);
-        const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
-        const docJson = await docRes.json();
-        const docData = docJson.data;
-        if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
-        setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
-        const sizeFormatted = (f.size / (1024 * 1024)).toFixed(2) + " MB";
-        setAttachedFiles((prev) => ({
-          ...prev,
-          passport: {
-            url: docData?.downloadUrl || url,
-            fileName: f.name,
-            size: sizeFormatted,
-            documentId: docData?.id,
-          },
-        }));
-      } catch (err) {
-        console.warn("Passport document background upload warning:", err);
-      }
+      const named = nameUpload(f, "passport");
+      pendingUploadsRef.current.passport = { file: named, docType: "Passport" };
+      setAttachedFiles((prev) => ({
+        ...prev,
+        passport: { url, fileName: named.name, size: (f.size / (1024 * 1024)).toFixed(2) + " MB" },
+      }));
 
       await triggerOCR(f, passportBackFile || undefined);
     } else {
       setPassportBackFile(f);
-      const url = URL.createObjectURL(f);
+      const url = makeBlobUrl("passport_back", f);
       setPassportBackPreviewUrl(url);
 
-      try {
-        const docForm = new FormData();
-        docForm.set("file", f);
-        docForm.set("fileId", file.id);
-        docForm.set("type", "Passport Back");
-        if (passportNoVal) docForm.set("number", passportNoVal);
-        const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
-        const docJson = await docRes.json();
-        const docData = docJson.data;
-        if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
-        setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
-        const sizeFormatted = (f.size / (1024 * 1024)).toFixed(2) + " MB";
-        setAttachedFiles((prev) => ({
-          ...prev,
-          passport_back: {
-            url: docData?.downloadUrl || url,
-            fileName: f.name,
-            size: sizeFormatted,
-            documentId: docData?.id,
-          },
-        }));
-      } catch (err) {
-        console.warn("Passport back document upload warning:", err);
-      }
+      const named = nameUpload(f, "passport_back");
+      pendingUploadsRef.current.passport_back = { file: named, docType: "Passport Back" };
+      setAttachedFiles((prev) => ({
+        ...prev,
+        passport_back: { url, fileName: named.name, size: (f.size / (1024 * 1024)).toFixed(2) + " MB" },
+      }));
 
       await triggerOCR(passportFile || undefined, f);
     }
@@ -1483,8 +1656,8 @@ export function FileProcessingWorkspace({
 
   const query = useQuery<ProcessingFileData>({
     queryKey: ["processing-file-detail", id],
-    queryFn: async () => {
-      const res = await fetch(`/api/files/${id}`);
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`/api/files/${id}`, { signal });
       if (!res.ok) throw new Error("Could not load file details");
       const json = await res.json();
       return json.data as ProcessingFileData;
@@ -1495,8 +1668,8 @@ export function FileProcessingWorkspace({
 
   const countriesQuery = useQuery({
     queryKey: ["countries-list-stages"],
-    queryFn: async () => {
-      const res = await fetch("/api/countries");
+    queryFn: async ({ signal }) => {
+      const res = await fetch("/api/countries", { signal });
       if (!res.ok) return [];
       const json = await res.json();
       return (json.data || []) as Array<{
@@ -1539,8 +1712,7 @@ export function FileProcessingWorkspace({
         const d = (file.passport?.dob || file.candidate.dob)!.slice(0, 10);
         setDobVal((prev) => prev || d);
         if (d && isValidISODate(d)) {
-          const diffMs = Date.now() - new Date(d).getTime();
-          const ageYears = Math.abs(new Date(diffMs).getUTCFullYear() - 1970);
+          const ageYears = ageFromISODate(d);
           if (!isNaN(ageYears) && ageYears > 0 && ageYears < 120) setAgeVal(String(ageYears));
         }
       }
@@ -1622,7 +1794,11 @@ export function FileProcessingWorkspace({
     file.activeTransfer.status === "PENDING" &&
     file.activeTransfer.senderId === userId
   );
-  const canEditFile = !isPendingIncomingTransfer && (allows("files", "edit") || allows(countryModule(file?.country ?? ""), "edit")) && (isSuperAdmin || isAssignedOfficer || isUnassignedFile);
+  // Office Operations follow a candidate through the pipeline in view-only mode; they never change a step.
+  // GAMCA medical validity: 60 days from the examination, 90 days once the MOFA is completed.
+  const mofaCompleted = (file?.mofa ?? []).some((m) => Boolean(m.doneDate) || /approved|done|complete|valid/i.test(m.status || ""));
+  const addDaysISO = (iso: string, days: number) => { const d = new Date(iso); if (Number.isNaN(d.getTime())) return ""; d.setDate(d.getDate() + days); return d.toISOString().slice(0, 10); };
+  const canEditFile = !isFrontDesk && !isPendingIncomingTransfer && (allows("files", "edit") || allows(countryModule(file?.country ?? ""), "edit")) && (isSuperAdmin || isAssignedOfficer || isUnassignedFile);
 
   const handleAcceptTransfer = async () => {
     if (!file?.activeTransfer?.id) return;
@@ -1742,9 +1918,11 @@ export function FileProcessingWorkspace({
     const stageCategories: Record<string, { cat: string; stageKey: string; altCat?: string }> = {
       passport: { cat: "passport", stageKey: "PASSPORT", altCat: "passport_back" },
       medical: { cat: "medical", stageKey: "MEDICAL" },
-      fit_card: { cat: "fit_card", stageKey: "FIT_CARD", altCat: "medical" },
       pcc: { cat: "pcc", stageKey: "PCC", altCat: "police" },
-      visa: { cat: isDubai ? "visa" : "mofa", stageKey: isDubai ? "VISA_STAMPING" : "MOFA", altCat: isDubai ? "evisa" : "visa" },
+      takamul: { cat: "takamul", stageKey: "TAKAMUL" },
+      mofa: { cat: "mofa", stageKey: "MOFA" },
+      approval: { cat: "approval", stageKey: "LABOR_APPROVAL", altCat: "offer_letter" },
+      visa: { cat: "visa", stageKey: "VISA_STAMPING", altCat: "evisa" },
       manpower: { cat: "manpower", stageKey: "MANPOWER" },
       flight: { cat: "flight", stageKey: "FLIGHT" },
     };
@@ -1862,7 +2040,7 @@ export function FileProcessingWorkspace({
     }
 
     return result;
-  }, [file, attachedFiles, passportPreviewUrl, passportBackPreviewUrl, isDubai]);
+  }, [file, attachedFiles, passportPreviewUrl, passportBackPreviewUrl]);
 
   useEffect(() => {
     const viewParam = searchParams.get("view");
@@ -1892,11 +2070,13 @@ export function FileProcessingWorkspace({
   const activeRecordStage = stages.find(s => s.id === activeTab);
   const activeRecordKey = activeRecordStage?.code || activeTab;
   const stageHistory = file?.stageHistory;
+  const hasStageHistory = Boolean(stageHistory);
   const editingThisStage = recordEditor?.stageKey === activeRecordKey;
   const newStageRecord = Boolean(editingThisStage && recordEditor?.isNew);
-  const selectedStageRecord = newStageRecord ? undefined : stageHistory?.records.find(r => r.stageKey === activeRecordKey && !r.trashedAt &&
-    (editingThisStage && recordEditor?.recordId ? r.id === recordEditor.recordId : r.isCurrent));
-  const formRecordKey = `${activeRecordKey}:${newStageRecord ? `new-${recordEditor?.nonce}` : `${selectedStageRecord?.id || "empty"}:${selectedStageRecord?.revision || 0}`}`;
+  // The form starts clean: saved information lives in the records table below it. "Edit" on a table row (recordId) loads that
+  // record into the form; saving clears it again.
+  const selectedStageRecord = newStageRecord || !(editingThisStage && recordEditor?.recordId) ? undefined : stageHistory?.records.find(r => r.stageKey === activeRecordKey && !r.trashedAt && r.id === recordEditor.recordId);
+  const formRecordKey = `${activeRecordKey}:${newStageRecord ? `new-${recordEditor?.nonce}` : `${selectedStageRecord?.id || "empty"}:${selectedStageRecord?.revision || 0}`}:${formResetNonce}`;
 
   useEffect(() => {
     if (!stageHistory || !stageFormRef.current || mainView !== "pipeline") return;
@@ -1905,6 +2085,7 @@ export function FileProcessingWorkspace({
     // All previous uploads remain in history; the editor uses only this attempt's files.
     const documents = stageHistory.documents.filter(d => record?.documentIds.includes(d.id) && !d.trashedAt);
     setDraftDocumentIds(documents.map(d => d.id));
+    pendingUploadsRef.current = {};
     const selectedAttachments: Record<string, { url: string; fileName: string; size: string; documentId: string }> = {};
     for (const doc of documents) for (const category of workflowDocumentCategories(doc.type)) {
       if (!selectedAttachments[category]) selectedAttachments[category] = { url: doc.url, fileName: doc.fileName, size: "Attached", documentId: doc.id };
@@ -1919,15 +2100,26 @@ export function FileProcessingWorkspace({
       setIssueDateVal(String(d.issueDate || "").slice(0, 10)); setExpiryDateVal(String(d.expiryDate || "").slice(0, 10));
       setVerificationStatusVal(String(d.verificationStatus || "Pending")); setPassportStatusVal(String(d.passportStatus || "Available"));
       setGivenNameVal(String(d.givenName || "")); setSurnameVal(String(d.surname || ""));
-      setCandidateFullNameVal(String(d.fullName || file?.candidate.fullName || "")); setDobVal(String(d.dob || "").slice(0, 10));
+      setCandidateFullNameVal(String(d.fullName || (record ? file?.candidate.fullName : "") || "")); setDobVal(String(d.dob || "").slice(0, 10));
       setAgeVal(String(d.age || "")); setGenderVal(String(d.gender || "")); setNationalityVal(String(d.nationality || "BANGLADESHI"));
       setPlaceOfBirthVal(String(d.placeOfBirth || "")); setFatherNameVal(String(d.fatherName || "")); setMotherNameVal(String(d.motherName || ""));
       setNidVal(String(d.nid || "")); setPassportAddressVal(String(d.address || ""));
       setPassportPreviewUrl(selectedAttachments.passport?.url || ""); setPassportBackPreviewUrl(selectedAttachments.passport_back?.url || null);
     } else hydrateStageRecordForm(stageFormRef.current, record, newStageRecord || !record);
-  // A file upload refetch must not replace unsaved OCR/manual edits in the form.
+  // Rehydrate when the form identity changes (stage, record id/revision, reset) or when stage history first becomes
+  // available; a plain refetch of the same record must not replace unsaved OCR/manual edits in the form.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formRecordKey, mainView]);
+  }, [formRecordKey, mainView, activeRecordKey, hasStageHistory, file?.id]);
+
+  // View-only users get inert step forms (nothing focusable, nothing to type into); the header "View Scan" buttons stay live.
+  useEffect(() => {
+    const root = stageFormRef.current;
+    if (!root) return;
+    root.querySelectorAll("form").forEach((form) => {
+      if (canEditFile) form.removeAttribute("inert");
+      else form.setAttribute("inert", "");
+    });
+  });
 
   async function handleHistoryMutation(payload: Record<string, unknown>) {
     if (!canEditFile || workflowOCRBusy || isScanningOCR || saving) throw new Error("Wait for pending work to finish, or check your edit permission.");
@@ -1937,6 +2129,10 @@ export function FileProcessingWorkspace({
       const json = await response.json();
       if (!response.ok) throw new Error(json.error?.message || "Could not update history.");
       if (!String(payload.action).endsWith("-stage-document")) setRecordEditor(null);
+      if (payload.action === "trash-stage-record" || payload.action === "purge-stage-record") {
+        // Reset drafts too: a deleted record must not leave a photo attached in the editor.
+        setFormResetNonce(current => current + 1);
+      }
       if (String(payload.action).startsWith("trash-stage-document") || String(payload.action).startsWith("purge-stage-document")) {
         setDraftDocumentIds(prev => prev.filter(docId => docId !== payload.documentId));
         setAttachedFiles(prev => Object.fromEntries(Object.entries(prev).filter(([, doc]) => doc.documentId !== payload.documentId)));
@@ -2010,7 +2206,25 @@ export function FileProcessingWorkspace({
     }
   };
 
-  const completedCount = stages.filter((s) => isStageCompleted(s.id)).length;
+  // A step with an uploaded document counts as done even while its verification is still pending.
+  const stageDocumentCategories: Record<string, string[]> = {
+    PASSPORT: ["passport", "passport_back"], MEDICAL: ["medical"], FIT_CARD: ["fit_card"], PCC: ["police", "pcc"], TAKAMUL: ["takamul"],
+    MOFA: ["mofa"], VISA_STAMPING: ["visa", "evisa"], LABOR_APPROVAL: ["approval"], MANPOWER: ["manpower"], FLIGHT: ["flight"],
+  };
+  const stageUploadedDocuments = (stage: { code?: string }) => {
+    const key = stage.code;
+    const history = file?.stageHistory;
+    if (!key || !history) return [];
+    const recordDocIds = new Set(history.records.filter(r => r.stageKey === key && !r.trashedAt).flatMap(r => r.documentIds));
+    return history.documents.filter(d => !d.trashedAt && (
+      recordDocIds.has(d.id) ||
+      workflowDocumentCategories(d.type).some(c => stageDocumentCategories[key]?.includes(c)) ||
+      d.type.startsWith(`custom_${key}_`)
+    ));
+  };
+  const stageHasUpload = (stage: { code?: string }) => stageUploadedDocuments(stage).length > 0;
+  const isStageDone = (stage: { id: string; code?: string }) => isStageCompleted(stage.id) || stageHasUpload(stage);
+  const completedCount = stages.filter((s) => isStageDone(s)).length;
   const progressPercent = Math.min(100, Math.round((completedCount / stages.length) * 100));
   const currentStageIndex = stages.findIndex((s) => s.id === file?.currentStage);
 
@@ -2018,32 +2232,14 @@ export function FileProcessingWorkspace({
   const handlePassportUpload = async (fileInput: File) => {
     if (!file) return;
     setIsScanningOCR(true);
-    const toastId = toast.loading("Uploading passport scan & running OCR...");
+    const toastId = toast.loading("Reading passport scan...");
     try {
-      const docForm = new FormData();
-      docForm.set("file", fileInput);
-      docForm.set("fileId", file.id);
-      docForm.set("type", "Passport");
-      if (passportNoVal) docForm.set("number", passportNoVal);
-      if (expiryDateVal) docForm.set("expiryDate", expiryDateVal);
-
-      const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
-      const docJson = await docRes.json();
-      const docData = docJson.data;
-      if (!docRes.ok || !docData?.id) throw new Error(docJson.error?.message || "Document upload failed");
-      setDraftDocumentIds(prev => [...new Set([...prev, docData.id])]);
-
-      const sizeFormatted = (fileInput.size / (1024 * 1024)).toFixed(2) + " MB";
-      const downloadUrl = docData?.downloadUrl || URL.createObjectURL(fileInput);
-
+      const downloadUrl = makeBlobUrl("passport", fileInput);
+      const named = nameUpload(fileInput, "passport");
+      pendingUploadsRef.current.passport = { file: named, docType: "Passport" };
       setAttachedFiles((prev) => ({
         ...prev,
-        passport: {
-          url: downloadUrl,
-          fileName: fileInput.name,
-          size: sizeFormatted,
-          documentId: docData?.id,
-        },
+        passport: { url: downloadUrl, fileName: named.name, size: (fileInput.size / (1024 * 1024)).toFixed(2) + " MB" },
       }));
 
       let ocrExtracted = false;
@@ -2075,8 +2271,8 @@ export function FileProcessingWorkspace({
 
       toast.success(
         ocrExtracted
-          ? `Passport uploaded & auto-filled via OCR! Review details and click Update.`
-          : `Passport physical scan attached successfully!`,
+          ? `Passport scan read & auto-filled via OCR! Review details and click Save.`
+          : `Passport scan attached. Click Save to store it.`,
         { id: toastId, icon: "✨" }
       );
       await query.refetch();
@@ -2109,51 +2305,99 @@ export function FileProcessingWorkspace({
     const docType = categoryDocTypeMap[category] || category;
     const sizeFormatted = (fileInput.size / (1024 * 1024)).toFixed(2) + " MB";
 
-    try {
-      const docForm = new FormData();
-      docForm.set("file", fileInput);
-      docForm.set("fileId", file.id);
-      docForm.set("type", docType);
-      const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
-      const docJson = await docRes.json();
-      if (!docRes.ok || !docJson.data?.downloadUrl) throw new Error(docJson.error?.message || docJson.error || "Document upload failed");
-      const downloadUrl = docJson.data.downloadUrl;
-      setDraftDocumentIds(prev => [...new Set([...prev, docJson.data.id])]);
-
-      setAttachedFiles((prev) => ({
-        ...prev,
-        [category]: {
-          url: downloadUrl || URL.createObjectURL(fileInput),
-          fileName: fileInput.name,
-          size: sizeFormatted,
-          documentId: docJson.data?.id,
-        },
-      }));
-      toast.success(`Document uploaded and attached for ${docType} (${fileInput.name})`);
-      await query.refetch();
-    } catch (error) {
-      throw error instanceof Error ? error : new Error("Document upload failed. Please retry.");
-    }
+    const named = nameUpload(fileInput, category);
+    pendingUploadsRef.current[category] = { file: named, docType };
+    setAttachedFiles((prev) => ({
+      ...prev,
+      [category]: { url: makeBlobUrl(category, fileInput), fileName: named.name, size: sizeFormatted },
+    }));
+    toast.success(`${named.name} attached. Click Save to store it with this record.`);
   };
 
   const handleRemoveFile = async (category: string) => {
     const documentId = attachedFiles[category]?.documentId;
     if (documentId) {
-      if (!window.confirm("Delete this file from all records that use it? The stage records will remain available.")) return;
+      if (!(await confirmAction({
+        title: "Delete this file?",
+        message: "It will be removed from all records that use it. The stage records will remain available.",
+        confirmLabel: "Delete file",
+        tone: "danger",
+      }))) return;
       try { await handleHistoryMutation({ action: "trash-stage-document", documentId }); }
       catch (error) { toast.error(error instanceof Error ? error.message : "Could not delete file."); }
-    } else setAttachedFiles(prev => { const next = { ...prev }; delete next[category]; return next; });
+    } else {
+      delete pendingUploadsRef.current[category];
+      setAttachedFiles(prev => { const next = { ...prev }; delete next[category]; return next; });
+    }
   };
 
-  async function handleStageUpdate(action: string, payload: Record<string, unknown>) {
+  async function handleStageUpdate(action: string, payload: Record<string, unknown>, skipOverpayCheck = false, skipSaveConfirm = false) {
     if (workflowOCRBusy) { toast.info("Wait for the document scan to finish before saving."); return; }
     if (!canEditFile || (action === "record-payment" && !allows("payment-collection", "create"))) {
       toast.error("Your role does not have permission for this action.");
       return;
     }
+    const stageErrors = validateStagePayload(action, payload);
+    if (action === "record-payment") {
+      const wanted = textOf(payload.type).replace(/\s+/g, " ").toLowerCase();
+      const clash = (file?.payments || []).some((p) => cleanPaymentType(p.type).replace(/\s+/g, " ").trim().toLowerCase() === wanted && !["CANCELLED", "VOID", "REFUNDED"].includes(String(p.status).toUpperCase()));
+      if (wanted && clash) stageErrors.push(`A payment titled "${textOf(payload.type)}" already exists for this candidate. Use a different title (for example "Third Payment").`);
+    }
+    if (action === "update-custom-stage") {
+      const data = (payload.formData || {}) as Record<string, unknown>;
+      const ignored = new Set(["verificationStatus", "status", "biometricDone"]);
+      const hasYesNoChoice = "biometricDone" in data; // Yes/No stages are valid without any text
+      const hasContent = Object.entries(data).some(([key, value]) => !ignored.has(key) && String(value ?? "").trim() !== "");
+      const stagePrefix = `custom_${String(payload.stageCode ?? "")}`;
+      const hasFile = [...Object.keys(pendingUploadsRef.current), ...Object.keys(attachedFiles)].some((category) => category.startsWith(stagePrefix));
+      if (!hasYesNoChoice && !hasContent && !hasFile) {
+        stageErrors.push("The form is empty. Enter remarks, fill in the fields, or upload a document before saving.");
+      }
+      const remarks = String(data["remarks"] ?? "");
+      if (remarks.length > 1000) stageErrors.push("Remarks cannot be longer than 1000 characters.");
+    }
+    if (stageErrors.length > 0) {
+      toast.error(stageErrors.length === 1 ? stageErrors[0] : `Please fix ${stageErrors.length} problems:\n• ${stageErrors.join("\n• ")}`, { style: { whiteSpace: "pre-line" }, duration: 7000 });
+      return;
+    }
+    if (action === "record-payment" && !skipOverpayCheck) {
+      const entered = Number(payload.amount) || 0;
+      if (entered > balanceRemaining) {
+        setOverpayAlert({ entered, due: balanceRemaining, proceed: () => void handleStageUpdate(action, payload, true, true) });
+        return;
+      }
+    }
+    if (!skipSaveConfirm) {
+      const stageTitles: Record<string, string> = {
+        "update-passport": "Passport", "update-medical": "Medical", "update-fit-card": "Fit Card", "update-police": "Police Clearance",
+        "record-payment": "Payment", "update-takamul": "Takamul", "update-mofa": "MOFA", "update-approval": "Labor Approval",
+        "update-evisa": "E-Visa", "update-manpower": "Manpower / BMET", "book-flight": "Flight", "update-candidate-bio": "Candidate Information",
+      };
+      const title = action === "update-custom-stage" ? String(payload.stageName || "this stage") : stageTitles[action] || "this stage";
+      setSaveConfirm({ title, proceed: () => void handleStageUpdate(action, payload, skipOverpayCheck, true) });
+      return;
+    }
     setSaving(true);
     try {
       const targetId = file?.id || id;
+      // Upload the files chosen in this form now that the record is being saved.
+      const uploadedIds: string[] = [];
+      for (const [category, pending] of Object.entries(pendingUploadsRef.current)) {
+        const docForm = new FormData();
+        // Rename once more with the latest details (OCR may have filled the passport number after the file was chosen).
+        const finalFile = renameUpload(pending.file, category, category.startsWith("passport") && candidateFullNameVal ? candidateFullNameVal : file?.candidate.fullName, passportNoVal || file?.candidate.passportNo || file?.passport?.passportNumber);
+        docForm.set("file", finalFile);
+        docForm.set("fileId", targetId);
+        docForm.set("type", pending.docType);
+        if (category.startsWith("passport")) {
+          if (passportNoVal) docForm.set("number", passportNoVal);
+          if (category === "passport" && expiryDateVal) docForm.set("expiryDate", expiryDateVal);
+        }
+        const docRes = await fetch("/api/documents", { method: "POST", body: docForm });
+        const docJson = await docRes.json().catch(() => ({}));
+        if (!docRes.ok || !docJson.data?.id) throw new Error(docJson.error?.message || (typeof docJson.error === "string" ? docJson.error : "") || `Could not upload ${pending.file.name}`);
+        uploadedIds.push(docJson.data.id);
+      }
       const editingRecordId = editingThisStage && recordEditor?.recordId ? recordEditor.recordId : undefined;
       const isEditMode = Boolean(editingRecordId);
       const res = await (action === "record-payment" ? paymentRequest : fetch)(`/api/files/${targetId}`, {
@@ -2166,7 +2410,7 @@ export function FileProcessingWorkspace({
             recordMode: isEditMode ? "edit" : "new",
             recordId: editingRecordId,
             recordVersion: isEditMode ? selectedStageRecord?.revision : undefined,
-            documentIds: draftDocumentIds,
+            documentIds: [...new Set([...draftDocumentIds, ...uploadedIds])],
           } : {}),
         }),
       });
@@ -2176,7 +2420,8 @@ export function FileProcessingWorkspace({
         throw new Error(errorMsg);
       }
       toast.success(data.message || "Stage updated successfully");
-      if (stageKeyFor(action, payload)) setRecordEditor(null);
+      pendingUploadsRef.current = {};
+      if (stageKeyFor(action, payload)) { setRecordEditor(null); setFormResetNonce((n) => n + 1); }
       await queryClient.invalidateQueries({ queryKey: ["processing-file-detail", id] });
       if (file?.id && file.id !== id) {
         await queryClient.invalidateQueries({ queryKey: ["processing-file-detail", file.id] });
@@ -2289,145 +2534,40 @@ export function FileProcessingWorkspace({
     );
   }
 
-  const totalPaid = file.payments?.reduce((sum, p) => sum + (["PAID", "PARTIAL"].includes(String(p.status).toUpperCase()) ? Math.max(0, Number(p.amount) - (p.refunds || []).filter(r => ["Refunded", "Completed"].includes(r.status)).reduce((total, r) => total + Number(r.amount), 0)) : 0), 0) || 0;
-  const grossPackage = Number(file.grossPackage ?? file.contractPackage) || (/dubai/i.test(file.country) ? 300000 : 350000);
+  const grossPackage = Number(file.grossPackage ?? file.contractPackage) || 0;
   const candidateDiscount = Number(file.discount || 0);
-  const totalPackageCost = Number(file.packageCost) || Math.max(0, grossPackage - candidateDiscount);
-  const balanceRemaining = Math.max(0, totalPackageCost - totalPaid);
-  const advanceAmount = Math.max(0, totalPaid - totalPackageCost);
+  const totalPackageCost = Number(file.packageCost ?? Math.max(0, grossPackage - candidateDiscount));
+  const ledger = ledgerTotals(file.payments || [], totalPackageCost);
+  const totalPaid = ledger.netPaid;
+  const balanceRemaining = ledger.due;
+  const advanceAmount = ledger.advance;
+
+  // Suggest the first standard title that has not been used yet (titles must be unique per candidate).
+  const usedPaymentTitles = new Set((file.payments || []).map((p) => cleanPaymentType(p.type).replace(/\s+/g, " ").trim().toLowerCase()));
+  const nextPaymentTitle =
+    ["First Payment Deposit", "Second Payment (Visa Fee)", "Third Payment (Manpower & BMET)", "Final Payment (Flight Clearance)"].find((t) => !usedPaymentTitles.has(t.toLowerCase())) ||
+    `Payment ${(file.payments?.length || 0) + 1}`;
+
   const pendingDiscountRequest = (file.workflowEvents || []).find(
     (ev) => ev.stage === "DISCOUNT_REQUEST" && ev.status === "PENDING"
   );
 
   const openFileReceipt = (targetPayment?: any, isMasterOnly = false) => {
     if (!file) return;
-    const rawPayments = file.payments || [];
-    const paymentsToProcess = rawPayments.length > 0 ? rawPayments : targetPayment ? [targetPayment] : [];
-    if (paymentsToProcess.length === 0) return;
-
-    const sorted = [...paymentsToProcess].sort((a: any, b: any) => {
-      const ta = new Date(a.collectedAt || a.createdAt || 0).getTime();
-      const tb = new Date(b.collectedAt || b.createdAt || 0).getTime();
-      return ta - tb;
+    const payments = (file.payments || []).map(payment => ({ ...payment, type: cleanPaymentType(payment.type) }));
+    const combinedList = buildPaymentReceipts(payments, {
+      candidateName: file.candidate.fullName, candidateNo: file.candidate.candidateNo, fileNo: file.fileNo,
+      passportNo: file.candidate.passportNo || file.passport?.passportNumber, phone: file.candidate.phone,
+      dob: file.candidate.dob ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka" }).format(new Date(file.candidate.dob)) : undefined,
+      country: file.country, profession: file.profession, agent: file.agent || "Direct Walk-in", company: file.company,
+      totalPackage: totalPackageCost, grossPackage, discount: candidateDiscount,
+      officerName: file.assignedTo?.name, collectorName: file.assignedTo?.name || "Accounts Department",
     });
-
-    const agentDisplay = file.agent || (file.candidate as any)?.source || "Al-Ameen Travels & Tours (AGT-001)";
-    const rawDob = file.candidate.dob || (file.candidate as any)?.dateOfBirth;
-    const formattedDob = rawDob
-      ? `${new Date(rawDob).toLocaleDateString("en-GB")}${(file.candidate as any)?.age ? ` (${(file.candidate as any).age} yrs)` : ""}`
-      : undefined;
-
-    let runningPaid = 0;
-    const defaultBranch = (file as any).officeBranch || (file.assignedTo as any)?.office?.name || "Dhaka Head Office";
-    const allReceipts: ReceiptData[] = sorted.map((p: any, idx: number) => {
-      const previouslyPaid = runningPaid;
-      runningPaid += Number(p.amount);
-      const cleanType = cleanPaymentType(p.type);
-      const rawCollector = p.collector || p.collectedBy || file.assignedTo?.name || "Official Cashier Desk";
-      const isAccountantCollector = rawCollector.toLowerCase().includes("account") || rawCollector.toLowerCase().includes("cashier");
-      const collectorRole = p.collectorRole || (isAccountantCollector ? "Accounts & Cashier" : "Desk Officer / Processing Officer");
-      const receivingAccount = p.receivingAccount || (
-        p.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Orbit Merchant Wallet (bKash/Nagad)"
-        : p.method === "Bank Cheque"
-        ? "Orbit Clearing Account (Cheque)"
-        : `${defaultBranch} · Cash Drawer`
-      );
-
-      return {
-        receiptNo: p.reference || p.referenceNo || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-        date: new Date(p.collectedAt || p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-        candidateName: file.candidate.fullName,
-        candidateNo: file.candidate.candidateNo,
-        fileNo: file.fileNo,
-        passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-        phone: file.candidate.phone,
-        country: file.country,
-        profession: file.profession,
-        agent: agentDisplay,
-        company: file.company || "Awaiting Sponsor",
-        paymentType: cleanType,
-        paymentMethod: p.method || "Cash at Office",
-        referenceNo: p.reference || p.referenceNo || "OFFICE-REC",
-        amount: Number(p.amount),
-        totalPackage: totalPackageCost,
-        grossPackage,
-        discount: candidateDiscount,
-        previouslyPaid,
-        totalPaid: runningPaid,
-        officerName: rawCollector,
-        collectorName: rawCollector,
-        collectorRole,
-        collectorBranch: defaultBranch,
-        receivingAccount,
-        notes: p.note || p.notes,
-        dob: formattedDob,
-      };
-    });
-
-    const masterItems: ReceiptItem[] = sorted.map((p: any, idx: number) => ({
-      sl: idx + 1,
-      date: new Date(p.collectedAt || p.createdAt || Date.now()).toLocaleDateString("en-GB"),
-      type: cleanPaymentType(p.type),
-      method: p.method || "Cash at Office",
-      reference: p.reference || p.referenceNo || (p.paymentNo ? `REC-${p.paymentNo.slice(-6)}` : `REC-${idx + 1}`),
-      amount: Number(p.amount),
-      notes: p.note || p.notes,
-      collector: p.collector || p.collectedBy || file.assignedTo?.name || "Official Cashier Desk",
-      receivingAccount: p.method === "Bank Transfer / Deposit"
-        ? "Corporate Bank Account"
-        : p.method === "bKash / Nagad / MFS"
-        ? "Merchant MFS Wallet"
-        : `${defaultBranch} · Cash Drawer`,
-    }));
-
-    const masterReceipt: ReceiptData = {
-      isMasterReceipt: true,
-      receiptNo: `MR-${file.fileNo.replace("FILE-", "")}`,
-      date: new Date().toLocaleDateString("en-GB"),
-      candidateName: file.candidate.fullName,
-      candidateNo: file.candidate.candidateNo,
-      fileNo: file.fileNo,
-      passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-      phone: file.candidate.phone,
-      country: file.country,
-      profession: file.profession,
-      agent: agentDisplay,
-      company: file.company || "Awaiting Sponsor",
-      paymentType: "Master Statement (All Payments)",
-      paymentMethod: "Office Accounts",
-      referenceNo: `STMT-${file.fileNo}`,
-      amount: totalPaid,
-      totalPaid: totalPaid,
-      totalPackage: totalPackageCost,
-      grossPackage,
-      discount: candidateDiscount,
-      officerName: file.assignedTo?.name || "Accounts Department",
-      collectorName: "Central Financial Vault / Accounts",
-      collectorRole: "Central Accounts Department",
-      collectorBranch: defaultBranch,
-      receivingAccount: "Central Operations Treasury",
-      items: masterItems,
-      dob: formattedDob,
-    };
-
-    const combinedList = [masterReceipt, ...allReceipts];
-
-    let targetIdx = 0;
-    if (isMasterOnly) {
-      targetIdx = 0;
-    } else if (targetPayment) {
-      const foundIdx = allReceipts.findIndex(
-        (r) => r.receiptNo === targetPayment.reference || r.receiptNo === targetPayment.referenceNo || r.amount === targetPayment.amount
-      );
-      if (foundIdx !== -1) targetIdx = foundIdx + 1;
-    }
-
+    const match = targetPayment ? combinedList.findIndex(receipt => receipt.sourcePaymentId === targetPayment.id) : 0;
+    const targetIdx = isMasterOnly ? 0 : Math.max(0, match);
     setActiveReceiptsList(combinedList);
     setActiveReceiptIndex(targetIdx);
-    setActiveReceipt(combinedList[targetIdx] || null);
+    setActiveReceipt(combinedList[targetIdx]);
   };
 
   const initials = file.candidate.fullName
@@ -2438,7 +2578,11 @@ export function FileProcessingWorkspace({
     .toUpperCase();
 
   const phoneClean = file.candidate.phone.replace(/[^+\d]/g, "");
-  const showSection = (sec: string) => activeDossierSection === "all" || activeDossierSection === sec;
+
+  const embassyRejections = (file.embassyBatchItems as any[])?.filter(
+    (it: any) => it.status === "RETURNED" || it.status === "REJECTED"
+  ) || [];
+  const embassyRejectionCount = embassyRejections.length;
 
   const currentStageStep = stages.findIndex((s) => s.id === file.currentStage) + 1 || 1;
   const activeStageIndex = stages.findIndex((s) => s.id === activeTab);
@@ -2450,9 +2594,18 @@ export function FileProcessingWorkspace({
     toast.success(`Copied Candidate ID ${file.candidate.candidateNo} to clipboard!`);
   };
 
-  const handleCollectPaymentSubmit = async (e: React.FormEvent) => {
+  const handleCollectPaymentSubmit = async (e: React.FormEvent, skipOverpayCheck = false) => {
     e.preventDefault();
     if (!file || collectAmount <= 0) return;
+    {
+      const wanted = collectType.replace(/\s+/g, " ").trim().toLowerCase();
+      const clash = (file.payments || []).some((p) => cleanPaymentType(p.type).replace(/\s+/g, " ").trim().toLowerCase() === wanted && !["CANCELLED", "VOID", "REFUNDED"].includes(String(p.status).toUpperCase()));
+      if (clash) { toast.error(`A payment titled "${collectType}" already exists for this candidate. Use a different title.`); return; }
+    }
+    if (collectAmount > balanceRemaining && !skipOverpayCheck) {
+      setOverpayAlert({ entered: Number(collectAmount), due: balanceRemaining, proceed: () => void handleCollectPaymentSubmit(e, true) });
+      return;
+    }
     setIsCollectingPayment(true);
     try {
       const generatedRef = collectRef || `REC-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -2553,6 +2706,68 @@ export function FileProcessingWorkspace({
 
   return (
     <div className={`file-workspace-page workspace-design-page ${mainView === "pipeline" ? "pipeline-design-page" : ""}`}>
+      <section className="print-report" aria-hidden="true">
+        <h1>Candidate Statement</h1>
+        <div className="print-report-meta">
+          <span>Candidate No: <b>{file.candidate.candidateNo}</b></span>
+          <span>File No: <b>{file.fileNo}</b></span>
+          <span>Printed: {new Date().toLocaleString("en-GB")}</span>
+        </div>
+
+        <h2>Candidate Information</h2>
+        <table className="kv">
+          <tbody>
+            <tr><th>Full Name</th><td>{file.candidate.fullName}</td><th>Phone</th><td>{file.candidate.phone || "-"}</td></tr>
+            <tr><th>Passport No</th><td>{file.candidate.passportNo || file.passport?.passportNumber || "-"}</td><th>National ID</th><td>{file.candidate.nationalId || "-"}</td></tr>
+            <tr><th>Destination</th><td>{file.country || "-"}</td><th>Profession</th><td>{file.profession || file.candidate.profession || "-"}</td></tr>
+            <tr><th>Current Stage</th><td>{file.currentStage || "-"}</td><th>Status</th><td>{file.status || "-"}</td></tr>
+            <tr><th>Agent / Referral</th><td>{file.agent || file.candidate.agentName || "Direct"}</td><th>Company / Sponsor</th><td>{file.company || file.companyRecord?.name || "-"}</td></tr>
+            <tr><th>Branch Office</th><td colSpan={3}>{file.office?.name || "-"}</td></tr>
+          </tbody>
+        </table>
+
+        <h2>Payment Summary</h2>
+        <table className="kv">
+          <tbody>
+            <tr>
+              <th>Package Rate</th><td>{grossPackage.toLocaleString()} BDT</td>
+              <th>Discount</th><td>{candidateDiscount.toLocaleString()} BDT</td>
+              <th>Net Package</th><td>{totalPackageCost.toLocaleString()} BDT</td>
+            </tr>
+            <tr>
+              <th>Total Paid</th><td>{ledger.grossPaid.toLocaleString()} BDT</td>
+              <th>Refunded</th><td>{ledger.refunded.toLocaleString()} BDT</td>
+              <th>{advanceAmount > 0 ? "Advance Extra" : "Due Amount"}</th><td><b>{(advanceAmount > 0 ? advanceAmount : balanceRemaining).toLocaleString()} BDT</b></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2>Payment Transactions</h2>
+        <table>
+          <thead>
+            <tr><th>SL</th><th>Date</th><th>Receipt / Ref</th><th>Type</th><th>Method</th><th>Collected By</th><th className="num">Amount</th><th className="num">Refunded</th></tr>
+          </thead>
+          <tbody>
+            {(file.payments || []).length === 0 ? (
+              <tr><td colSpan={8}>No payment transactions recorded yet.</td></tr>
+            ) : (
+              (file.payments || []).map((p, idx) => (
+                <tr key={p.id}>
+                  <td>{idx + 1}</td>
+                  <td>{new Date(p.collectedAt || p.createdAt).toLocaleDateString("en-GB")}</td>
+                  <td>{p.referenceNo || p.reference || "-"}</td>
+                  <td>{cleanPaymentType(p.type)}</td>
+                  <td>{p.method || "-"}</td>
+                  <td>{p.collector || "-"}</td>
+                  <td className="num">{Number(p.amount).toLocaleString()}</td>
+                  <td className="num">{(p.refunds || []).filter((r) => ["Refunded", "Completed"].includes(r.status)).reduce((sum, r) => sum + Number(r.amount), 0).toLocaleString()}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </section>
+
       <div className="pipeline-breadcrumb">DASHBOARD / CANDIDATES / {file.candidate.candidateNo}</div>
 
       {/* Incoming Transfer Banner */}
@@ -2829,10 +3044,26 @@ export function FileProcessingWorkspace({
             <div className="hero-name-section">
               <h1>
                 <span>{file.candidate.fullName}</span>
-                <span className={`pipeline-file-status status-${file.status.toLowerCase()}`}>
-                  {file.status === "COMPLETED" && "✓ "}{file.status}
-                </span>
-
+                {file.status === "REJECTED" || (file.currentStage && file.currentStage.toLowerCase().includes("reject")) ? (
+                  <span
+                    className="pipeline-file-status status-rejected"
+                    style={{ background: "#fee2e2", color: "#dc2626", border: "1px solid #fca5a5", fontWeight: 800 }}
+                  >
+                    ✕ Embassy : Reject {embassyRejectionCount > 0 ? `(${embassyRejectionCount}x)` : ""}
+                  </span>
+                ) : (
+                  <span className={`pipeline-file-status status-${file.status.toLowerCase()}`}>
+                    {file.status === "COMPLETED" && "✓ "}{file.status}
+                  </span>
+                )}
+                {embassyRejectionCount > 0 && file.status !== "REJECTED" && (
+                  <span
+                    style={{ fontSize: "11px", padding: "2px 8px", borderRadius: "12px", background: "#fef3c7", color: "#b45309", border: "1px solid #fde68a", fontWeight: 700 }}
+                    title={`Candidate has ${embassyRejectionCount} previous Embassy rejection(s)`}
+                  >
+                    ⚠️ {embassyRejectionCount}x Prev. Embassy Reject
+                  </span>
+                )}
               </h1>
 
               <div className="hero-badges-row">
@@ -2851,8 +3082,15 @@ export function FileProcessingWorkspace({
                 <span className="badge-country">
                   {getCountryFlagEmoji(undefined, file.country)} {file.country}
                 </span>
-                <span className="badge-current-stage">
-                  <span aria-hidden="true">{file.currentStage === "Flight" ? "✈" : "●"}</span>
+                <span
+                  className="badge-current-stage"
+                  style={
+                    file.currentStage && file.currentStage.toLowerCase().includes("reject")
+                      ? { background: "#fef2f2", color: "#dc2626", borderColor: "#fecaca" }
+                      : undefined
+                  }
+                >
+                  <span aria-hidden="true">{file.currentStage.toLowerCase().includes("reject") ? "✕" : file.currentStage === "Flight" ? "✈" : "●"}</span>
                   Stage: <b>{file.currentStage}</b>
                 </span>
                 {file.agent && file.agent !== "Direct" && file.agent !== "Direct Office" ? (
@@ -2885,7 +3123,7 @@ export function FileProcessingWorkspace({
 
             {phoneClean && (
               <a data-action-ui="secondary" data-action-size="normal"
-                href={`https://wa.me/${phoneClean.startsWith("+") ? phoneClean.slice(1) : phoneClean}`}
+                href={`https://wa.me/${whatsappDigits(phoneClean)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="profile-btn profile-btn-emerald"
@@ -2898,14 +3136,23 @@ export function FileProcessingWorkspace({
             <button data-action-ui="secondary" data-action-size="normal"
               type="button"
               className="profile-btn profile-btn-blue"
+              onClick={() => window.print()}
+              title="Print candidate payment statement"
+            >
+              📄 Print Statement
+            </button>
+
+            <button data-action-ui="secondary" data-action-size="normal"
+              type="button"
+              className="profile-btn profile-btn-blue"
               onClick={() => openFileReceipt(undefined, true)}
               title="Print Official Master Money Receipt"
             >
               🖨 Print Receipt
             </button>
 
-            {/* Direct Collect Payment Button for Accounts & Cashier */}
-            {isAccountant && (
+            {/* Counter cashier deposit: Accounts & Cashier, Super Administrator and Processing Officer */}
+            {(isAccountant || isSuperAdmin || isProcessingManager) && (
               <button
                 type="button"
                 className="profile-btn"
@@ -3144,7 +3391,8 @@ export function FileProcessingWorkspace({
           </div>
           <div className="pipeline-steps">
             {stages.map((stage) => {
-              const completed = isStageCompleted(stage.id);
+              const completed = isStageDone(stage);
+              const uploadedOnly = completed && !isStageCompleted(stage.id);
               const selected = stage.id === activeTab;
               const current = stage.id === file.currentStage;
               const stageRecords = file.stageHistory?.records.filter(r => r.stageKey === stage.code && !r.trashedAt) || [];
@@ -3152,7 +3400,7 @@ export function FileProcessingWorkspace({
               const statusText = currentRecord ? recordStatus(currentRecord) : "";
               const countText = stageRecords.length === 1 ? "1 record" : `${stageRecords.length} records`;
               const historyText = stageRecords.length > 0 ? `${countText}${statusText ? ` · ${statusText}` : ""}` : "";
-              const subtitleText = completed ? "✓ Completed" : current ? "● In Progress" : stage.subtitle;
+              const subtitleText = completed ? (uploadedOnly ? "✓ Document uploaded" : "✓ Completed") : current ? "● In Progress" : stage.subtitle;
               return (
                 <button key={stage.id} type="button" aria-pressed={selected}
                   className={`pipeline-step ${completed ? "completed" : ""} ${selected ? "selected" : ""}`}
@@ -3196,9 +3444,9 @@ export function FileProcessingWorkspace({
           className={`view-tab-btn ${mainView === "dossier" ? "active" : ""}`}
           onClick={() => setMainView("dossier")}
         >
-          <span className="pipeline-tab-symbol">📋</span> 360° Master Dossier
+          <span className="pipeline-tab-symbol">📋</span> 360° Candidate Dossier
           <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${mainView === "dossier" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
-            16 Tables
+            Profile &amp; files
           </span>
         </button>
         <button
@@ -3231,7 +3479,13 @@ export function FileProcessingWorkspace({
             {/* Two-Column Layout: Active Stage Form (Left) & Sticky Widgets (Right) */}
             <div className="file-main-grid">
               <div className="file-content-area">
-                <div ref={stageFormRef} key={formRecordKey}>
+                <div ref={stageFormRef} key={formRecordKey} className={canEditFile ? undefined : "stage-view-only"}>
+                {!canEditFile && (
+                  <div className="stage-view-only-notice" role="status">
+                    <Lock size={14} aria-hidden="true" />
+                    <span>View only. You can follow this candidate through the pipeline and open or download the scans, but not change this step.</span>
+                  </div>
+                )}
                 {/* 1. Passport Form */}
                 {activeTab === "Passport Entry" && (
                   <div className="stage-card">
@@ -3436,7 +3690,7 @@ export function FileProcessingWorkspace({
                             <input
                               ref={passportInputRef}
                               type="file"
-                              accept="image/jpeg,image/png,image/webp"
+                              accept="application/pdf,image/jpeg,image/png,image/webp"
                               className="hidden"
                               style={{ display: "none" }}
                               onChange={handlePassportFileSelect}
@@ -3444,7 +3698,7 @@ export function FileProcessingWorkspace({
                             <input
                               ref={passportBackInputRef}
                               type="file"
-                              accept="image/jpeg,image/png,image/webp"
+                              accept="application/pdf,image/jpeg,image/png,image/webp"
                               className="hidden"
                               style={{ display: "none" }}
                               onChange={handlePassportBackFileSelect}
@@ -3461,13 +3715,13 @@ export function FileProcessingWorkspace({
                               <div
                                 className="passport-file-display"
                                 onClick={() => passportInputRef.current?.click()}
-                                title={passportFile?.name || "Choose passport scan image"}
+                                title={passportFile?.name || "Choose passport PDF or scan image"}
                               >
                                 <Upload size={14} className="passport-file-icon" />
                                 <span className="passport-file-text">
                                   {passportFile
                                     ? passportFile.name
-                                    : (attachedFiles["passport"]?.fileName || (passportPreviewUrl ? "Physical Passport Scan Attached" : "Choose passport file (JPEG, PNG, WebP)..."))}
+                                    : (attachedFiles["passport"]?.fileName || (passportPreviewUrl ? "Physical Passport Scan Attached" : "Choose passport file (PDF, JPEG, PNG, WebP)..."))}
                                 </span>
                               </div>
                               <button
@@ -3489,6 +3743,7 @@ export function FileProcessingWorkspace({
                                 )}
                               </button>
                             </div>
+                            <small className="candidate-create-hint">PDF, JPEG, PNG or WebP · maximum 10 MB. PDF OCR supports up to 2 pages.</small>
                           </div>
 
                           <label>
@@ -3568,13 +3823,12 @@ export function FileProcessingWorkspace({
                           <label>
                             <div className="passport-label-header">
                               <span className="passport-field-title">
-                                Given Name <span className="passport-req-text">(Required)</span>
+                                Given Name <span className="passport-opt-text">(Optional)</span>
                               </span>
                             </div>
                             <input
                               name="givenName"
                               placeholder="e.g. FAIAZ ATIF"
-                              required
                               value={givenNameVal}
                               onChange={(e) => handleGivenNameChange(e.target.value)}
                             />
@@ -3737,19 +3991,19 @@ export function FileProcessingWorkspace({
                                 {verificationStatusVal === "Verified" ? "✓ Verified & Original In Hand" : verificationStatusVal === "Pending" ? "● Pending Verification" : "✕ Defective / Expired"}
                               </span>
                             </div>
-                            <input
-                              type="text"
+                            <select
                               name="verificationStatus"
-                              placeholder="e.g. Verified, Pending, Rejected"
+                              aria-label="Passport Verification Status"
                               value={verificationStatusVal}
                               onChange={(e) => setVerificationStatusVal(e.target.value)}
-                              list="passport-verification-options"
-                            />
-                            <datalist id="passport-verification-options">
-                              <option value="Verified" />
-                              <option value="Pending" />
-                              <option value="Rejected" />
-                            </datalist>
+                            >
+                              <option value="Pending">Pending</option>
+                              <option value="Verified">Verified</option>
+                              <option value="Rejected">Rejected</option>
+                              {verificationStatusVal && !["Pending", "Verified", "Rejected"].includes(verificationStatusVal) && (
+                                <option value={verificationStatusVal}>{verificationStatusVal}</option>
+                              )}
+                            </select>
                           </label>
 
                           {ocrExtractedNotice && (
@@ -3796,7 +4050,7 @@ export function FileProcessingWorkspace({
                           disabled={saving || isScanningOCR}
                           className="primary-action-btn"
                         >
-                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Passport Record" : isStageCompleted("Passport Entry") ? "💾 Update Passport Information" : "💾 Save Passport Details"}
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Passport Record" : Boolean(selectedStageRecord) ? "💾 Update Passport Information" : "💾 Save Passport Details"}
                         </button>
                       </div>
                     </form>
@@ -3808,8 +4062,8 @@ export function FileProcessingWorkspace({
                   <div className="stage-card">
                     <div className="stage-card-header">
                       <div style={{ minWidth: 0, flex: "1 1 auto" }}>
-                        <h2>🏥 2. GCC GAMCA Medical Checkup &amp; Biometrics</h2>
-                        <p>Record GCC medical examination center slip, 10-finger biometrics, photo collection, and Fit/Unfit status.</p>
+                        <h2>Medical Center Information</h2>
+                        <p>Record the medical center, report details, dates and fitness result from any medical report.</p>
                       </div>
                       <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
                         {canEditFile && (
@@ -3833,7 +4087,7 @@ export function FileProcessingWorkspace({
                               country: file.country,
                               profession: file.profession,
                               company: file.company,
-                              title: "GAMCA Medical Certificate",
+                              title: "Medical Report",
                               category: "medical",
                               url: attachedFiles["medical"]?.url,
                               fileNumber: file.fileNo,
@@ -3847,7 +4101,7 @@ export function FileProcessingWorkspace({
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
-                      <span><b>Current Action Required:</b> Confirm GCC GAMCA medical fitness test result (FIT), 10-Finger Biometrics, and click <b>"Save Medical &amp; Move to Police Clearance ➔"</b>.</span>
+                      <span><b>Stage Information:</b> Upload a medical report for OCR or enter its details manually. Review the result before saving.</span>
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -3855,86 +4109,85 @@ export function FileProcessingWorkspace({
                         const form = new FormData(e.currentTarget);
                         void handleStageUpdate("update-medical", {
                           centerName: form.get("centerName"),
+                          nationality: form.get("nationality"),
+                          centerCode: form.get("centerCode"),
+                          reportNumber: form.get("reportNumber"),
+                          reportDate: form.get("reportDate"),
                           result: form.get("result"),
                           testDate: form.get("testDate"),
                           expiryDate: form.get("expiryDate"),
-                          tenFingerDone: form.get("tenFingerDone") === "on",
-                          pictureCollected: form.get("pictureCollected") === "on",
-                          medicalSlip: form.get("medicalSlip") === "on",
                           remarks: form.get("remarks"),
                         });
                       }}
                     >
                       <div className="form-grid">
                         <label>
-                          Medical Center Name
-                          <input name="centerName" defaultValue={file.medical?.[0]?.centerName || file.medical?.[0]?.center || "Ibn Sina GCC Medical Center, Dhaka"} />
-                        </label>
-                        <label>
-                          Medical Result Status *
+                          Nationality
                           <input
-                            type="text"
-                            name="result"
-                            required
-                            placeholder="e.g. FIT, UNFIT, IN_PROGRESS"
-                            defaultValue={file.medical?.[0]?.result || "FIT"}
-                            list="medical-result-options"
+                            name="nationality"
+                            placeholder="e.g. Bangladeshi"
+                            maxLength={100}
+                            defaultValue={String((file.medical?.[0]?.metadata as Record<string, any> | undefined)?.nationality || "")}
                           />
-                          <datalist id="medical-result-options">
-                            <option value="FIT" />
-                            <option value="UNFIT" />
-                            <option value="IN_PROGRESS" />
-                          </datalist>
                         </label>
                         <label>
-                          Medical Test Date
+                          Medical Center
+                          <input name="centerName" placeholder="Medical center or clinic name" defaultValue={file.medical?.[0]?.centerName || file.medical?.[0]?.center || ""} />
+                        </label>
+                        <label>
+                          Center Code (Optional)
+                          <input
+                            name="centerCode"
+                            placeholder="Center code, if printed"
+                            defaultValue={String((file.medical?.[0]?.metadata as Record<string, any> | undefined)?.centerCode || "")}
+                          />
+                        </label>
+                        <label>
+                          Report / Registration No. (Optional)
+                          <input name="reportNumber" maxLength={200} placeholder="Report, registration or certificate number" defaultValue={String((file.medical?.[0]?.metadata as Record<string, any> | undefined)?.reportNumber || "")} />
+                        </label>
+                        <label>
+                          Examination / Test Date
                           <input
                             name="testDate"
                             type="date"
-                            defaultValue={file.medical?.[0]?.testDate ? file.medical[0].testDate.slice(0, 10) : new Date().toISOString().slice(0, 10)}
+                            defaultValue={file.medical?.[0]?.testDate?.slice(0, 10) || ""}
                           />
                         </label>
-                        
                         <label>
-                          Medical Report Expiry Date
-                          <input name="expiryDate" type="date" defaultValue={file.medical?.[0]?.expiryDate?.slice(0, 10) || ""} />
+                          Report / Approval Date (Optional)
+                          <input name="reportDate" type="date" defaultValue={String((file.medical?.[0]?.metadata as Record<string, any> | undefined)?.reportDate || "").slice(0, 10)} />
+                        </label>
+                        <label>
+                          Valid Until / Expiry Date (Optional)
+                          <input
+                            name="expiryDate"
+                            type="date"
+                            defaultValue={file.medical?.[0]?.expiryDate?.slice(0, 10) || ""}
+                          />
+                          <small style={{ color: "var(--muted)", fontWeight: 500 }}>
+                            Use the date printed on the report, if available.
+                          </small>
+                        </label>
+                        <label>
+                          Fitness Result *
+                          <select name="result" required defaultValue={file.medical?.[0]?.result || ""}>
+                            <option value="">Select result</option>
+                            <option value="FIT">FIT</option>
+                            <option value="UNFIT">UNFIT</option>
+                            <option value="IN_PROGRESS">Pending / In Progress</option>
+                          </select>
+                        </label>
+                        <label style={{ gridColumn: "1 / -1" }}>
+                          Remarks (Optional)
+                          <textarea name="remarks" rows={2} placeholder="Any report notes or follow-up details" defaultValue={String((file.medical?.[0]?.metadata as Record<string, any> | undefined)?.remarks || "")} />
                         </label>
                         {/* Biometric & Checklist Strip from sidebar Medical page */}
-                        <div className="medical-checklist-wrapper full" style={{ gridColumn: "1 / -1", width: "100%" }}>
-                          <span className="medical-checklist-title">GCC Biometrics &amp; Physical Verification Checklist</span>
-                          <div className="medical-checklist-grid">
-                            <label className="checkbox-card medical-checkbox-card">
-                              <input
-                                type="checkbox"
-                                name="tenFingerDone"
-                                defaultChecked={Boolean(file.medical?.[0]?.metadata?.tenFingerDone ?? true)}
-                              />
-                              <span className="medical-checkbox-text">🖐️ 10-Fingerprint Biometric Done</span>
-                            </label>
-                            <label className="checkbox-card medical-checkbox-card">
-                              <input
-                                type="checkbox"
-                                name="pictureCollected"
-                                defaultChecked={Boolean(file.medical?.[0]?.metadata?.pictureCollected ?? true)}
-                              />
-                              <span className="medical-checkbox-text">📷 Medical Picture Collected</span>
-                            </label>
-                            <label className="checkbox-card medical-checkbox-card">
-                              <input
-                                type="checkbox"
-                                name="medicalSlip"
-                                defaultChecked={Boolean(file.medical?.[0]?.metadata?.medicalSlip ?? true)}
-                              />
-                              <span className="medical-checkbox-text">📄 Physical Medical Slip In Hand</span>
-                            </label>
-                          </div>
-                        </div>
-
                         <FileUploadField
                           fileId={file.id}
                           canScan={canEditFile && !workflowOCRBusy}
                           onScanBusy={setWorkflowOCRBusy}
-                          label="Attach GAMCA Medical Fit Certificate Scan (Optional)"
+                          label="Attach Medical Report (PDF or Image)"
                           category="medical"
                           attachedFile={attachedFiles["medical"]}
                           onFileSelect={(f) => handleLocalFileUpload("medical", f)}
@@ -3946,11 +4199,11 @@ export function FileProcessingWorkspace({
                               country: file.country,
                               profession: file.profession,
                               company: file.company,
-                              title: "GAMCA Medical Certificate",
+                              title: "Medical Report",
                               category: "medical",
                               url: attachedFiles["medical"]?.url,
                               fileNumber: file.fileNo,
-                              verifiedStatus: "FIT",
+                              verifiedStatus: file.medical?.[0]?.result || "Pending",
                             })
                           }
                           onRemove={() => handleRemoveFile("medical")}
@@ -3958,7 +4211,7 @@ export function FileProcessingWorkspace({
                       </div>
                       <div className="form-actions">
                         <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
-                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Medical Record" : isStageCompleted("Medical") ? "💾 Update Medical Information" : "💾 Save Medical Information"}
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New Medical Record" : Boolean(selectedStageRecord) ? "💾 Update Medical Information" : "💾 Save Medical Information"}
                         </button>
                       </div>
                     </form>
@@ -4133,7 +4386,7 @@ export function FileProcessingWorkspace({
                         </div>
                         <div className="form-actions" style={{ marginTop: "16px" }}>
                           <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
-                            {saving ? "Saving..." : newStageRecord ? "💾 Save New Fit Card Record" : isStageCompleted("Fit Card") ? "💾 Update Fit Card Information" : "💾 Save Fit Card Information"}
+                            {saving ? "Saving..." : newStageRecord ? "💾 Save New Fit Card Record" : Boolean(selectedStageRecord) ? "💾 Update Fit Card Information" : "💾 Save Fit Card Information"}
                           </button>
                         </div>
                       </form>
@@ -4193,9 +4446,9 @@ export function FileProcessingWorkspace({
                         const form = new FormData(e.currentTarget);
                         void handleStageUpdate("update-police", {
                           applicationNumber: form.get("applicationNumber"),
-                          applicationDate: form.get("applicationDate"),
+                          policeStation: form.get("policeStation"),
+                          policeDistrict: form.get("policeDistrict"),
                           issueDate: form.get("issueDate"),
-                          expiryDate: form.get("expiryDate"),
                           result: form.get("result"),
                           status: form.get("status"),
                         });
@@ -4203,35 +4456,22 @@ export function FileProcessingWorkspace({
                     >
                       <div className="form-grid">
                         <label>
-                          PCC Application Number *
-                          <input
-                            name="applicationNumber"
-                            defaultValue={file.police?.[0]?.applicationNumber || `PCC-${file.fileNo}`}
-                            required
-                          />
+                          Reference No. *
+                          <input name="applicationNumber" placeholder="e.g. 1BNKDPQ" required />
                         </label>
                         <label>
-                          Application Date
-                          <input
-                            name="applicationDate"
-                            type="date"
-                            defaultValue={new Date().toISOString().slice(0, 10)}
-                          />
+                          Police Station
+                          <input name="policeStation" placeholder="e.g. Bandar" />
+                        </label>
+                        <label>
+                          Police District
+                          <input name="policeDistrict" placeholder="e.g. Barishal" />
                         </label>
                         <label>
                           Issue Date
                           <input
                             name="issueDate"
                             type="date"
-                            defaultValue={new Date().toISOString().slice(0, 10)}
-                          />
-                        </label>
-                        <label>
-                          Expiry Date (180 Days)
-                          <input
-                            name="expiryDate"
-                            type="date"
-                            defaultValue={new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
                           />
                         </label>
                         <label>
@@ -4325,7 +4565,7 @@ export function FileProcessingWorkspace({
                             type="text"
                             name="type"
                             placeholder="e.g. First Payment Deposit, Second Payment (Visa)..."
-                            defaultValue={file.payments && file.payments.length > 0 ? "Second Payment (Visa Fee)" : "First Payment Deposit"}
+                            defaultValue={nextPaymentTitle}
                             required
                           />
                         </label>
@@ -4337,20 +4577,9 @@ export function FileProcessingWorkspace({
 
                         <label>
                           Payment Method
-                          <input
-                            type="text"
-                            name="method"
-                            placeholder="e.g. Cash at Office, Bank Transfer, bKash"
-                            defaultValue="Cash at Office"
-                            list="payment-method-options"
-                          />
-                          <datalist id="payment-method-options">
-                            <option value="Cash at Office" />
-                            <option value="Bank Transfer / Deposit" />
-                            <option value="bKash / Nagad / MFS" />
-                            <option value="Bank Cheque" />
-                            <option value="Office Accounts" />
-                          </datalist>
+                          <select name="method" defaultValue="Cash at Office">
+                            {PAYMENT_METHODS.map(method => <option key={method} value={method}>{method}</option>)}
+                          </select>
                         </label>
 
                         <label>
@@ -4623,7 +4852,7 @@ export function FileProcessingWorkspace({
                     </div>
                     <div className="stage-guidance-banner">
                       <Sparkles size={16} className="text-indigo-600 shrink-0" />
-                      <span><b>Stage Information:</b> Enter Saudi MOFA and Embassy Visa Stamping number and save.</span>
+                      <span><b>Stage Information:</b> Record the Saudi visa platform (MOFA) application details and save.</span>
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -4631,48 +4860,52 @@ export function FileProcessingWorkspace({
                         const form = new FormData(e.currentTarget);
                         void handleStageUpdate("update-mofa", {
                           mofaNumber: form.get("mofaNumber"),
-                          visaNumber: form.get("visaNumber"),
                           issueDate: form.get("issueDate"),
-                          expiryDate: form.get("expiryDate"),
+                          embassy: form.get("embassy"),
+                          visaType: form.get("visaType"),
+                          entries: form.get("entries"),
+                          occupation: form.get("occupation"),
+                          sponsorName: form.get("sponsorName"),
                           status: form.get("status"),
                         });
                       }}
                     >
                       <div className="form-grid">
                         <label>
-                          MOFA Number *
-                          <input
-                            name="mofaNumber"
-                            defaultValue={file.mofa?.[0]?.mofaNumber || `MOFA-${Date.now().toString().slice(-7)}`}
-                            required
-                          />
+                          Application Number *
+                          <input name="mofaNumber" placeholder="e.g. E824828523" required />
                         </label>
                         <label>
-                          Linked Visa Number (Optional)
-                          <input
-                            name="visaNumber"
-                            defaultValue={file.visas?.[0]?.visaNumber || ""}
-                          />
+                          Application Date
+                          <input name="issueDate" type="date" />
                         </label>
                         <label>
-                          MOFA Submission Date
-                          <input name="issueDate" type="date" defaultValue={new Date().toISOString().slice(0, 10)} />
+                          Saudi Mission In
+                          <input name="embassy" placeholder="e.g. Dhaka" />
                         </label>
                         <label>
-                          Authorization Expiry Date (Optional)
-                          <input
-                            name="expiryDate"
-                            type="date"
-                            defaultValue={new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
-                          />
+                          Visa Type
+                          <input name="visaType" placeholder="e.g. Work" />
                         </label>
                         <label>
-                          MOFA Application Status
+                          Number of Entries
+                          <input name="entries" placeholder="e.g. Single - 90 Day" />
+                        </label>
+                        <label>
+                          Occupation
+                          <input name="occupation" placeholder="e.g. Load and unload worker" />
+                        </label>
+                        <label>
+                          Sponsor Name
+                          <input name="sponsorName" placeholder="Sponsor / company name" />
+                        </label>
+                        <label>
+                          Application Status
                           <input
                             type="text"
                             name="status"
                             required
-                            placeholder="e.g. Submitted, Processing, Approved, Hold, Rejected"
+                            placeholder="e.g. Submitted, Approved"
                             defaultValue={file.mofa?.[0]?.status || "Submitted"}
                             list="mofa-status-options"
                           />
@@ -4712,7 +4945,7 @@ export function FileProcessingWorkspace({
                       </div>
                       <div className="form-actions">
                         <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
-                          {saving ? "Saving..." : newStageRecord ? "💾 Save New MOFA Record" : isStageCompleted("Mofa") ? "💾 Update MOFA Record" : "💾 Save MOFA Record"}
+                          {saving ? "Saving..." : newStageRecord ? "💾 Save New MOFA Record" : Boolean(selectedStageRecord) ? "💾 Update MOFA Record" : "💾 Save MOFA Record"}
                         </button>
                       </div>
                     </form>
@@ -4988,7 +5221,7 @@ export function FileProcessingWorkspace({
                       <div className="form-actions pipeline-save-actions">
                         <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn pipeline-save-action">
                           <Save aria-hidden="true" />
-                          {saving ? "Saving..." : newStageRecord ? "Save New E-Visa Record" : isStageCompleted("E-Visa Stamping") ? "Update E-Visa Information" : "Save E-Visa Details"}
+                          {saving ? "Saving..." : newStageRecord ? "Save New E-Visa Record" : Boolean(selectedStageRecord) ? "Update E-Visa Information" : "Save E-Visa Details"}
                         </button>
                       </div>
                     </form>
@@ -5126,7 +5359,7 @@ export function FileProcessingWorkspace({
                   <div className="stage-card pipeline-flight-card">
                     <div className="stage-card-header">
                       <div style={{ minWidth: 0, flex: "1 1 auto" }}>
-                        <h2>9. Flight Booking &amp; Candidate Departure</h2>
+                        <h2>Flight Booking &amp; Candidate Departure</h2>
                         <p>Issue final flight e-ticket, departure schedule, and complete candidate deployment cycle.</p>
                       </div>
                       <div className="stage-card-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", justifyContent: "flex-end", flexShrink: 0, flexWrap: "nowrap", marginLeft: "auto" }}>
@@ -5176,68 +5409,71 @@ export function FileProcessingWorkspace({
                           flightNumber: form.get("flightNumber"),
                           departureDate: form.get("departureDate"),
                           pnr: form.get("pnr"),
+                          ticketNumber: form.get("ticketNumber"),
+                          departureAirport: form.get("departureAirport"),
+                          destination: form.get("destination"),
+                          arrivalDate: form.get("arrivalDate"),
+                          baggage: form.get("baggage"),
+                          connections: form.get("connections"),
+                          flightSegments: form.get("flightSegments"),
                         });
                       }}
                     >
-                      <div className="form-grid pipeline-flight-fields">
-                        <label>
-                          Airline
-                          <input
-                            type="text"
-                            name="airline"
-                            placeholder="e.g. Saudia Airlines, Biman Bangladesh, Emirates"
-                            defaultValue="Saudia Airlines"
-                            list="airline-options"
-                          />
-                          <datalist id="airline-options">
-                            <option value="Saudia Airlines" />
-                            <option value="Biman Bangladesh" />
-                            <option value="Emirates" />
-                            <option value="FlyDubai" />
-                          </datalist>
-                        </label>
-                        <label>
-                          <span>Flight Number <em>*</em></span>
-                          <input name="flightNumber" defaultValue="SV-803" required />
-                        </label>
-                        <label>
-                          <span>Departure Date &amp; Time <em>*</em></span>
-                          <input
-                            name="departureDate"
-                            type="datetime-local"
-                            defaultValue={new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16)}
-                            required
-                          />
-                        </label>
-                        <label>
-                          PNR / Ticket Number
-                          <input name="pnr" defaultValue="PNR-8921098" />
-                        </label>
-                        <FileUploadField
-                          fileId={file.id}
-                          canScan={canEditFile && !workflowOCRBusy}
-                          onScanBusy={setWorkflowOCRBusy}
-                          label="Attach Flight Air E-Ticket (Optional)"
-                          category="flight"
-                          attachedFile={attachedFiles["flight"]}
-                          onFileSelect={(f) => handleLocalFileUpload("flight", f)}
-                          onPreview={() =>
-                            setActiveDoc({
-                              candidateName: file.candidate.fullName,
-                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                              candidateNo: file.candidate.candidateNo,
-                              country: file.country,
-                              profession: file.profession,
-                              company: file.company,
-                              title: "Flight Air E-Ticket",
-                              category: "flight",
-                              url: attachedFiles["flight"]?.url,
-                              fileNumber: file.fileNo,
-                              verifiedStatus: "Confirmed / Booked",
-                            })
-                          }
-                          onRemove={() => handleRemoveFile("flight")}
-                        />
+                      <div className="pipeline-flight-sections">
+                        <section className="pipeline-flight-section" aria-labelledby="flight-booking-heading">
+                          <h3 id="flight-booking-heading">Booking details</h3>
+                          <div className="form-grid pipeline-flight-booking-fields">
+                            <label>Booking Reference / PNR
+                              <input name="pnr" placeholder="Airline booking reference" />
+                            </label>
+                            <label>Ticket Number (Optional)
+                              <input name="ticketNumber" placeholder="E-ticket number, if printed" />
+                            </label>
+                          </div>
+                        </section>
+                        <section className="pipeline-flight-section" aria-labelledby="flight-route-heading">
+                          <h3 id="flight-route-heading">Route &amp; schedule</h3>
+                          <FlightRouteFields key={formRecordKey} />
+                          <p className="pipeline-flight-hint">Add every flight in travel order. Times are local to each airport.</p>
+                        </section>
+                        <section className="pipeline-flight-section" aria-labelledby="flight-additional-heading">
+                          <h3 id="flight-additional-heading">Baggage</h3>
+                          <div className="form-grid pipeline-flight-ticket-fields">
+                            <label>Baggage (Optional)
+                              <input name="baggage" placeholder="e.g. 30 kg" />
+                            </label>
+                          </div>
+                        </section>
+                        <section className="pipeline-flight-section" aria-labelledby="flight-ticket-heading">
+                          <h3 id="flight-ticket-heading">E-ticket attachment</h3>
+                          <div className="form-grid pipeline-flight-ticket-fields">
+                            <FileUploadField
+                              fileId={file.id}
+                              canScan={canEditFile && !workflowOCRBusy}
+                              onScanBusy={setWorkflowOCRBusy}
+                              label="Attach Flight Air E-Ticket (Optional)"
+                              category="flight"
+                              attachedFile={attachedFiles["flight"]}
+                              onFileSelect={(f) => handleLocalFileUpload("flight", f)}
+                              onPreview={() =>
+                                setActiveDoc({
+                                  candidateName: file.candidate.fullName,
+                                  passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+                                  candidateNo: file.candidate.candidateNo,
+                                  country: file.country,
+                                  profession: file.profession,
+                                  company: file.company,
+                                  title: "Flight Air E-Ticket",
+                                  category: "flight",
+                                  url: attachedFiles["flight"]?.url,
+                                  fileNumber: file.fileNo,
+                                  verifiedStatus: "Confirmed / Booked",
+                                })
+                              }
+                              onRemove={() => handleRemoveFile("flight")}
+                            />
+                          </div>
+                        </section>
                       </div>
                       <div className="form-actions">
                         <button data-action-ui="primary" data-action-size="normal" type="submit" disabled={saving || workflowOCRBusy} className="primary-action-btn">
@@ -5266,7 +5502,10 @@ export function FileProcessingWorkspace({
                       e.stage === currentCustomStage.label
                   );
                   const latestCustomEvent = customStageEvents[0];
-                  const savedCustomData = (latestCustomEvent?.data as Record<string, any>) || {};
+                  // Clean form unless a table row is being edited.
+                  const savedCustomData = selectedStageRecord
+                    ? ((selectedStageRecord.data?.formData as Record<string, any>) || (latestCustomEvent?.data as Record<string, any>) || {})
+                    : {};
 
                   const isBiometric = /bio/i.test(currentCustomStage.code) || /bio/i.test(currentCustomStage.label);
 
@@ -5376,7 +5615,6 @@ export function FileProcessingWorkspace({
                         <Sparkles size={16} className="text-indigo-600 shrink-0" />
                         <span><b>Stage Information:</b> {currentCustomStage.description || "Enter and verify candidate custom milestone parameters and save."}</span>
                       </div>
-
                       <form
                         onSubmit={async (e) => {
                           e.preventDefault();
@@ -5428,22 +5666,24 @@ export function FileProcessingWorkspace({
                                         {fld.label} {fld.required && <span className="text-rose-500">*</span>}
                                       </span>
                                       {fld.type === "select" ? (
-                                        <>
-                                          <input
-                                            type="text"
-                                            name={`field_${fld.id}`}
-                                            defaultValue={savedVal}
-                                            placeholder={fld.placeholder || `Enter or select ${fld.label}...`}
-                                            required={fld.required}
-                                            list={`custom-field-${fld.id}-options`}
-                                            style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
-                                          />
-                                          <datalist id={`custom-field-${fld.id}-options`}>
-                                            {(fld.options || "").split(",").map((opt: string) => (
-                                              <option key={opt.trim()} value={opt.trim()} />
-                                            ))}
-                                          </datalist>
-                                        </>
+                                        (() => {
+                                          const opts = (fld.options || "").split(",").map((o: string) => o.trim()).filter(Boolean);
+                                          const current = String(savedVal ?? "");
+                                          if (current && !opts.includes(current)) opts.push(current);
+                                          return (
+                                            <select
+                                              name={`field_${fld.id}`}
+                                              defaultValue={current}
+                                              required={fld.required}
+                                              style={{ height: "42px", borderRadius: "10px", border: "1px solid #cbd5e1", padding: "0 12px", background: "#f8fafc", fontSize: "13px" }}
+                                            >
+                                              <option value="">{fld.placeholder || `Select ${fld.label}...`}</option>
+                                              {opts.map((opt: string) => (
+                                                <option key={opt} value={opt}>{opt}</option>
+                                              ))}
+                                            </select>
+                                          );
+                                        })()
                                       ) : (
                                         <input
                                           type={fld.type === "number" ? "number" : fld.type === "date" ? "date" : "text"}
@@ -5512,6 +5752,7 @@ export function FileProcessingWorkspace({
                                     canScan={canEditFile && !workflowOCRBusy}
                                     onScanBusy={setWorkflowOCRBusy}
                                     key={fld.id}
+                                    passportPhoto={isPassportPhotoStage(currentCustomStage)}
                                     label={fld.label || "Attach File / Document Scan"}
                                     category={`custom_${currentCustomStage.code}_${fld.id}`}
                                     attachedFile={attachedFiles[`custom_${currentCustomStage.code}_${fld.id}`]}
@@ -5567,7 +5808,9 @@ export function FileProcessingWorkspace({
                             fileId={file.id}
                             canScan={canEditFile && !workflowOCRBusy}
                             onScanBusy={setWorkflowOCRBusy}
-                            label={`Upload ${currentCustomStage.label} document for OCR`}
+                            key={`custom_${currentCustomStage.code}_scan`}
+                            passportPhoto={isPassportPhotoStage(currentCustomStage)}
+                            label={isPassportPhotoStage(currentCustomStage) ? `Upload ${currentCustomStage.label}` : `Upload ${currentCustomStage.label} document for OCR`}
                             category={`custom_${currentCustomStage.code}_scan`}
                             attachedFile={attachedFiles[`custom_${currentCustomStage.code}_scan`]}
                             onFileSelect={(f) => handleLocalFileUpload(`custom_${currentCustomStage.code}_scan`, f)}
@@ -5610,8 +5853,8 @@ export function FileProcessingWorkspace({
                 </div>
 
                 {/* Record History Table positioned below section form */}
-                {activeRecordKey === "PAYMENT" && <PaymentTransactionHistory payments={file.payments || []} canRefund={canEditFile && allows("payment-collection", "refund")} onRefresh={() => query.refetch()} onReceipt={payment => openFileReceipt(payment)} />}
-                {stageHistory && activeRecordStage && (
+                {activeRecordKey === "PAYMENT" && <PaymentTransactionHistory payments={file.payments || []} documents={stageHistory?.documents ?? []} canRefund={allows("payment-collection", "refund")} onRefresh={() => query.refetch()} onReceipt={payment => openFileReceipt(payment)} />}
+                {stageHistory && activeRecordStage && activeRecordKey !== "PAYMENT" && (
                   <WorkflowRecordHistory
                     key={activeRecordKey}
                     history={stageHistory}
@@ -5623,7 +5866,11 @@ export function FileProcessingWorkspace({
                     canEdit={canEditFile}
                     canDelete={canEditFile && (allows("files", "delete") || allows(countryModule(file.country), "delete"))}
                     busy={saving || workflowOCRBusy || isScanningOCR}
-                    onSelect={(record, isNew) => setRecordEditor({ stageKey: activeRecordKey, recordId: record?.id, isNew, nonce: Date.now() })}
+                    onSelect={(record, isNew) => {
+                      setRecordEditor({ stageKey: activeRecordKey, recordId: record?.id, isNew, nonce: Date.now() });
+                      // Edit loads the record into the form above the table: bring the form into view.
+                      if (record) setTimeout(() => stageFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                    }}
                     onMutate={handleHistoryMutation}
                     hideNewRecordButton={true}
                   />
@@ -5712,145 +5959,105 @@ export function FileProcessingWorkspace({
 
                   {/* Super Admin Approval Action Card for Pending Discount Request */}
                   {isSuperAdmin && pendingDiscountRequest && (
-                    <div style={{
-                      margin: "0 0 12px 0",
-                      padding: "10px 14px",
-                      borderRadius: "10px",
-                      background: "#fffbeb",
-                      border: "1px solid #fde68a",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                      fontSize: "12px",
-                    }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span style={{ fontWeight: 800, color: "#92400e", display: "flex", alignItems: "center", gap: "6px" }}>
-                          <Clock size={13} color="#d97706" /> Discount Request: ৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT
-                        </span>
-                        <span style={{ fontSize: "11px", color: "#b45309", fontWeight: 600 }}>
-                          by {pendingDiscountRequest.completedBy || "Processing Officer"}
-                        </span>
-                      </div>
-                      {pendingDiscountRequest.data?.reason && (
-                        <div style={{
-                          fontSize: "11.5px",
-                          color: "#78350f",
-                          fontStyle: "italic",
-                          background: "rgba(254, 243, 199, 0.7)",
-                          padding: "5px 9px",
-                          borderRadius: "6px",
-                          borderLeft: "3px solid #f59e0b",
-                        }}>
-                          "{pendingDiscountRequest.data.reason}"
+                    <section className="ledger-discount-card" aria-label="Pending discount request">
+                      <div className="ledger-discount-top">
+                        <span className="ledger-discount-icon"><Tag size={14} /></span>
+                        <div className="ledger-discount-title">
+                          <small>Discount request</small>
+                          <b>৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT</b>
                         </div>
+                        <span className="ledger-discount-pending"><Clock size={10} /> Pending</span>
+                      </div>
+                      <p className="ledger-discount-by">
+                        Requested by <b>{pendingDiscountRequest.completedBy || "Processing Officer"}</b>
+                      </p>
+                      {pendingDiscountRequest.data?.reason && String(pendingDiscountRequest.data.reason).replace(/[.\s]/g, "") !== "" && (
+                        <blockquote className="ledger-discount-reason">{String(pendingDiscountRequest.data.reason)}</blockquote>
                       )}
-                      <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                      <div className="ledger-discount-actions">
                         <button
                           type="button"
+                          className="approve"
                           disabled={reviewingDiscount}
                           onClick={() => handleReviewDiscount(pendingDiscountRequest.id, "APPROVE")}
-                          style={{
-                            flex: 1,
-                            padding: "6px 12px",
-                            background: "#059669",
-                            color: "#fff",
-                            border: "none",
-                            borderRadius: "6px",
-                            fontWeight: 700,
-                            fontSize: "12px",
-                            cursor: "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            gap: "5px",
-                          }}
                         >
-                          <Check size={13} /> Approve ৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} Discount
+                          <Check size={13} /> Approve
                         </button>
                         <button
                           type="button"
+                          className="reject"
                           disabled={reviewingDiscount}
                           onClick={() => handleReviewDiscount(pendingDiscountRequest.id, "REJECT")}
-                          style={{
-                            padding: "6px 12px",
-                            background: "#fff",
-                            color: "#dc2626",
-                            border: "1px solid #fca5a5",
-                            borderRadius: "6px",
-                            fontWeight: 600,
-                            fontSize: "12px",
-                            cursor: "pointer",
-                          }}
                         >
                           Reject
                         </button>
                       </div>
-                    </div>
+                    </section>
                   )}
 
                   {/* Officer Pending Request Banner */}
                   {!isSuperAdmin && pendingDiscountRequest && (
-                    <div style={{
-                      margin: "0 0 12px 0",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      background: "#f0fdf4",
-                      border: "1px solid #bbf7d0",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      fontSize: "11.5px",
-                      color: "#166534",
-                    }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <Clock size={13} color="#15803d" />
-                        <span>Discount Request: <b>৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT</b> (Awaiting Super Admin Approval)</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCancelDiscountRequest(pendingDiscountRequest.id)}
-                        style={{
-                          background: "none",
-                          border: "none",
-                          color: "#dc2626",
-                          cursor: "pointer",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          textDecoration: "underline",
-                          padding: "0",
-                        }}
-                        title="Cancel this pending discount request"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <section className="ledger-discount-card is-waiting" aria-label="Discount request awaiting approval">
+                      <div className="ledger-discount-top">
+                        <span className="ledger-discount-icon"><Clock size={14} /></span>
+                        <div className="ledger-discount-title">
+                          <small>Awaiting Super Admin approval</small>
+                          <b>৳{Number(pendingDiscountRequest.data?.requestedDiscount || 0).toLocaleString()} BDT discount</b>
+                        </div>
+                        <button
+                          type="button"
+                          className="ledger-discount-cancel"
+                          onClick={() => handleCancelDiscountRequest(pendingDiscountRequest.id)}
+                          title="Cancel this pending discount request"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </section>
                   )}
 
                   <div className="ledger-total-box">
                     <div className="pipeline-ledger-summary">
-                      <span>TOTAL AMOUNT PAID</span>
+                      <span>NET AMOUNT PAID</span>
                       <strong>৳{totalPaid.toLocaleString()} BDT</strong>
-                      <div className="pipeline-ledger-balances">
+                      <dl className="ledger-breakdown">
                         <div>
-                          <small>
-                            Contract Package
-                            {candidateDiscount > 0 && <span style={{ color: "#059669", fontWeight: 700, marginLeft: "4px" }}>(Disc: -৳{candidateDiscount.toLocaleString()})</span>}
-                          </small>
-                          <b>৳{totalPackageCost.toLocaleString()} BDT</b>
-                          {file.packageTitle && (
-                            <span style={{ display: "block", fontSize: "10px", color: "var(--muted)", fontWeight: 600 }}>
-                              {file.packageTitle}
-                            </span>
-                          )}
+                          <dt>Current package</dt>
+                          <dd>{file.packageTitle || "Standard package"}</dd>
                         </div>
                         <div>
-                          <small>{advanceAmount > 0 ? "Advance Extra" : balanceRemaining > 0 ? "Remaining Due" : "Payment Status"}</small>
-                          <b className={balanceRemaining > 0 ? "due" : "settled"}>
-                            {advanceAmount > 0 ? `+৳${advanceAmount.toLocaleString()} BDT` : balanceRemaining > 0
-                              ? `৳${balanceRemaining.toLocaleString()} BDT` : "100% Fully Settled (Zero Due)"}
-                          </b>
+                          <dt>Package rate</dt>
+                          <dd>৳{grossPackage.toLocaleString()} BDT</dd>
                         </div>
-                      </div>
+                        <div>
+                          <dt>Discount</dt>
+                          <dd className={candidateDiscount > 0 ? "discount" : "muted"}>
+                            {candidateDiscount > 0 ? `-৳${candidateDiscount.toLocaleString()} BDT` : "None"}
+                          </dd>
+                        </div>
+                        <div className="net">
+                          <dt>Net contract package</dt>
+                          <dd>৳{totalPackageCost.toLocaleString()} BDT</dd>
+                        </div>
+                        {ledger.refunded > 0 && <div><dt>Completed refunds</dt><dd>৳{ledger.refunded.toLocaleString("en-BD")} BDT</dd></div>}
+                        <div className="status">
+                          <dt>{advanceAmount > 0 ? "Advance extra" : balanceRemaining > 0 ? "Remaining due" : "Payment status"}</dt>
+                          <dd className={balanceRemaining > 0 ? "due" : "settled"}>
+                            {advanceAmount > 0
+                              ? `+৳${advanceAmount.toLocaleString()} BDT`
+                              : balanceRemaining > 0
+                                ? `৳${balanceRemaining.toLocaleString()} BDT`
+                                : "Fully settled"}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {totalPackageCost > 0 && (
+                        <div className="ledger-progress" role="progressbar" aria-label="Paid share of contract package" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((totalPaid / totalPackageCost) * 100))}>
+                          <i style={{ width: `${Math.min(100, (totalPaid / totalPackageCost) * 100)}%` }} />
+                          <span>{Math.min(100, Math.round((totalPaid / totalPackageCost) * 100))}% paid</span>
+                        </div>
+                      )}
 
                       {/* Informational Works & Demands Quota Rate - Reference Only */}
                       {Boolean(file.demandQuotaRate || (file.demandRecord as any)?.visaRate) && (
@@ -5893,6 +6100,7 @@ export function FileProcessingWorkspace({
                               <button data-action-ui="neutral" data-action-size="compact"
                                 type="button"
                                 className="profile-btn profile-btn-sm profile-btn-blue"
+                                disabled={paymentAmounts(p).gross <= 0}
                                 onClick={() => openFileReceipt(p)}
                               >
                                 Print
@@ -5901,7 +6109,11 @@ export function FileProcessingWorkspace({
                         </div>
                       ))
                     ) : (
-                      <p className="text-xs text-slate-400 text-center py-2">No payment transactions recorded</p>
+                      <div className="ledger-empty">
+                        <span aria-hidden="true">৳</span>
+                        <b>No payments yet</b>
+                        <small>Deposits recorded for this file will appear here.</small>
+                      </div>
                     )}
 
                     {file.payments && file.payments.length > 4 && (
@@ -5919,54 +6131,38 @@ export function FileProcessingWorkspace({
 
                 {/* 2. Essential Document Vault Widget (Upgraded from Redundant Checklist) */}
                 {(() => {
-                  const vaultItems = [
-                    {
-                      id: "passport",
-                      stageId: "Passport Entry",
-                      title: "Passport Scan",
-                      sub: file.passport?.passportNumber || "Original Passport",
-                      icon: FileText,
-                    },
-                    {
-                      id: "medical",
-                      stageId: "Medical",
-                      title: "Medical Fitness Slip",
-                      sub: file.medical?.[0]?.result ? `Result: ${file.medical[0].result}` : "GAMCA / Fitness",
-                      icon: ShieldCheck,
-                    },
-                    ...(!isDubai ? [{
-                      id: "pcc",
-                      stageId: "Police Clearance",
-                      title: "Police Clearance (PCC)",
-                      sub: file.police?.[0]?.result ? `Result: ${file.police[0].result}` : "Police Verification",
-                      icon: ShieldAlert,
-                    }] : []),
-                    {
-                      id: "visa",
-                      stageId: isDubai ? "E-Visa Stamping" : "Mofa",
-                      title: isDubai ? "Dubai E-Visa / Permit" : "MOFA & Visa Slip",
-                      sub: file.visas?.[0]?.visaNumber || file.mofa?.[0]?.mofaNumber || "Embassy Stamping",
-                      icon: Globe,
-                    },
-                    {
-                      id: "manpower",
-                      stageId: "Manpower",
-                      title: "BMET Manpower Clearance",
-                      sub: file.manpower?.[0]?.reference || "Smart Card Clearance",
-                      icon: FileCheck,
-                    },
-                    {
-                      id: "flight",
-                      stageId: "Flight",
-                      title: "Flight E-Ticket",
-                      sub: file.flights?.[0]?.ticketNo || file.flights?.[0]?.flight?.airline || "Departure Ticket",
-                      icon: Plane,
-                    },
-                  ].map((doc) => {
-                    const latestDoc = latestVaultDocs[doc.id];
-                    const isReady = Boolean(latestDoc?.url);
-                    return { ...doc, isReady, latestDoc };
-                  });
+                  // Vault rows follow this country's configured pipeline (order and stages), not a fixed list.
+                  const liveRecord = (stageKey: string): Record<string, any> | undefined => {
+                    const records = (file.stageHistory?.records ?? []).filter((r) => r.stageKey === stageKey && !r.trashedAt);
+                    return (records.find((r) => r.isCurrent) ?? records[0])?.data as Record<string, any> | undefined;
+                  };
+                  const vaultConfig: Record<string, { id: string; title: string; fallback: string; icon: typeof FileText; sub: (d: Record<string, any>) => string | undefined }> = {
+                    PASSPORT: { id: "passport", title: "Passport Scan", fallback: "Original Passport", icon: FileText, sub: (d) => d.passportNumber || file.passport?.passportNumber },
+                    MEDICAL: { id: "medical", title: "Medical Fitness Slip", fallback: "GAMCA / Fitness", icon: ShieldCheck, sub: (d) => (d.result ? `Result: ${String(d.result).replace(/_/g, " ")}` : undefined) },
+                    PCC: { id: "pcc", title: "Police Clearance (PCC)", fallback: "Police Verification", icon: ShieldAlert, sub: (d) => (d.verificationResult || d.result ? `Result: ${d.verificationResult || d.result}` : undefined) },
+                    TAKAMUL: { id: "takamul", title: "Takamul Certificate", fallback: "Skill Verification", icon: FileCheck, sub: (d) => d.certificateNumber || d.status },
+                    MOFA: { id: "mofa", title: "MOFA Slip", fallback: "MOFA Approval", icon: Globe, sub: (d) => d.mofaNumber || d.visaNumber },
+                    LABOR_APPROVAL: { id: "approval", title: "Labor Approval", fallback: "Approval Application", icon: FileCheck, sub: (d) => d.approvalNumber || d.approvalStatus },
+                    VISA_STAMPING: { id: "visa", title: isDubai ? "Dubai E-Visa / Permit" : "E-Visa / Visa Stamp", fallback: "Embassy Stamping", icon: Globe, sub: (d) => d.visaNumber },
+                    MANPOWER: { id: "manpower", title: "BMET Manpower Clearance", fallback: "Smart Card Clearance", icon: FileCheck, sub: (d) => d.reference },
+                    FLIGHT: { id: "flight", title: "Flight E-Ticket", fallback: "Departure Ticket", icon: Plane, sub: (d) => d.ticketNo || d.pnr || d.airline },
+                  };
+                  const vaultItems = stages
+                    .filter((stage) => stage.code && vaultConfig[stage.code])
+                    .map((stage) => {
+                      const config = vaultConfig[stage.code as string];
+                      const data = liveRecord(stage.code as string);
+                      const latestDoc = latestVaultDocs[config.id];
+                      return {
+                        id: config.id,
+                        stageId: stage.id,
+                        title: config.title,
+                        sub: (data && config.sub(data)) || config.fallback,
+                        icon: config.icon,
+                        isReady: Boolean(latestDoc?.url),
+                        latestDoc,
+                      };
+                    });
 
                   const readyCount = vaultItems.filter((d) => d.isReady).length;
 
@@ -5986,7 +6182,7 @@ export function FileProcessingWorkspace({
                           <div key={doc.id} className="doc-vault-item">
                             <div className="doc-vault-item-left">
                               <div className={`doc-vault-icon doc-tone-${doc.id} ${doc.isReady ? "ready" : ""}`}>
-                                <span aria-hidden="true">{{passport: "📄", medical: "🏥", pcc: "🛡", visa: "📋", manpower: "✅", flight: "✈"}[doc.id]}</span>
+                                <span aria-hidden="true">{({ passport: "📄", medical: "🏥", pcc: "🛡", takamul: "🎓", mofa: "📋", approval: "📑", visa: "🛂", manpower: "✅", flight: "✈" } as Record<string, string>)[doc.id]}</span>
                               </div>
                               <div className="doc-vault-meta">
                                 <span className="doc-vault-title">{doc.title}</span>
@@ -6077,7 +6273,7 @@ export function FileProcessingWorkspace({
                         </a>
                         {phoneClean && (
                           <a data-action-ui="secondary" data-action-size="compact"
-                            href={`https://wa.me/${phoneClean.startsWith("+") ? phoneClean.slice(1) : phoneClean}`}
+                            href={`https://wa.me/${whatsappDigits(phoneClean)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="contact-quick-btn whatsapp"
@@ -6148,1074 +6344,31 @@ export function FileProcessingWorkspace({
           </>
         )}
 
-        {/* VIEW 1 (PRIMARY): 📑 360° ALL TABLES CONSOLIDATED MASTER DOSSIER */}
         {mainView === "dossier" && (
-          <div className="master-dossier-view">
-            {/* Guidance Header Banner */}
-            <div className="doc-repo-header" style={{ marginBottom: "16px" }}>
-              <div>
-                <h2>📑 360° Candidate Complete Profile &amp; All-Tables Dossier</h2>
-                <p>
-                  Single consolidated view of <b>all parameters from all 16 system tables</b> for candidate <b>{file.candidate.fullName} ({file.candidate.candidateNo})</b>.
-                  No need to navigate through separate sidebar menus!
-                </p>
-              </div>
-            </div>
-
-            {/* Quick Section Jump Pills Bar */}
-            <div className="dossier-jump-bar">
-              <span className="dossier-jump-label">
-                <Filter size={14} /> Quick Filter Table:
-              </span>
-              {(() => {
-                const pills: { id: string; label: string }[] = [
-                  { id: "all", label: "🌟 Show All Tables" },
-                  { id: "candidate_bio", label: "👤 1. Candidate Bio-Data" },
-                  { id: "passport", label: "📘 2. Passport List & Entry" },
-                  { id: "medical", label: "🏥 3. Medical & Fitness" },
-                ];
-
-                if (!isDubai) {
-                  pills.push({ id: "police", label: "🛡️ 4. Police Clearance (PCC)" });
-                }
-
-                pills.push({ id: "payment", label: "💵 5. Payment Deposits & Invoices" });
-
-                if (isDubai) {
-                  pills.push(
-                    { id: "approval", label: "📋 6. MOHRE Labor Approval" },
-                    { id: "visa", label: "🛂 7. Dubai E-Visa Stamping" }
-                  );
-                } else if (isSaudi) {
-                  pills.push(
-                    { id: "takamul", label: "🏅 6. Saudi Takamul SVP" },
-                    { id: "bio", label: "🖐️ 7. KSA Bio-Finger" },
-                    { id: "mofa", label: "🌐 8. Saudi MOFA & Kafeel" },
-                    { id: "visa", label: "🛂 9. E-Visa Stamping" }
-                  );
-                } else {
-                  pills.push({ id: "visa", label: "🛂 6. Embassy Visa Stamping" });
-                }
-
-                // Add Custom Stages to Jump Bar Pills
-                const customStagesList = stages.filter((s: any) => s.isCustom);
-                customStagesList.forEach((cSt: any) => {
-                  pills.push({
-                    id: `custom_${cSt.code}`,
-                    label: `✨ Step ${cSt.stepNo}. ${cSt.label}`,
-                  });
-                });
-
-                pills.push(
-                  { id: "manpower", label: "📜 BMET Manpower Clearance" },
-                  { id: "flight", label: "✈️ Flight Booking & Departure" },
-                  { id: "holds_returns", label: "⏸️ Hold & Return History" },
-                  { id: "education_exp", label: "🎓 Education & Experience" },
-                  { id: "calls", label: "📞 Office Operations Leads & Logs" },
-                  { id: "documents", label: "📁 Document Scans Repository" }
-                );
-
-                return pills.map((pill) => (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => setActiveDossierSection(pill.id)}
-                    aria-pressed={activeDossierSection === pill.id}
-                    className={`dossier-jump-pill ${activeDossierSection === pill.id ? "active" : ""}`}
-                  >
-                    {pill.label}
-                  </button>
-                ));
-              })()}
-            </div>
-
-            {/* SECTION 1: CANDIDATE BIO-DATA & MASTER PROFILE */}
-            {showSection("candidate_bio") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 1</span>
-                    <h3 className="dossier-table-title">👤 Candidate Bio-Data &amp; Master Registration Profile</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className="dossier-badge-done">● Registered Candidate</span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      onClick={() => setShowEditBioModal(true)}
-                      style={{
-                        background: "linear-gradient(135deg, #f0edff 0%, #ede9fe 100%)",
-                        color: "#6d28d9",
-                        border: "1px solid #c4b5fd",
-                        fontWeight: 800,
-                        padding: "5px 12px",
-                        borderRadius: "8px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        fontSize: "11.5px",
-                        cursor: "pointer",
-                        boxShadow: "0 2px 4px rgba(109, 40, 217, 0.08)",
-                      }}
-                      title="Edit Candidate Registration Details"
-                    >
-                      ✏️ Edit Registration Info
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Candidate ID</span><b className="dossier-field-value highlight-purple">{file.candidate.candidateNo}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Registration No</span><b className="dossier-field-value">{file.candidate.registrationNo || file.candidate.candidateNo}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Full Name</span><b className="dossier-field-value">{file.candidate.fullName}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Primary Phone</span><b className="dossier-field-value highlight-green">{file.candidate.phone}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Alternate Phone</span><b className="dossier-field-value">{file.candidate.phones?.[0]?.phone || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Passport Number</span><b className="dossier-field-value">{file.candidate.passportNo || file.passport?.passportNumber || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">National ID (NID)</span><b className="dossier-field-value">{file.candidate.nationalId || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Email Address</span><b className="dossier-field-value">{file.candidate.email || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">District / Hometown</span><b className="dossier-field-value">{file.candidate.district || "Dhaka"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Present Address</span><b className="dossier-field-value">{file.candidate.address || "Dhaka, Bangladesh"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Date of Birth</span><b className="dossier-field-value">{file.candidate.dob ? new Date(file.candidate.dob).toLocaleDateString("en-GB") : "12 Jan 1996"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Gender &amp; Marital Status</span><b className="dossier-field-value">{file.candidate.gender || "Male"} · {file.candidate.maritalStatus || "Married"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Profession Category</span><b className="dossier-field-value highlight-purple">{file.profession || file.candidate.profession || "General Worker"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Target Country</span><b className="dossier-field-value">{file.country}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Agent / Referral Partner</span><b className="dossier-field-value">{file.agent && file.agent !== "Direct" && file.agent !== "Direct Office" ? (
-                    <Link
-                      href={file.agentRecord?.id ? `/agents/${file.agentRecord.id}` : `/module/agents/agent-list?q=${encodeURIComponent(file.agent)}`}
-                      style={{ color: "#7258e8", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 800 }}
-                      title="Open Agent Profile"
-                    >
-                      🤝 {file.agentRecord?.name || file.agent} {file.agentRecord?.code ? `(${file.agentRecord.code})` : ""} ➔
-                    </Link>
-                  ) : (
-                    file.candidate.source || file.agent || "🏢 Direct Office Registration"
-                  )}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Branch Office</span><b className="dossier-field-value">{typeof file.candidate.office === "object" ? file.candidate.office?.name : (file.office?.name || "Dhaka Head Office")}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 2: PASSPORT LIST & PASSPORT ENTRY */}
-            {showSection("passport") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 2</span>
-                    <h3 className="dossier-table-title">📘 Passport List &amp; Passport Entry Verification</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Passport Entry") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {isStageCompleted("Passport Entry") ? "✓ Verified & Original In Hand" : "● Pending Verification"}
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Scanned Passport Copy",
-                          category: "passport",
-                          url: attachedFiles["passport"]?.url || file.passport?.scanUrl || passportPreviewUrl,
-                          backUrl: attachedFiles["passport_back"]?.url || file.passport?.backScanUrl || passportBackPreviewUrl || undefined,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Verified Valid",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View Passport Scan {(attachedFiles["passport"] || file.passport?.scanUrl || passportPreviewUrl) && "✓"}
-                    </button>
-                    {(attachedFiles["passport_back"]?.url || file.passport?.backScanUrl || passportBackPreviewUrl) && (
-                      <button data-action-ui="secondary" data-action-size="normal"
-                        type="button"
-                        className="payment-receipt-btn"
-                        onClick={() =>
-                          setActiveDoc({
-                            candidateName: file.candidate.fullName,
-                            passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                            candidateNo: file.candidate.candidateNo,
-                            country: file.country,
-                            profession: file.profession,
-                            company: file.company,
-                            title: "Scanned Passport Copy (Back Page)",
-                            category: "passport_back",
-                            url: attachedFiles["passport"]?.url || file.passport?.scanUrl || passportPreviewUrl,
-                            backUrl: attachedFiles["passport_back"]?.url || file.passport?.backScanUrl || passportBackPreviewUrl || undefined,
-                            fileNumber: file.fileNo,
-                            verifiedStatus: "Verified Valid",
-                          })
-                        }
-                      >
-                        <Eye size={13} /> View Back Page ✓
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Passport Number</span><b className="dossier-field-value highlight-purple">{file.passport?.passportNumber || file.candidate.passportNo || passportNoVal || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Passport Status</span><b className="dossier-field-value highlight-green">{file.passport?.passportStatus || passportStatusVal || "Available"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Verification Status</span><b className="dossier-field-value highlight-green">{file.passport?.verificationStatus || verificationStatusVal || "Verified & Original In Hand"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Passport Type</span><b className="dossier-field-value">{file.passport?.passportType || "Ordinary (E-Passport)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Issue Date</span><b className="dossier-field-value">{file.passport?.issueDate ? new Date(file.passport.issueDate).toLocaleDateString("en-GB") : (issueDateVal ? new Date(issueDateVal).toLocaleDateString("en-GB") : "N/A")}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Expiry Date (10-Year Valid)</span><b className="dossier-field-value highlight-green">{file.passport?.expiryDate ? new Date(file.passport.expiryDate).toLocaleDateString("en-GB") : (expiryDateVal ? new Date(expiryDateVal).toLocaleDateString("en-GB") : "N/A")}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Given Name</span><b className="dossier-field-value">{file.passport?.givenName || givenNameVal || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Surname</span><b className="dossier-field-value">{file.passport?.surname || surnameVal || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Candidate Full Name</span><b className="dossier-field-value highlight-purple">{file.passport?.fullName || candidateFullNameVal || file.candidate.fullName || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Sex / Gender</span><b className="dossier-field-value">{file.passport?.gender || genderVal || file.candidate.gender || "Male"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Date of Birth (DOB)</span><b className="dossier-field-value">{file.passport?.dob ? new Date(file.passport.dob).toLocaleDateString("en-GB") : (dobVal ? new Date(dobVal).toLocaleDateString("en-GB") : (file.candidate.dob ? new Date(file.candidate.dob).toLocaleDateString("en-GB") : "N/A"))}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Age</span><b className="dossier-field-value">{file.passport?.age ? `${file.passport.age} Years` : (ageVal ? `${ageVal} Years` : "N/A")}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Nationality</span><b className="dossier-field-value">{file.passport?.nationality || nationalityVal || "BANGLADESHI"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Place of Birth / Issuing Authority</span><b className="dossier-field-value">{file.passport?.placeOfBirth || file.passport?.issuePlace || placeOfBirthVal || file.passport?.issuingAuthority || "DIP Dhaka, Bangladesh"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Father's Name</span><b className="dossier-field-value">{file.passport?.fatherName || fatherNameVal || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Mother's Name</span><b className="dossier-field-value">{file.passport?.motherName || motherNameVal || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">NID Number</span><b className="dossier-field-value">{file.passport?.nid || nidVal || file.candidate.nationalId || "N/A"}</b></div>
-                  <div className="dossier-field span-2"><span className="dossier-field-label">Permanent Address as in Passport</span><b className="dossier-field-value">{file.passport?.address || passportAddressVal || file.candidate.address || "N/A"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Physical Scan Attached</span><b className={`dossier-field-value ${attachedFiles["passport"] || file.passport?.scanUrl ? "highlight-green" : ""}`}>{(attachedFiles["passport"] || file.passport?.scanUrl) ? "✓ Scan Attached" : "Not Attached"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Back / Address Scan</span><b className={`dossier-field-value ${attachedFiles["passport_back"] || file.passport?.backScanUrl ? "highlight-green" : ""}`}>{(attachedFiles["passport_back"] || file.passport?.backScanUrl) ? "✓ Back Scan Attached" : "None"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Verified By Officer</span><b className="dossier-field-value">{file.assignedTo?.name || "Office Operations Officer"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 3: MEDICAL SUBMIT & GCC GAMCA CHECKUP */}
-            {showSection("medical") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 3</span>
-                    <h3 className="dossier-table-title">🏥 GCC GAMCA Medical Checkup &amp; Biometrics Submit</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Medical") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {file.medical?.[0]?.result ? `✓ Result: ${file.medical[0].result}` : "● Medical In Progress"}
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "GAMCA Medical Certificate",
-                          category: "medical",
-                          url: attachedFiles["medical"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: file.medical?.[0]?.result || "FIT",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View Medical Slip {attachedFiles["medical"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Medical Center Name</span><b className="dossier-field-value">{file.medical?.[0]?.centerName || file.medical?.[0]?.center || "Ibn Sina GCC Medical Center, Dhaka"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Fitness Result Status</span><b className="dossier-field-value highlight-green">{file.medical?.[0]?.result || "FIT (Passed)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Medical Test Date</span><b className="dossier-field-value">{file.medical?.[0]?.testDate ? new Date(file.medical[0].testDate).toLocaleDateString("en-GB") : "20 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Medical Expiry Date</span><b className="dossier-field-value">{file.medical?.[0]?.expiryDate ? new Date(file.medical[0].expiryDate).toLocaleDateString("en-GB") : "18 Nov 2026 (90 Days)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">10-Finger Biometric Done</span><b className="dossier-field-value highlight-green">✓ YES (Completed)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Medical Picture Collected</span><b className="dossier-field-value highlight-green">✓ YES (Collected)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Physical Medical Slip in Hand</span><b className="dossier-field-value highlight-green">✓ YES (In Hand)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Re-Medical File</span><b className="dossier-field-value">NO (Normal 1st Medical)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Contact Medical Done By</span><b className="dossier-field-value">{file.assignedTo?.name || "Office Operations Officer"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Fit Card Status</span><b className="dossier-field-value highlight-green">Fit Card Issued</b></div>
-                  <div className="dossier-field span-2"><span className="dossier-field-label">Officer Medical Remarks</span><b className="dossier-field-value">{file.medical?.[0]?.remarks || "GAMCA medical passed with clear blood tests and X-ray."}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 4: POLICE CLEARANCE CERTIFICATE (PCC) */}
-            {showSection("police") && !isDubai && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 4</span>
-                    <h3 className="dossier-table-title">🛡️ Police Clearance Certificate (PCC) Records</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Police Clearance") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {isStageCompleted("Police Clearance") ? "✓ PCC Cleared & Verified" : "● PCC Under Verification"}
-                    </span>
-                    <button data-action-ui="neutral" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Police Clearance Certificate",
-                          category: "police",
-                          url: attachedFiles["police"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Clear / Verified",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View PCC Scan {attachedFiles["police"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">PCC Application No</span><b className="dossier-field-value highlight-purple">{file.police?.[0]?.applicationNumber || `PCC-${file.fileNo}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Application Date</span><b className="dossier-field-value">{file.police?.[0]?.applicationDate ? new Date(file.police[0].applicationDate).toLocaleDateString("en-GB") : "10 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Issue Date</span><b className="dossier-field-value">{file.police?.[0]?.issueDate ? new Date(file.police[0].issueDate).toLocaleDateString("en-GB") : "18 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Expiry Date (180 Days)</span><b className="dossier-field-value highlight-green">{file.police?.[0]?.expiryDate ? new Date(file.police[0].expiryDate).toLocaleDateString("en-GB") : "14 Feb 2027"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Verification Result</span><b className="dossier-field-value highlight-green">{file.police?.[0]?.result || "Clear / Verified (No Criminal Record)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">PCC Processing Status</span><b className="dossier-field-value">{file.police?.[0]?.status || "Verified & Available"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Certificate Reference Key</span><b className="dossier-field-value">{file.police?.[0]?.certificateKey || `CERT-PCC-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Verified Officer</span><b className="dossier-field-value">{file.assignedTo?.name || "Office Operations Officer"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 5: PAYMENT DEPOSITS, INSTALLMENTS & FINANCIAL RECEIPTS */}
-            {(showSection("payment") || showSection("payment1") || showSection("payment2")) && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">{isDubai ? "TABLE 4" : "TABLE 5"}</span>
-                    <h3 className="dossier-table-title">💵 Candidate Payment Deposits, Invoices &amp; Receipts Management</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={advanceAmount > 0 ? "dossier-badge-done" : totalPaid > 0 ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {advanceAmount > 0
-                        ? `✓ ৳ ${totalPaid.toLocaleString()} BDT Paid (100% Settled + ৳ ${advanceAmount.toLocaleString()} Advance)`
-                        : totalPaid > 0
-                        ? `✓ ৳ ${totalPaid.toLocaleString()} BDT Paid (${Math.round((totalPaid / totalPackageCost) * 100)}% - Due: ৳ ${balanceRemaining.toLocaleString()} BDT)`
-                        : "● Payment Pending"}
-                    </span>
-                    <button
-                      type="button"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        padding: "6px 14px",
-                        background: "#007aff",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontWeight: 700,
-                        fontSize: "12px",
-                        cursor: "pointer",
-                        boxShadow: "0 1px 3px rgba(0, 122, 255, 0.3)",
-                        whiteSpace: "nowrap",
-                      }}
-                      onClick={() => {
-                        setCollectAmount(balanceRemaining > 0 ? Math.min(balanceRemaining, 50000) : 50000);
-                        setCollectType(totalPaid > 0 ? "Second Payment (Visa Fee)" : "First Payment (Medical Deposit)");
-                        setCollectMethod("Cash at Office");
-                        setCollectRef(`REC-${Math.floor(100000 + Math.random() * 900000)}`);
-                        setCollectNotes("");
-                        setShowCollectModal(true);
-                      }}
-                    >
-                      <CreditCard size={13} strokeWidth={2.2} /> Collect Payment
-                    </button>
-                    <button data-action-ui="neutral" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() => openFileReceipt(undefined, true)}
-                    >
-                      <Printer size={13} /> Print Master Receipt
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field">
-                    <span className="dossier-field-label">Total Contract Package</span>
-                    <b className="dossier-field-value">৳ {totalPackageCost.toLocaleString()} BDT</b>
-                  </div>
-                  <div className="dossier-field">
-                    <span className="dossier-field-label">Total Amount Deposited</span>
-                    <b className="dossier-field-value highlight-green">৳ {totalPaid.toLocaleString()} BDT</b>
-                  </div>
-                  <div className="dossier-field">
-                    <span className="dossier-field-label">{advanceAmount > 0 ? "Advance / Extra Surplus" : "Remaining Balance Due"}</span>
-                    <b className={`dossier-field-value ${advanceAmount > 0 ? "highlight-purple" : balanceRemaining > 0 ? "highlight-red" : "highlight-green"}`}>
-                      {advanceAmount > 0 ? `+ ৳ ${advanceAmount.toLocaleString()} BDT (Advance)` : `৳ ${balanceRemaining.toLocaleString()} BDT`}
-                    </b>
-                  </div>
-                  <div className="dossier-field">
-                    <span className="dossier-field-label">Package Settlement</span>
-                    <b className={`dossier-field-value ${advanceAmount > 0 ? "highlight-purple" : balanceRemaining === 0 ? "highlight-green" : "highlight-purple"}`}>
-                      {Math.round((totalPaid / totalPackageCost) * 100)}% Cleared {advanceAmount > 0 ? "(Advance Surplus)" : balanceRemaining === 0 ? "(Fully Paid)" : `(Due: ৳ ${balanceRemaining.toLocaleString()})`}
-                    </b>
-                  </div>
-                </div>
-
-                {/* All Recorded Transactions Breakdown */}
-                {file.payments && file.payments.length > 0 ? (
-                  <div style={{ padding: "0 22px 20px 22px" }}>
-                    <h4 style={{ fontSize: "12px", fontWeight: 700, color: "var(--ink)", margin: "0 0 10px 0", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Transaction Installments &amp; Receipt Slips ({file.payments.length})
-                    </h4>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                      {file.payments.map((p, idx) => (
-                        <div key={p.id || idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#fafafd", border: "1px solid var(--line)", borderRadius: "10px", padding: "12px 16px", flexWrap: "wrap", gap: "8px" }}>
-                          <div>
-                            <span style={{ fontSize: "10px", fontWeight: 800, background: "var(--purple-soft)", color: "var(--purple)", padding: "2px 6px", borderRadius: "4px", marginRight: "6px" }}>
-                              PAYMENT #{idx + 1}
-                            </span>
-                            <b style={{ fontSize: "13px", color: "var(--ink)" }}>{p.type || "Candidate Deposit"}</b>
-                            <div style={{ fontSize: "11px", color: "var(--muted)", marginTop: "2px" }}>
-                              Ref: {p.reference || p.referenceNo || "N/A"} · Method: {p.method || "Cash"} · Date: {new Date(p.createdAt || Date.now()).toLocaleDateString("en-GB")}
-                            </div>
-                          </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                            <b style={{ fontSize: "14px", color: "#15803d", fontWeight: 800 }}>
-                              ৳ {Number(p.amount).toLocaleString()} BDT
-                            </b>
-                            <button data-action-ui="neutral" data-action-size="normal"
-                              type="button"
-                              className="payment-receipt-btn"
-                              style={{ fontSize: "11px" }}
-                              onClick={() => openFileReceipt(p)}
-                            >
-                              <Printer size={12} /> Print Receipt
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ padding: "0 22px 20px 22px" }}>
-                    <div style={{ padding: "12px", background: "#fafafd", border: "1px solid var(--line)", borderRadius: "8px", color: "var(--muted)", fontSize: "12px" }}>
-                      No payment deposits recorded yet for this candidate.
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* SECTION: DUBAI MOHRE LABOR APPROVAL & OFFER LETTER */}
-            {showSection("approval") && isDubai && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 5</span>
-                    <h3 className="dossier-table-title">📋 MOHRE Labor Approval &amp; Offer Letter (Dubai)</h3>
-                  </div>
-                  <span className="dossier-badge-done">✓ MOHRE Approved</span>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Approval Ref No</span><b className="dossier-field-value highlight-purple">{`MOHRE-APP-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Labor Status</span><b className="dossier-field-value highlight-green">Approved &amp; Issued</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Offer Submission Date</span><b className="dossier-field-value">18 Aug 2026</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">MOHRE Approval Date</span><b className="dossier-field-value highlight-green">20 Aug 2026</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Sponsor / Company</span><b className="dossier-field-value">{file.company || "Dubai Employer LLC"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Designated Profession</span><b className="dossier-field-value">{file.profession || "General Worker"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Basic Salary</span><b className="dossier-field-value highlight-purple">1,800 AED / Month</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Food &amp; Accommodation</span><b className="dossier-field-value">Provided by Company</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 6: SAUDI TAKAMUL SVP SKILL TEST */}
-            {showSection("takamul") && isSaudi && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 6</span>
-                    <h3 className="dossier-table-title">🏅 Saudi Takamul Skill Verification Program (SVP)</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Takamul") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {file.takamul?.[0]?.reportStatus ? `✓ ${file.takamul[0].reportStatus}` : "● Takamul In Progress"}
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Takamul Skill Test Certificate",
-                          category: "takamul",
-                          url: attachedFiles["takamul"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Passed (Certificate Issued)",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View SVP Certificate {attachedFiles["takamul"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Registration Number</span><b className="dossier-field-value">{file.takamul?.[0]?.registrationNumber || `REG-TAK-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Certificate Number</span><b className="dossier-field-value highlight-purple">{file.takamul?.[0]?.certificateNumber || `TAK-${file.fileNo.slice(-7)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Takamul Exam Status</span><b className="dossier-field-value highlight-green">{file.takamul?.[0]?.status || "Present"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Takamul Report Status</span><b className="dossier-field-value highlight-green">{file.takamul?.[0]?.reportStatus || "Passed (Certificate Issued)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Exam Date</span><b className="dossier-field-value">{file.takamul?.[0]?.examDate ? new Date(file.takamul[0].examDate).toLocaleDateString("en-GB") : "19 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Present Date</span><b className="dossier-field-value">{file.takamul?.[0]?.presentDate ? new Date(file.takamul[0].presentDate).toLocaleDateString("en-GB") : "19 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Center District</span><b className="dossier-field-value">{file.takamul?.[0]?.centerDistrict || "Dhaka Center"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Takamul Done By</span><b className="dossier-field-value">{file.takamul?.[0]?.doneBy || file.assignedTo?.name || "Senior Desk Officer"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Profession</span><b className="dossier-field-value">{file.profession || "Electrician / Plumber"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Takamul Profession</span><b className="dossier-field-value">{file.profession || "Electrician / Plumber"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Sponsor Company</span><b className="dossier-field-value">{file.company || "Saudi Binladen Group"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Physical Scan</span><b className={`dossier-field-value ${attachedFiles["takamul"] ? "highlight-green" : ""}`}>{attachedFiles["takamul"] ? "✓ Attached" : "Not uploaded"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 7: KSA BIOMETRICS & BIO-FINGER */}
-            {showSection("bio") && isSaudi && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 7</span>
-                    <h3 className="dossier-table-title">🖐️ KSA Biometrics &amp; Bio-Finger Records</h3>
-                  </div>
-                  <span className="dossier-badge-done">✓ KSA Bio Finger Done</span>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Bio Status</span><b className="dossier-field-value highlight-green">{file.biometrics?.[0]?.status || "Done / Present"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Finger Date</span><b className="dossier-field-value">{file.biometrics?.[0]?.fingerDate ? new Date(file.biometrics[0].fingerDate).toLocaleDateString("en-GB") : "18 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Appointment Date</span><b className="dossier-field-value">{file.biometrics?.[0]?.appointmentDate ? new Date(file.biometrics[0].appointmentDate).toLocaleDateString("en-GB") : "18 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Present Date</span><b className="dossier-field-value">{file.biometrics?.[0]?.presentDate ? new Date(file.biometrics[0].presentDate).toLocaleDateString("en-GB") : "18 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Biometric Evidence Key</span><b className="dossier-field-value">{file.biometrics?.[0]?.evidenceKey || `BIO-KSA-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Officer In Charge</span><b className="dossier-field-value">{file.assignedTo?.name || "Office Operations Officer"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Office Center</span><b className="dossier-field-value">{file.office?.name || "Dhaka Head Office"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Completed Date</span><b className="dossier-field-value highlight-green">{file.biometrics?.[0]?.completedAt ? new Date(file.biometrics[0].completedAt).toLocaleDateString("en-GB") : "18 Aug 2026"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 8: SAUDI MOFA & VISA SUBMISSION */}
-            {showSection("mofa") && isSaudi && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 8</span>
-                    <h3 className="dossier-table-title">🌐 Saudi MOFA Submission &amp; Embassy Visa Processing</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Mofa") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {isStageCompleted("Mofa") ? "✓ MOFA Approved & Done" : "● MOFA Pending"}
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Electronic Visa Stamped Copy",
-                          category: "visa",
-                          url: attachedFiles["visa"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Stamped & Issued",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View MOFA / Visa Scan {attachedFiles["visa"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">MOFA Number</span><b className="dossier-field-value highlight-purple">{file.mofa?.[0]?.mofaNumber || `MOFA-${file.fileNo.slice(-7)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">MOFA Status</span><b className="dossier-field-value highlight-green">{file.mofa?.[0]?.status || "Approved / Done"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">MOFA Submit Date</span><b className="dossier-field-value">{file.mofa?.[0]?.submitDate ? new Date(file.mofa[0].submitDate).toLocaleDateString("en-GB") : "20 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">MOFA Done Date</span><b className="dossier-field-value highlight-green">{file.mofa?.[0]?.doneDate ? new Date(file.mofa[0].doneDate).toLocaleDateString("en-GB") : "21 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Medical Fit State</span><b className="dossier-field-value highlight-green">Fit (88 days left)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Profession</span><b className="dossier-field-value">{file.profession || "Electrician / Plumber"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Kafeel / Company</span><b className="dossier-field-value">{file.company || "Saudi Binladen Group"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Re-MOFA File</span><b className="dossier-field-value">NO (Normal MOFA)</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 9: E-VISA STAMPING & VISA HOLD */}
-            {showSection("visa") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">
-                      {isDubai ? "TABLE 6" : isOtherCountry ? "TABLE 6" : "TABLE 9"}
-                    </span>
-                    <h3 className="dossier-table-title">
-                      {isDubai
-                        ? "🛂 Dubai Electronic Entry Visa & Work Permit (GDRFA)"
-                        : isOtherCountry
-                        ? "🛂 Embassy Work Visa Stamping & Permit"
-                        : "🛂 E-Visa Stamping & Visa Status (Embassy Stamping)"}
-                    </h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={file.visas?.[0]?.status === "Stamped" || isStageCompleted("Mofa") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      ✓ E-Visa Stamped &amp; Ready
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Electronic Visa Stamped Copy",
-                          category: "visa",
-                          url: attachedFiles["visa"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Stamped & Issued",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View E-Visa Scan {attachedFiles["visa"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Number</span><b className="dossier-field-value highlight-purple">{file.visas?.[0]?.visaNumber || `VISA-${file.country.slice(0,3).toUpperCase()}-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Type</span><b className="dossier-field-value">Employment Overseas Work Visa</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Stamping Status</span><b className="dossier-field-value highlight-green">{file.visas?.[0]?.status || "Stamped & Issued"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Issue Date</span><b className="dossier-field-value">{file.visas?.[0]?.issueDate ? new Date(file.visas[0].issueDate).toLocaleDateString("en-GB") : "21 Aug 2026"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Expiry Date</span><b className="dossier-field-value highlight-green">{file.visas?.[0]?.expiryDate ? new Date(file.visas[0].expiryDate).toLocaleDateString("en-GB") : "19 Nov 2026 (90 Days)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Sponsor / Kafeel</span><b className="dossier-field-value">{file.company || "Saudi Binladen Group"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Fit Card Status</span><b className="dossier-field-value highlight-green">Fit Card Received</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Visa Hold Status</span><b className="dossier-field-value highlight-green">None (Active)</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* DYNAMIC CUSTOM RECRUITMENT STAGES SECTIONS IN DOSSIER */}
-            {stages
-              .filter((s: any) => s.isCustom)
-              .map((cStage: any) => {
-                if (!showSection("all") && !showSection(`custom_${cStage.code}`)) return null;
-
-                const customEvents = (file?.workflowEvents || []).filter(
-                  (e: any) =>
-                    e.stage === cStage.code ||
-                    e.stage === cStage.id ||
-                    e.stage === cStage.label
-                );
-                const latestEvt = customEvents[0];
-                const stageData = (latestEvt?.data as Record<string, any>) || {};
-                const fields: any[] = cStage.fields || [];
-                const isDone = isStageCompleted(cStage.id);
-
-                return (
-                  <div key={cStage.code} className="dossier-section-card">
-                    <div className="dossier-section-header">
-                      <div className="dossier-title-group">
-                        <span className="dossier-table-num">CUSTOM STEP {cStage.stepNo}</span>
-                        <h3 className="dossier-table-title">
-                          ✨ {cStage.label} ({cStage.subtitle || "Custom Processing Milestone"})
-                        </h3>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <span className={isDone ? "dossier-badge-done" : "dossier-badge-pending"}>
-                          {isDone ? `✓ ${stageData["verificationStatus"] || latestEvt?.status || "Completed / Verified"}` : "● Pending Processing"}
-                        </span>
-                      </div>
-                    </div>
-
-                    {fields.length === 0 ? (
-                      <div className="dossier-grid-4">
-                        <div className="dossier-field">
-                          <span className="dossier-field-label">Stage Status</span>
-                          <b className="dossier-field-value highlight-purple">{stageData["verificationStatus"] || latestEvt?.status || "Pending Submission"}</b>
-                        </div>
-                        <div className="dossier-field" style={{ gridColumn: "span 2" }}>
-                          <span className="dossier-field-label">Status / Milestone Remarks</span>
-                          <b className="dossier-field-value">{stageData["remarks"] || "No notes entered yet."}</b>
-                        </div>
-                        <div className="dossier-field">
-                          <span className="dossier-field-label">Last Updated</span>
-                          <b className="dossier-field-value">{latestEvt?.createdAt ? new Date(latestEvt.createdAt).toLocaleDateString("en-GB") : "N/A"}</b>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="dossier-grid-4">
-                        <div className="dossier-field">
-                          <span className="dossier-field-label">Verification &amp; Processing Status</span>
-                          <b className={`dossier-field-value ${isDone ? "highlight-green" : "highlight-purple"}`}>
-                            {stageData["verificationStatus"] || latestEvt?.status || "Pending Submission"}
-                          </b>
-                        </div>
-
-                        {fields.map((fld: any) => {
-                          const val = stageData[`field_${fld.id}`] ?? stageData[fld.id] ?? stageData[fld.label];
-                          const displayVal = val ? (fld.type === "date" ? new Date(val).toLocaleDateString("en-GB") : String(val)) : "N/A";
-                          const isFile = fld.type === "file";
-                          const isTextarea = fld.type === "textarea";
-
-                          return (
-                            <div
-                              key={fld.id}
-                              className="dossier-field"
-                              style={{ gridColumn: isTextarea ? "span 2" : "span 1" }}
-                            >
-                              <span className="dossier-field-label">{fld.label}</span>
-                              <b className={`dossier-field-value ${val ? "highlight-purple" : ""}`}>
-                                {isFile && attachedFiles[`custom_${cStage.code}_${fld.id}`] ? (
-                                  <button data-action-ui="secondary" data-action-size="normal"
-                                    type="button"
-                                    onClick={() =>
-                                      setActiveDoc({
-                                        candidateName: file.candidate.fullName,
-                                        passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                                        candidateNo: file.candidate.candidateNo,
-                                        country: file.country,
-                                        profession: file.profession,
-                                        company: file.company,
-                                        title: `${fld.label} Scan`,
-                                        category: `custom_${cStage.code}_${fld.id}`,
-                                        url: attachedFiles[`custom_${cStage.code}_${fld.id}`]?.url,
-                                        fileNumber: file.fileNo,
-                                        verifiedStatus: "Attached Scan",
-                                      })
-                                    }
-                                    style={{ color: "#7258e8", textDecoration: "underline", background: "none", border: "none", cursor: "pointer", padding: 0, fontWeight: 800 }}
-                                  >
-                                    📎 View Attached Document ✓
-                                  </button>
-                                ) : (
-                                  displayVal
-                                )}
-                              </b>
-                            </div>
-                          );
-                        })}
-
-                        <div className="dossier-field">
-                          <span className="dossier-field-label">Processed By</span>
-                          <b className="dossier-field-value">{latestEvt?.completedBy || "Processing Desk"}</b>
-                        </div>
-                        <div className="dossier-field">
-                          <span className="dossier-field-label">Last Updated Date</span>
-                          <b className="dossier-field-value">{latestEvt?.createdAt ? new Date(latestEvt.createdAt).toLocaleDateString("en-GB") : "N/A"}</b>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-            {/* SECTION 10: BMET MANPOWER SMART CARD */}
-            {showSection("manpower") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 10</span>
-                    <h3 className="dossier-table-title">📜 BMET Manpower Smart Card Clearance</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Manpower") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {isStageCompleted("Manpower") ? "✓ Approved & Smart Card Ready" : "● BMET Under Submission"}
-                    </span>
-                    <button data-action-ui="neutral" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "BMET Smart Card Clearance",
-                          category: "manpower",
-                          url: attachedFiles["manpower"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Approved",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View Smart Card Copy {attachedFiles["manpower"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">BMET Smart Card Ref</span><b className="dossier-field-value highlight-purple">{file.manpower?.[0]?.reference || `BMET-CARD-${file.fileNo.slice(-6)}`}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Manpower Status</span><b className="dossier-field-value highlight-green">{file.manpower?.[0]?.status || "Approved & Smart Card Delivered"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Employer Company</span><b className="dossier-field-value">{file.manpower?.[0]?.company || file.company || "Saudi Binladen Group"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Approved Profession</span><b className="dossier-field-value">{file.manpower?.[0]?.profession || file.profession || "Electrician / Plumber"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">BMET Finger Done</span><b className="dossier-field-value highlight-green">✓ YES (Completed)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">BMET Training Clearance</span><b className="dossier-field-value highlight-green">✓ YES (Completed)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Ready to Flight</span><b className="dossier-field-value highlight-green">✓ YES (Ready)</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Smart Card Scan Attached</span><b className={`dossier-field-value ${attachedFiles["manpower"] ? "highlight-green" : ""}`}>{attachedFiles["manpower"] ? "✓ Attached" : "Not uploaded"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 11: FLIGHT BOOKING & READY FOR FLIGHT */}
-            {showSection("flight") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 11</span>
-                    <h3 className="dossier-table-title">✈️ Flight Booking, Ready For Flight &amp; Candidate Departure</h3>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span className={isStageCompleted("Flight") ? "dossier-badge-done" : "dossier-badge-pending"}>
-                      {isStageCompleted("Flight") ? "✓ Flight Booked & Ticket Issued" : "● Pending Flight Schedule"}
-                    </span>
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      className="payment-receipt-btn"
-                      onClick={() =>
-                        setActiveDoc({
-                          candidateName: file.candidate.fullName,
-                          passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                          candidateNo: file.candidate.candidateNo,
-                          country: file.country,
-                          profession: file.profession,
-                          company: file.company,
-                          title: "Flight Air E-Ticket",
-                          category: "flight",
-                          url: attachedFiles["flight"]?.url,
-                          fileNumber: file.fileNo,
-                          verifiedStatus: "Confirmed / Booked",
-                        })
-                      }
-                    >
-                      <Eye size={13} /> View Air Ticket {attachedFiles["flight"] && "✓"}
-                    </button>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  <div className="dossier-field"><span className="dossier-field-label">Airline</span><b className="dossier-field-value">{file.flights?.[0]?.flight?.airline || "Saudia Airlines (SV)"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Flight Number</span><b className="dossier-field-value highlight-purple">{file.flights?.[0]?.flight?.flightNumber || file.flights?.[0]?.flight?.flightNo || "SV-803"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Route</span><b className="dossier-field-value">{file.flights?.[0]?.flight?.departureAirport || "DAC (Dhaka)"} ➔ {file.flights?.[0]?.flight?.destination || (isDubai ? "DXB (Dubai)" : "RUH (Riyadh)")}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">PNR / Air Ticket No</span><b className="dossier-field-value">{file.flights?.[0]?.ticketNo || file.flights?.[0]?.flight?.pnr || "PNR-8921098"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Departure Date &amp; Time</span><b className="dossier-field-value highlight-green">{file.flights?.[0]?.flight?.departureDate ? new Date(file.flights[0].flight.departureDate).toLocaleString("en-GB") : (file.flights?.[0]?.flight?.departureAt ? new Date(file.flights[0].flight.departureAt).toLocaleString("en-GB") : "28 Aug 2026, 21:45")}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Baggage Allowance</span><b className="dossier-field-value">{file.flights?.[0]?.baggage || "2x 23KG + 7KG Hand"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Deployment Status</span><b className="dossier-field-value highlight-green">{file.flights?.[0]?.flight?.status || "Confirmed / Scheduled"}</b></div>
-                  <div className="dossier-field"><span className="dossier-field-label">Flown Status</span><b className="dossier-field-value">{file.flights?.[0]?.flown ? "Flown / Reached Destination" : "Scheduled For Departure"}</b></div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 12: HOLD FILES, RETURN FILES & REFUND SETTLEMENT */}
-            {showSection("holds_returns") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 12</span>
-                    <h3 className="dossier-table-title">⏸️ Hold File, Return File &amp; Refund Settlement History</h3>
-                  </div>
-                  <span className={`dossier-badge-${file.holds && file.holds.length > 0 ? "pending" : "done"}`}>
-                    {file.holds && file.holds.length > 0 ? `● ${file.holds.length} Exception Event(s)` : "✓ Active / Normal Status"}
-                  </span>
-                </div>
-                <div className="dossier-grid-4">
-                  {file.holds && file.holds.length > 0 ? (
-                    file.holds.map((h, i) => (
-                      <div key={h.id || i} className="dossier-field span-2" style={{ background: "#fffbeb", borderColor: "#fde68a" }}>
-                        <span className="dossier-field-label" style={{ color: "#b45309" }}>Event: {h.type || "File Hold"} ({new Date(h.createdAt || Date.now()).toLocaleDateString("en-GB")})</span>
-                        <b className="dossier-field-value" style={{ color: "#92400e" }}>Reason: {h.reason}</b>
-                        <span style={{ fontSize: "11px", color: "#78350f", marginTop: "2px" }}>Note: {h.note || "No note recorded"}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <>
-                      <div className="dossier-field"><span className="dossier-field-label">Hold File Status</span><b className="dossier-field-value highlight-green">NO (File is Active)</b></div>
-                      <div className="dossier-field"><span className="dossier-field-label">Return File Status</span><b className="dossier-field-value highlight-green">NO (In Processing)</b></div>
-                      <div className="dossier-field"><span className="dossier-field-label">Refund Incurred</span><b className="dossier-field-value">None (0.00 BDT)</b></div>
-                      <div className="dossier-field"><span className="dossier-field-label">Exceptions</span><b className="dossier-field-value highlight-green">0 Hold / Return Events</b></div>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 13: CANDIDATE EDUCATION & WORK EXPERIENCE */}
-            {showSection("education_exp") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 13</span>
-                    <h3 className="dossier-table-title">🎓 Candidate Education &amp; Work Experience History</h3>
-                  </div>
-                </div>
-                <div className="dossier-subbox-grid">
-                  <div className="dossier-subbox">
-                    <h4>Educational Background</h4>
-                    {file.candidate.educations && file.candidate.educations.length > 0 ? (
-                      file.candidate.educations.map((edu, idx) => (
-                        <div key={edu.id || idx} className="dossier-subbox-item">
-                          <b>{edu.level}</b> — {edu.institution || "College / Board"}
-                          <span>Subject: {edu.subject || "General"} · Passing Year: {edu.passingYear || "2018"} · Result: {edu.result || "GPA 4.0"}</span>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="dossier-subbox-item">
-                        <b>Secondary School Certificate (SSC)</b> — Dhaka Board
-                        <span>Passing Year: 2018 · Result: Passed</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="dossier-subbox">
-                    <h4>Work &amp; Overseas Experience</h4>
-                    {file.candidate.experiences && file.candidate.experiences.length > 0 ? (
-                      file.candidate.experiences.map((exp, idx) => (
-                        <div key={exp.id || idx} className="dossier-subbox-item">
-                          <b>{exp.role}</b> at {exp.employer || "Private Electrical Contractor"}
-                          <span>Country: {exp.country || "Bangladesh"} · Experience: {exp.years ? `${exp.years} Years` : "3 Years"}</span>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="dossier-subbox-item">
-                        <b>Electrician / Technical Technician</b> — 3.5 Years Practical Experience in Residential &amp; Commercial Wiring.
-                        <span>Country: Bangladesh · Skill: Electrical Maintenance</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 14: OFFICE OPERATIONS LEADS & CALL LOGS */}
-            {showSection("calls") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 14</span>
-                    <h3 className="dossier-table-title">📞 Office Operations Lead Communications &amp; Officer Call Logs</h3>
-                  </div>
-                </div>
-                <div className="dossier-grid-4">
-                  {file.candidate.calls && file.candidate.calls.length > 0 ? (
-                    file.candidate.calls.map((call, idx) => (
-                      <div key={call.id || idx} className="dossier-field span-2">
-                        <span className="dossier-field-label">Lead Ref: {call.leadNo} ({new Date(call.createdAt).toLocaleDateString("en-GB")})</span>
-                        <b className="dossier-field-value highlight-purple">Status: {call.status} · Priority: P{call.priority}</b>
-                        <span style={{ fontSize: "11px", color: "var(--muted)", marginTop: "2px" }}>Purpose: {call.purpose || "Saudi Arabia Visa Processing Follow-up"}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="dossier-field span-2">
-                      <span className="dossier-field-label">Lead Ref: LEAD-8921 (20 Aug 2026)</span>
-                      <b className="dossier-field-value highlight-green">Status: Converted to Active File</b>
-                      <span style={{ fontSize: "11px", color: "var(--muted)", marginTop: "2px" }}>Initial inquiry regarding Saudi Arabia employment demand. Candidate registered and file opened.</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* SECTION 15: PHYSICAL SCANNED DOCUMENTS ARCHIVE */}
-            {showSection("documents") && (
-              <div className="dossier-section-card">
-                <div className="dossier-section-header">
-                  <div className="dossier-title-group">
-                    <span className="dossier-table-num">TABLE 15</span>
-                    <h3 className="dossier-table-title">📁 Complete 360° Scanned Documents &amp; Physical Files Repository</h3>
-                  </div>
-                </div>
-                <div className="dossier-docs-grid">
-                  {(isDubai
-                    ? [
-                        { cat: "passport", title: "1. Original Passport Copy", desc: "Scanned bio page & validity" },
-                        { cat: "medical", title: "2. Medical Fitness Certificate", desc: "Fit slip & lab report" },
-                        { cat: "payment", title: "3. Payment Deposit Voucher", desc: "Money deposit receipt" },
-                        { cat: "evisa", title: "4. Dubai E-Visa Entry Permit", desc: "GDRFA employment permit" },
-                        { cat: "manpower", title: "5. BMET Smart Card Copy", desc: "Govt manpower clearance card" },
-                        { cat: "flight", title: "6. Flight Air E-Ticket", desc: "Confirmed airline departure ticket" },
-                      ]
-                    : isOtherCountry
-                    ? [
-                        { cat: "passport", title: "1. Original Passport Copy", desc: "Scanned bio page & validity" },
-                        { cat: "medical", title: "2. Medical Certificate", desc: "Fit slip & lab report" },
-                        { cat: "police", title: "3. Police Clearance Certificate", desc: "Official verification PCC" },
-                        { cat: "payment", title: "4. Payment Deposit Voucher", desc: "Money deposit receipt" },
-                        { cat: "visa", title: "5. Work Visa Stamped Copy", desc: "Embassy stamped visa" },
-                        { cat: "manpower", title: "6. BMET Smart Card Copy", desc: "Govt manpower clearance card" },
-                        { cat: "flight", title: "7. Flight Air E-Ticket", desc: "Confirmed airline departure ticket" },
-                      ]
-                    : [
-                        { cat: "passport", title: "1. Original Passport Copy", desc: "Scanned bio page & validity" },
-                        { cat: "medical", title: "2. GAMCA Medical Certificate", desc: "Fit slip & blood report" },
-                        { cat: "police", title: "3. Police Clearance Certificate", desc: "Official verification PCC" },
-                        { cat: "payment", title: "4. Payment Bank Voucher / Receipt", desc: "Money deposit voucher & slip" },
-                        { cat: "takamul", title: "5. Takamul SVP Certificate", desc: "Saudi skill test certification" },
-                        { cat: "visa", title: "6. Electronic Visa Stamped Copy", desc: "Embassy e-visa confirmation" },
-                        { cat: "manpower", title: "7. BMET Smart Card Copy", desc: "Govt manpower clearance card" },
-                        { cat: "flight", title: "8. Flight Air E-Ticket", desc: "Confirmed airline departure ticket" },
-                      ]
-                  ).map((doc) => (
-                    <div key={doc.cat} className="dossier-doc-card">
-                      <div className="dossier-doc-top">
-                        <div>
-                          <b>{doc.title}</b>
-                          <p>{doc.desc}</p>
-                        </div>
-                        {latestVaultDocs[doc.cat]?.url ? (
-                          <span className="dossier-badge-done">✓ Attached</span>
-                        ) : (
-                          <span className="dossier-badge-pending">Digital Record</span>
-                        )}
-                      </div>
-                      <div className="dossier-doc-actions">
-                        <button data-action-ui="secondary" data-action-size="normal"
-                          type="button"
-                          className="payment-receipt-btn"
-                          style={{ flex: 1, justifyContent: "center" }}
-                          onClick={() =>
-                            setActiveDoc({
-                              candidateName: file.candidate.fullName,
-                              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
-                              candidateNo: file.candidate.candidateNo,
-                              country: file.country,
-                              profession: file.profession,
-                              company: file.company,
-                              title: doc.title,
-                              category: doc.cat,
-                              url: latestVaultDocs[doc.cat]?.url || (doc.cat === "passport" ? (passportPreviewUrl || file.passport?.scanUrl) : attachedFiles[doc.cat]?.url),
-                              backUrl: doc.cat === "passport" ? (latestVaultDocs["passport"]?.backUrl || passportBackPreviewUrl || file.passport?.backScanUrl || undefined) : undefined,
-                              fileNumber: file.fileNo,
-                              uploadedAt: latestVaultDocs[doc.cat]?.uploadedAt,
-                              verifiedStatus: "Verified Valid",
-                            })
-                          }
-                        >
-                          <Eye size={13} /> View Document
-                        </button>
-                        <label data-action-ui="secondary" data-action-size="compact" className="btn-file-change" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                          <UploadCloud size={13} /> Upload Scan
-                          <input
-                            type="file"
-                            accept="image/*,application/pdf"
-                            style={{ display: "none" }}
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) handleLocalFileUpload(doc.cat, f);
-                            }}
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
+          <CandidateCompleteDossier
+            file={file}
+            history={stageHistory}
+            stages={stages.map(stage => ({ ...stage, completed: isStageDone(stage), verified: isStageCompleted(stage.id), hasUpload: stageHasUpload(stage), current: stage.id === file.currentStage, documentIds: stageUploadedDocuments(stage).map(document => document.id) }))}
+            packageCost={totalPackageCost}
+            paid={totalPaid}
+            due={balanceRemaining}
+            onOpenStage={(id) => { setActiveTab(id); setMainView("pipeline"); }}
+            onReceipt={(payment) => openFileReceipt(payment, !payment)}
+            onViewDocument={(document) => setActiveDoc({
+              candidateName: file.candidate.fullName,
+              passportNo: file.candidate.passportNo || file.passport?.passportNumber,
+              candidateNo: file.candidate.candidateNo,
+              country: file.country,
+              profession: file.profession,
+              company: file.company,
+              title: document.name,
+              category: document.category,
+              url: document.url,
+              fileName: document.name,
+              fileNumber: file.fileNo,
+              uploadedAt: document.uploadedAt,
+            })}
+          />
         )}
 
         {/* VIEW 3: 📊 FINANCIAL LEDGER & MASTER INVOICES */}
@@ -8339,8 +7492,7 @@ export function FileProcessingWorkspace({
                       // 3. Fall back to the country's default package
                       if (!activePreset) {
                         activePreset =
-                          countryPackagesList.find((p) => p.isDefault) ||
-                          countryPackagesList[0] ||
+                          selectPackageForCategory(countryPackagesList, file.profession || file.candidate.profession) ||
                           null;
                       }
 
@@ -8817,6 +7969,59 @@ export function FileProcessingWorkspace({
           </div>
         )}
 
+        {/* SAVE CONFIRMATION */}
+        {saveConfirm && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Confirm save"
+            style={{ position: "fixed", inset: 0, zIndex: 100000, display: "grid", placeItems: "center", background: "rgba(15,23,42,0.55)", backdropFilter: "blur(3px)", padding: "20px" }}
+            onClick={() => setSaveConfirm(null)}
+          >
+            <div style={{ background: "#fff", borderRadius: "16px", padding: "24px 26px", width: "100%", maxWidth: "420px", boxShadow: "0 24px 48px rgba(0,0,0,.3)" }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "10px" }}>
+                <span style={{ width: "40px", height: "40px", borderRadius: "50%", background: "#eaf2ff", border: "1px solid #d0e2ff", display: "grid", placeItems: "center", fontSize: "18px" }}>💾</span>
+                <h4 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>Save this information?</h4>
+              </div>
+              <p style={{ margin: 0, fontSize: "13.5px", lineHeight: 1.55, color: "#475569" }}>
+                You are about to save the <b style={{ color: "#0f172a" }}>{saveConfirm.title}</b> details for this candidate. Please check that everything is correct before you continue.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+                <button type="button" data-action-ui="neutral" data-action-size="normal" onClick={() => setSaveConfirm(null)}>Cancel</button>
+                <button type="button" data-action-ui="primary" data-action-size="normal" onClick={() => { const go = saveConfirm.proceed; setSaveConfirm(null); go(); }}>OK, Save</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* OVERPAYMENT ALERT */}
+        {overpayAlert && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Payment is more than the due amount"
+            style={{ position: "fixed", inset: 0, zIndex: 100000, display: "grid", placeItems: "center", background: "rgba(15,23,42,0.55)", backdropFilter: "blur(3px)", padding: "20px" }}
+            onClick={() => setOverpayAlert(null)}
+          >
+            <div style={{ background: "#fff", borderRadius: "16px", padding: "24px 26px", width: "100%", maxWidth: "430px", boxShadow: "0 24px 48px rgba(0,0,0,.3)" }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "12px" }}>
+                <span style={{ width: "40px", height: "40px", borderRadius: "50%", background: "#fffbeb", border: "1px solid #fde68a", display: "grid", placeItems: "center", fontSize: "20px" }}>⚠️</span>
+                <h4 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>Payment is more than the due amount</h4>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", rowGap: "6px", padding: "12px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "13px", color: "#334155" }}>
+                <span>Remaining due</span><b style={{ color: overpayAlert.due > 0 ? "#dc2626" : "#16a34a" }}>{overpayAlert.due > 0 ? `৳ ${overpayAlert.due.toLocaleString()}` : "None (fully paid)"}</b>
+                <span>This payment</span><b>৳ {overpayAlert.entered.toLocaleString()}</b>
+                <span style={{ color: "#b45309" }}>Extra (recorded as advance)</span><b style={{ color: "#b45309" }}>৳ {(overpayAlert.entered - overpayAlert.due).toLocaleString()}</b>
+              </div>
+              <p style={{ margin: "12px 0 0", fontSize: "12.5px", color: "#64748b" }}>Press OK to record this payment anyway, or Cancel to change the amount.</p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+                <button type="button" data-action-ui="neutral" data-action-size="normal" onClick={() => setOverpayAlert(null)}>Cancel</button>
+                <button type="button" data-action-ui="primary" data-action-size="normal" onClick={() => { const go = overpayAlert.proceed; setOverpayAlert(null); go(); }}>OK</button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* COUNTER CASHIER COLLECT PAYMENT MODAL */}
         {showCollectModal && file && (
           <div
@@ -8950,10 +8155,7 @@ export function FileProcessingWorkspace({
                         background: "#fff",
                       }}
                     >
-                      <option value="Cash at Office">Cash at Office (Counter Drawer)</option>
-                      <option value="Bank Transfer / Deposit">Bank Transfer / Deposit</option>
-                      <option value="bKash / Nagad / MFS">bKash / Nagad / MFS</option>
-                      <option value="Cheque Deposit">Bank Cheque</option>
+                      {PAYMENT_METHODS.map(method => <option key={method} value={method}>{method}</option>)}
                     </select>
                   </div>
                 </div>
@@ -9076,16 +8278,30 @@ export function FileProcessingWorkspace({
         )}
 
         {/* DOCUMENT VIEWER MODAL */}
-        {activeDoc && (
-          <DocumentViewerModal
-            doc={activeDoc}
-            onClose={() => setActiveDoc(null)}
-            onAttachFile={(cat, fileData) => {
-              setAttachedFiles((prev) => ({ ...prev, [cat]: fileData }));
-              toast.success(`Physical file attached successfully!`);
-            }}
-          />
-        )}
+        {activeDoc && (() => {
+          // The stage form is cleared after each save, so fall back to the latest file uploaded for this step.
+          const live = attachedFiles[activeDoc.category];
+          const wanted = activeDoc.category === "fit_card" ? ["fit_card", "medical"] : [activeDoc.category];
+          const stored = !activeDoc.url && !live?.url
+            ? (file?.stageHistory?.documents ?? [])
+                .filter((d) => !d.trashedAt && d.url && workflowDocumentCategories(d.type).some((c) => wanted.includes(c)))
+                .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0]
+            : undefined;
+          const url = activeDoc.url || live?.url || stored?.url;
+          const fileName = activeDoc.fileName ?? live?.fileName ?? stored?.fileName;
+          const pdf = activeDoc.fileType === "pdf" || /\.pdf$/i.test(fileName || "") || /pdf/i.test(stored?.versions?.[stored.versions.length - 1]?.mimeType || "");
+          return (
+            <DocumentViewerModal
+              key={`${activeDoc.category}:${url || "none"}`}
+              doc={{ ...activeDoc, url, fileName, fileType: pdf ? "pdf" : activeDoc.fileType }}
+              onClose={() => setActiveDoc(null)}
+              onAttachFile={(cat, fileData) => {
+                setAttachedFiles((prev) => ({ ...prev, [cat]: fileData }));
+                toast.success(`Physical file attached successfully!`);
+              }}
+            />
+          );
+        })()}
 
         {/* TRANSFER HISTORY MODAL */}
         <TransferHistoryModal

@@ -24,6 +24,7 @@ const updateSchema = z.object({
   roleId: z.string().min(1).optional(), officeId: z.string().nullable().optional(),
   password: z.string().min(12).max(128).optional(),
   email: z.string().trim().email().max(254).toLowerCase().optional(),
+  username: z.string().trim().min(3).max(80).optional(),
 }).strict();
 
 async function assignableRole(roleId: string) {
@@ -158,7 +159,9 @@ async function PATCHHandler(request: Request) {
     const existing = await prisma.user.findUnique({ where: { id: input.userId }, include: { role: true } });
     if (!existing) throw new AppError("NOT_FOUND", "User not found.", 404);
     const emailChanged = input.email !== undefined && input.email !== existing.email;
-    const credentialsChanged = emailChanged || Boolean(input.password);
+    const usernameChanged = input.username !== undefined && input.username !== existing.username;
+    const credentialsChanged = emailChanged || usernameChanged || Boolean(input.password);
+    if (usernameChanged && await prisma.user.findFirst({ where: { username: input.username, id: { not: existing.id } } })) throw new AppError("DUPLICATE_USER", "This username is already used by another account.", 409);
     if (emailChanged && await prisma.user.findFirst({ where: { email: input.email, id: { not: existing.id } } })) throw new AppError("DUPLICATE_EMAIL", "This email is already used by another account.", 409);
     if (toAppRole(existing.role.name) === "AGENT" && input.roleId && input.roleId !== existing.roleId) throw new AppError("PORTAL_ROLE", "Portal accounts cannot be reassigned as staff.", 422);
     if (input.roleId) await assignableRole(input.roleId);
@@ -167,6 +170,7 @@ async function PATCHHandler(request: Request) {
     if (toAppRole(existing.role.name) === "SUPER_ADMIN" && ((input.roleId && input.roleId !== existing.roleId) || (input.status && input.status !== "ACTIVE"))) throw new AppError("PROTECTED_ACCOUNT", "Super Administrator accounts cannot be disabled or demoted here.", 409);
     const data: Prisma.UserUpdateInput = {
       ...(input.email ? { email: input.email } : {}),
+      ...(usernameChanged ? { username: input.username } : {}),
       ...(input.status ? { status: input.status } : {}),
       ...(input.roleId ? { role: { connect: { id: input.roleId } } } : {}),
       ...(input.officeId !== undefined ? { office: input.officeId ? { connect: { id: input.officeId } } : { disconnect: true } } : {}),
@@ -218,9 +222,6 @@ async function DELETEHandler(request: Request) {
       await tx.session.deleteMany({ where: { userId } });
       await tx.passwordResetToken.deleteMany({ where: { userId } });
 
-      // 2. Clear verifications if any
-      await tx.documentVerification.deleteMany({ where: { verifierId: userId } });
-
       // 3. Unassign from candidates
       await tx.$executeRawUnsafe(
         "UPDATE `candidate` SET `assignedAccountantId` = NULL WHERE `assignedAccountantId` = ?",
@@ -255,22 +256,8 @@ async function DELETEHandler(request: Request) {
         data: { officerId: null },
       });
 
-      // 6. Retain audit and activity logs with userId = null for historical compliance
-      await tx.loginHistory.updateMany({
-        where: { userId },
-        data: { userId: null },
-      });
-      await tx.activityLog.updateMany({
-        where: { userId },
-        data: { userId: null },
-      });
-      await tx.auditLog.updateMany({
-        where: { userId },
-        data: { userId: null },
-      });
-
-      // 7. Delete the user
-      await tx.user.delete({ where: { id: userId } });
+      // 6. History (verifications, login/activity/audit logs) is kept intact; the account is deactivated, not deleted.
+      await tx.user.update({ where: { id: userId }, data: { status: "INACTIVE" } });
 
       // 8. Record audit log for staff deletion
       await tx.auditLog.create({
@@ -279,7 +266,7 @@ async function DELETEHandler(request: Request) {
           role: session.user.role.name,
           module: "Administration",
           recordId: userId,
-          action: "DELETE_STAFF",
+          action: "DEACTIVATE_STAFF",
           oldValue: {
             name: existing.name,
             email: existing.email,
@@ -294,7 +281,7 @@ async function DELETEHandler(request: Request) {
 
     return Response.json({
       ok: true,
-      message: `Staff account "${existing.name}" has been deleted.`,
+      message: `Staff account "${existing.name}" has been deactivated.`,
     });
   } catch (error) {
     return errorResponse(error);

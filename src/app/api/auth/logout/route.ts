@@ -37,5 +37,7 @@ async function POSTHandler() {
 
   const response = NextResponse.json({ ok: true, message: "Logged out successfully." });
   response.cookies.delete(SESSION_COOKIE);
+  // A leftover impersonator cookie would let the next person on this browser restore the Super Admin session.
+  response.cookies.delete("orbit_impersonator");
   return response;
 }

@@ -110,6 +110,14 @@ export function CountryManagementPage() {
   const [packagesCountry, setPackagesCountry] = useState<CountryRecord | null>(null);
   const [countryPackages, setCountryPackages] = useState<Array<{ id: string; name: string; price: number; description?: string | null; isDefault: boolean; active: boolean }>>([]);
   const [countryDemands, setCountryDemands] = useState<Array<{ id: string; demandNo: string; title: string; profession: string; company: string; visaRate: number }>>([]);
+  const packageWorkCategories = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const demand of countryDemands) {
+      const category = demand.profession?.trim();
+      if (category && !names.has(category.toLowerCase())) names.set(category.toLowerCase(), category);
+    }
+    return [...names.values()].sort((a, b) => a.localeCompare(b));
+  }, [countryDemands]);
   const [fetchingPackages, setFetchingPackages] = useState(false);
   const [newPkgName, setNewPkgName] = useState("");
   const [newPkgPrice, setNewPkgPrice] = useState("");
@@ -125,9 +133,11 @@ export function CountryManagementPage() {
     setNewPkgDesc("");
     setNewPkgDefault(false);
     setCountryDemands([]);
+    setCountryPackages([]);
     try {
-      const res = await fetch(`/api/country-packages?countryId=${country.id}`);
+      const res = await fetch(`/api/country-packages?countryId=${country.id}`, { cache: "no-store" });
       const data = await res.json();
+      if (!res.ok || !data.success) throw new Error("Failed to load country packages.");
       if (data.data) setCountryPackages(data.data);
       if (data.demands) setCountryDemands(data.demands);
     } catch {
@@ -353,7 +363,7 @@ export function CountryManagementPage() {
       currency: preset.currency,
       timezone: preset.timezone,
       phoneCode: preset.phoneCode,
-      workflowType: preset.workflowType,
+      workflowType: "GENERAL",
     }));
     setShowFlagPalette(false);
   };
@@ -376,7 +386,7 @@ export function CountryManagementPage() {
         currency: prev.currency === "USD" || !prev.currency ? matched.currency : prev.currency,
         timezone: prev.timezone === "UTC" || !prev.timezone ? matched.timezone : prev.timezone,
         phoneCode: !prev.phoneCode ? matched.phoneCode : prev.phoneCode,
-        workflowType: prev.workflowType === "GENERAL" ? matched.workflowType : prev.workflowType,
+        workflowType: prev.workflowType,
       }));
     } else {
       const autoFlag = resolveCountryFlagEmoji(formData.code, nameInput);
@@ -624,215 +634,115 @@ export function CountryManagementPage() {
         ) : (
           <>
             {/* Desktop Table View */}
-            <div className="desktop-country-table management-table" style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+            <div className="desktop-country-table country-design-table directory-design-table">
+              <table>
+                <colgroup>
+                  {[50, 210, 170, 190, 110, 160, 150, 120, 400].map((width, index) => <col key={index} style={{ width }} />)}
+                </colgroup>
                 <thead>
-                  <tr style={{ borderBottom: "1px solid var(--line)", background: "#f8fafc", textAlign: "left" }}>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>DESTINATION COUNTRY</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>CODE &amp; PHONE</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>CURRENCY &amp; TIMEZONE</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>PIPELINE TYPE</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>PACKAGES &amp; RATES</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>CANDIDATES</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase" }}>STATUS</th>
-                    <th style={{ padding: "12px 16px", fontWeight: 800, color: "var(--muted)", fontSize: "11px", textTransform: "uppercase", textAlign: "right" }}>ACTIONS</th>
+                  <tr>
+                    {["SL", "Destination Country", "Code & Phone", "Currency & Timezone", "Pipeline", "Packages & Rates", "Candidates", "Status", "Actions"].map((h) => <th key={h}>{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedCountries.map((c) => {
+                  {paginatedCountries.map((c, index) => {
                     const flag = c.flag || getCountryFlagEmoji(c.code, c.name, c.flag);
+                    const defaultPkg = c.packages?.find((p) => p.isDefault) ?? c.packages?.[0];
+                    const hasPackages = Boolean(c.packages && c.packages.length > 0);
+                    const stages = c.workflow ? c.workflow.filter((w) => w.active).length : 7;
                     return (
-                      <tr
-                        key={c.id}
-                        style={{
-                          borderBottom: "1px solid #f1f5f9",
-                          transition: "background 0.15s ease",
-                        }}
-                      >
-                        {/* Name & Flag */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                            <span style={{ fontSize: "22px" }}>{flag}</span>
-                            <div>
-                              <b style={{ fontSize: "14px", color: "var(--ink)", display: "block" }}>{c.name}</b>
-                              <span style={{ fontSize: "11px", color: "var(--muted)" }}>Destination Pipeline</span>
+                      <tr key={c.id}>
+                        <td className="country-design-serial">{(currentPage - 1) * pageSize + index + 1}</td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            <span style={{ fontSize: 22, lineHeight: 1 }}>{flag}</span>
+                            <div className="country-design-cell">
+                              <b style={{ color: "#1d1d1f", fontSize: 13 }}>{c.name}</b>
+                              <small>Destination Pipeline</small>
                             </div>
                           </div>
                         </td>
-
-                        {/* Code & Phone */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{ fontSize: "11.5px", fontWeight: 900, color: "#7258e8", background: "#f0edff", border: "1px solid #dcd5fb", padding: "2px 7px", borderRadius: "5px" }}>
-                              {c.code}
-                            </span>
-                            {c.phoneCode && <span style={{ fontSize: "11.5px", color: "var(--muted)", fontWeight: 600 }}>{c.phoneCode}</span>}
+                        <td>
+                          <div className="country-design-cell country-setup-contact-cell">
+                            <span className="country-design-stage">{c.code}</span>
+                            {c.phoneCode && <small>{c.phoneCode}</small>}
                           </div>
                         </td>
-
-                        {/* Currency & Timezone */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#059669" }}>
-                              <Coins size={12} /> {c.currency}
-                            </span>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--muted)" }}>
-                              <Clock size={11} /> {c.timezone}
-                            </span>
+                        <td>
+                          <div className="country-design-cell country-setup-currency-cell">
+                            <b style={{ color: "#1d1d1f", display: "inline-flex", alignItems: "center", gap: 4 }}><Coins size={12} /> {c.currency}</b>
+                            <small style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><Clock size={11} /> {c.timezone}</small>
                           </div>
                         </td>
-
-                        {/* Workflow Type */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <span style={{ fontSize: "11.5px", fontWeight: 800, color: "#334155", background: "#f1f5f9", padding: "3px 8px", borderRadius: "6px" }}>
-                            {c.workflowType}
-                          </span>
-                        </td>
-
-                        {/* Packages & Rates */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <div>
-                            {c.packages && c.packages.length > 0 ? (
-                              <>
-                                <b style={{ fontSize: "13px", color: "#059669", display: "block" }}>
-                                  ৳ {Number(c.packages.find((p) => p.isDefault)?.price || c.packages[0].price).toLocaleString()} BDT
-                                </b>
-                                <span style={{ fontSize: "10.5px", color: "var(--muted)", display: "block" }}>
-                                  {c.packages.length} Package{c.packages.length > 1 ? "s" : ""}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <b style={{ fontSize: "13px", color: "#64748b", display: "block" }}>
-                                  ৳ {(/dubai/i.test(c.name) ? 300000 : 350000).toLocaleString()} BDT
-                                </b>
-                                <span style={{ fontSize: "10.5px", color: "var(--muted)", display: "block" }}>
-                                  Standard Baseline
-                                </span>
-                              </>
-                            )}
+                        <td><span className="country-design-stage">{c.workflowType}</span></td>
+                        <td>
+                          <div className="country-design-cell">
+                            <b style={{ color: "#1d1d1f" }}>
+                              ৳ {Number(hasPackages ? defaultPkg?.price ?? 0 : 0).toLocaleString()} BDT
+                            </b>
+                            <small>{hasPackages ? `${c.packages!.length} Package${c.packages!.length > 1 ? "s" : ""}` : "No packages"}</small>
                           </div>
                         </td>
-
-                        {/* Candidates Count */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: c.candidateCount > 0 ? "#eff6ff" : "#f8fafc", color: c.candidateCount > 0 ? "#1d4ed8" : "var(--muted)", border: `1px solid ${c.candidateCount > 0 ? "#bfdbfe" : "#e2e8f0"}`, padding: "3px 10px", borderRadius: "6px", fontWeight: 800, fontSize: "12px" }}>
-                            <Users size={12} /> {c.candidateCount} Candidate{c.candidateCount === 1 ? "" : "s"}
+                        <td>
+                          <div className="country-design-cell">
+                            <b style={{ color: "#1d1d1f" }}>{c.candidateCount} Candidate{c.candidateCount === 1 ? "" : "s"}</b>
+                            <small>Files in pipeline</small>
                           </div>
                         </td>
-
-                        {/* Status Toggle */}
-                        <td style={{ padding: "14px 16px" }}>
-                          <button  
+                        <td>
+                          <button
                             type="button"
                             disabled={pendingCountryIds.includes(c.id) || !allows("country-setup", "edit")}
                             aria-busy={pendingCountryIds.includes(c.id)}
                             aria-label={`${c.active ? "Deactivate" : "Activate"} ${c.name}`}
                             onClick={() => handleToggleActive(c)}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
-                              padding: "4px 10px",
-                              borderRadius: "6px",
-                              border: `1px solid ${c.active ? "#a7f3d0" : "#fecdd3"}`,
-                              background: c.active ? "#ecfdf5" : "#fff1f2",
-                              color: c.active ? "#059669" : "#e11d48",
-                              fontSize: "11.5px",
-                              fontWeight: 800,
-                              cursor: "pointer",
-                            }}
+                            className={`country-design-status works-design-status ${c.active ? "active" : "full"}`}
+                            style={{ border: 0, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
                           >
                             {c.active ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
                             {pendingCountryIds.includes(c.id) ? "Saving…" : c.active ? "Active" : "Inactive"}
                           </button>
                         </td>
-
-                        {/* Actions */}
-                        <td style={{ padding: "14px 16px", textAlign: "right" }}>
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                        <td>
+                          <div className="directory-design-row-actions">
                             <Link
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              className="country-design-dossier"
                               href={`/country-pipeline/${c.id}`}
-                              title="Configure Custom Pipeline Stages & Workflow in Dedicated Page"
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
-                                padding: "6px 11px",
-                                borderRadius: "7px",
-                                border: "1px solid #c7d2fe",
-                                background: "#eef2ff",
-                                color: "#4338ca",
-                                fontSize: "12px",
-                                fontWeight: 800,
-                                textDecoration: "none",
-                                cursor: "pointer",
-                              }}
+                              title="Configure pipeline stages & workflow"
                             >
-                              <SlidersHorizontal size={13} /> {c.workflow ? c.workflow.filter((w) => w.active).length : 7} Stages
+                              <SlidersHorizontal size={12} /> {stages} Stages
                             </Link>
-
-                            <button data-action-ui="secondary" data-action-size="compact"
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              className="country-design-dossier"
                               type="button"
                               onClick={() => openPackagesModal(c)}
-                              title={`Manage custom packages & rates for ${c.name}`}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                padding: "6px 10px",
-                                borderRadius: "7px",
-                                border: "1px solid #bbf7d0",
-                                background: "#f0fdf4",
-                                color: "#15803d",
-                                fontSize: "12px",
-                                fontWeight: 800,
-                                cursor: "pointer",
-                              }}
+                              title={`Manage packages & rates for ${c.name}`}
                             >
-                              <Coins size={12} /> Packages ({c.packages?.length || 1})
+                              <Coins size={12} /> Packages ({c.packages?.length ?? 0})
                             </button>
-
-                            <button data-action-ui="secondary" data-action-size="compact"
+                            <button
+                              data-action-ui="secondary"
+                              data-action-size="compact"
+                              className="country-design-dossier"
                               type="button"
                               onClick={() => openEditModal(c)}
-                              title="Edit Country Name & Details"
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                padding: "6px 10px",
-                                borderRadius: "7px",
-                                border: "1px solid #dcd5fb",
-                                background: "#f0edff",
-                                color: "#7258e8",
-                                fontSize: "12px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
+                              title="Edit country details"
                             >
-                              <Edit2 size={13} /> Edit
+                              <Edit2 size={12} /> Edit
                             </button>
-
-                            <button data-action-ui="danger" data-action-size="compact"
+                            <button
+                              data-action-ui="danger"
+                              data-action-size="compact"
+                              className="country-design-dossier"
                               type="button"
                               onClick={() => setDeletingCountry(c)}
-                              title="Delete or Deactivate Country"
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                padding: "6px 10px",
-                                borderRadius: "7px",
-                                border: "1px solid #fecdd3",
-                                background: "#fff1f2",
-                                color: "#e11d48",
-                                fontSize: "12px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
+                              title="Delete or deactivate country"
                             >
-                              <Trash2 size={13} /> Delete
+                              <Trash2 size={12} /> Delete
                             </button>
                           </div>
                         </td>
@@ -919,7 +829,7 @@ export function CountryManagementPage() {
                         style={{ background: "#f0fdf4", color: "#15803d", borderColor: "#bbf7d0" }}
                       >
                         <Coins size={13} />
-                        <span>Packages ({c.packages?.length || 1})</span>
+                        <span>Packages ({c.packages?.length ?? 0})</span>
                       </button>
 
                       <div className="country-mobile-btn-group">
@@ -951,9 +861,7 @@ export function CountryManagementPage() {
 
             {/* Pagination Footer */}
             <div className="country-design-pagination">
-              <div style={{ color: "#6b6b73", fontSize: "12px" }}>
-                Showing {filteredCountries.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, filteredCountries.length)} of {filteredCountries.length} Total Destination Countries
-              </div>
+              <span>{filteredCountries.length} Total Destination Countries</span>
               <div>
                 <button
                   data-action-ui="neutral"
@@ -1287,9 +1195,9 @@ export function CountryManagementPage() {
                   }}
                 >
                   <option value="GENERAL">General Overseas Pipeline</option>
-                  <option value="KSA">Saudi Arabia (KSA Visa &amp; MOFA)</option>
-                  <option value="DUBAI">Dubai / UAE (Labor &amp; Immigration)</option>
-                  <option value="EUROPE">European Work Permit Pipeline</option>
+                  {formData.workflowType && formData.workflowType !== "GENERAL" && (
+                    <option value={formData.workflowType}>{formData.workflowType} (existing)</option>
+                  )}
                 </select>
               </div>
 
@@ -1468,7 +1376,7 @@ export function CountryManagementPage() {
                     {packagesCountry.name} — Packages &amp; Pricing
                   </h3>
                   <small style={{ color: "var(--muted)", fontSize: "11px" }}>
-                    Configure multiple packages &amp; standard rates for this destination country
+                    Set package rates by work category, or enter a custom category
                   </small>
                 </div>
               </div>
@@ -1495,7 +1403,7 @@ export function CountryManagementPage() {
                   </div>
                 ) : countryPackages.length === 0 ? (
                   <div style={{ padding: "16px", background: "#f8fafc", borderRadius: "10px", border: "1px dashed var(--line)", textAlign: "center", fontSize: "12px", color: "var(--muted)" }}>
-                    No custom packages yet. System standard baseline (৳ {/dubai/i.test(packagesCountry.name) ? "300,000" : "350,000"} BDT) applies.
+                    No packages configured yet. Select a work category or enter a custom category and set its rate.
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1531,7 +1439,7 @@ export function CountryManagementPage() {
                             )}
                             {(/works.*demand|quota/i.test(pkg.name) || /demand|quota/i.test(pkg.description || "")) && (
                               <span style={{ fontSize: "10px", fontWeight: 800, background: "#ede9fe", color: "#6d28d9", padding: "1px 6px", borderRadius: "4px", display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                📋 Work &amp; Demand
+                                📋 Work &amp; Category
                               </span>
                             )}
                           </div>
@@ -1567,116 +1475,47 @@ export function CountryManagementPage() {
                   + Add New Package for {packagesCountry.name}
                 </span>
 
-                {/* Quick Presets */}
-                <div style={{ marginBottom: "12px" }}>
-                  <span style={{ fontSize: "10.5px", fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", display: "block", marginBottom: "5px" }}>
-                    Quick Presets:
-                  </span>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                    {/* Country-Specific Active Works & Demands Presets */}
-                    {countryDemands.map((dm) => (
-                      <button
-                        key={dm.id}
-                        type="button"
-                        onClick={() => {
-                          setNewPkgName(dm.title);
-                          setNewPkgPrice(String(dm.visaRate || ""));
-                          setNewPkgDesc(`Work & Demand quota package for ${dm.title} (${dm.demandNo})`);
-                        }}
-                        style={{
-                          padding: "3px 8px",
-                          borderRadius: "6px",
-                          border: "1px solid #c4b5fd",
-                          background: "#f5f3ff",
-                          color: "#6d28d9",
-                          fontSize: "11px",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px",
-                        }}
-                      >
-                        📋 + {dm.title} (৳{(dm.visaRate || 0).toLocaleString()})
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewPkgName("Free Visa / Direct");
-                        setNewPkgPrice("380000");
-                        setNewPkgDesc("Open freelance or direct sponsor package");
-                      }}
-                      style={{
-                        padding: "3px 8px",
-                        borderRadius: "6px",
-                        border: "1px solid #e2e8f0",
-                        background: "#ffffff",
-                        color: "#334155",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      + Free Visa / Direct
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewPkgName("Driver Visa");
-                        setNewPkgPrice("320000");
-                        setNewPkgDesc("Heavy / Light commercial driver visa package");
-                      }}
-                      style={{
-                        padding: "3px 8px",
-                        borderRadius: "6px",
-                        border: "1px solid #e2e8f0",
-                        background: "#ffffff",
-                        color: "#334155",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      + Driver Visa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewPkgName("VIP Express Visa");
-                        setNewPkgPrice("450000");
-                        setNewPkgDesc("Fast-track VIP processing package");
-                      }}
-                      style={{
-                        padding: "3px 8px",
-                        borderRadius: "6px",
-                        border: "1px solid #e2e8f0",
-                        background: "#ffffff",
-                        color: "#334155",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      + VIP Express Visa
-                    </button>
+                {packageWorkCategories.length > 0 && (
+                  <div style={{ marginBottom: "12px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--muted)", display: "block", marginBottom: "6px" }}>
+                      Work Categories for {packagesCountry.name}
+                    </span>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                      {packageWorkCategories.map(category => (
+                        <button key={category} type="button" onClick={() => setNewPkgName(current => current === category ? "" : category)}
+                          aria-pressed={newPkgName === category}
+                          style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #c4b5fd", background: newPkgName === category ? "#ede9fe" : "#ffffff", color: "#6d28d9", fontSize: "12px", cursor: "pointer" }}>
+                          {category}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <form onSubmit={handleCreatePackage} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                   <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: "10px" }}>
                     <div>
-                      <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--muted)", display: "block", marginBottom: "4px" }}>
-                        Package Name *
+                      <label htmlFor="package-work-category" style={{ fontSize: "11px", fontWeight: 700, color: "var(--muted)", display: "block", marginBottom: "4px" }}>
+                        Work Category *
                       </label>
                       <input
                         type="text"
                         required
-                        placeholder="e.g. Driver Visa, VIP Express"
+                        id="package-work-category"
+                        list="package-work-category-options"
+                        maxLength={150}
+                        autoComplete="off"
+                        placeholder={fetchingPackages ? "Loading work categories…" : "Select or type a custom work category"}
                         value={newPkgName}
                         onChange={(e) => setNewPkgName(e.target.value)}
                         style={{ width: "100%", padding: "8px 10px", borderRadius: "7px", border: "1px solid var(--line)", fontSize: "12.5px" }}
                       />
+                      <datalist id="package-work-category-options">
+                        {packageWorkCategories.map(category => <option key={category} value={category} />)}
+                      </datalist>
+                      <small style={{ display: "block", marginTop: "6px", color: "var(--muted)", fontSize: "11px" }}>
+                        Choose a category above or type a custom one if it is not listed.
+                      </small>
                     </div>
                     <div>
                       <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--muted)", display: "block", marginBottom: "4px" }}>

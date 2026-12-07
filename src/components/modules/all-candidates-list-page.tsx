@@ -37,6 +37,7 @@ import {
   X,
   XCircle,
   ArrowRight,
+  Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -49,6 +50,7 @@ import { CandidateBulkUploadModal } from "@/components/modules/candidate-bulk-up
 import { TransferHistoryModal } from "@/components/modules/transfer-history-modal";
 import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
 import { usePaymentRequest } from "@/hooks/use-payment-request";
+import { PAYMENT_METHODS } from "@/lib/payment-methods";
 
 type CandidateItem = {
   id: string;
@@ -120,6 +122,7 @@ type CandidateItem = {
     medicalResult?: string | null;
     visaResult?: string | null;
     manpowerResult?: string | null;
+    embassyRejectionCount?: number;
     stageDetails?: Record<string, Record<string, string | number | null | undefined>>;
   } | null;
   latestCall: {
@@ -244,6 +247,16 @@ function getCountryAbbr(name: string): string {
   return name.split(" ")[0] || "Global";
 }
 
+function formatDateTime(val?: string | null): { date: string; time: string } {
+  if (!val || val === "—") return { date: "—", time: "" };
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return { date: val, time: "" };
+  return {
+    date: new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(d),
+    time: new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }).format(d),
+  };
+}
+
 function formatDate(val?: string | null): string {
   if (!val || val === "—") return "—";
   const d = new Date(val);
@@ -351,7 +364,8 @@ function getCountryStages(countryName: string): string[] {
 }
 
 function directoryStageStyle(stage: string) {
-  const name = stage.toLowerCase();
+  const name = (stage || "").toLowerCase();
+  if (name.includes("reject")) return { background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca" };
   if (name.includes("flight")) return { background: "#e5f8eb", color: "#34c759" };
   if (name.includes("police") || name.includes("medical")) return { background: "#ecfdf5", color: "#15803d" };
   if (name.includes("takamul")) return { background: "#fdf4ff", color: "#a21caf" };
@@ -394,6 +408,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   const isAccountant = effectiveRole === "ACCOUNTS" || access.isAccountant;
   const isProcessingManager = effectiveRole === "PROCESSING_OFFICER" || access.isProcessingManager;
   const isSuperAdmin = effectiveRole === "SUPER_ADMIN" || access.isSuperAdmin;
+  const isFrontDesk = effectiveRole === "CALL_CENTER" || access.isFrontDesk;
   const userId = access.userId;
   const searchParams = useSearchParams();
   const urlDesk = searchParams?.get("desk");
@@ -415,11 +430,12 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
 
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
-  const [country, setCountry] = useState("");
+  const [country, setCountry] = useState(searchParams?.get("country") ?? "");
   const [stage, setStage] = useState("");
   const [status, setStatus] = useState("");
   const [paymentFilter, setPaymentFilter] = useState("");
   const [collectingCandidate, setCollectingCandidate] = useState<CandidateItem | null>(null);
+  const [confirmCollect, setConfirmCollect] = useState(false);
   const [directAmount, setDirectAmount] = useState<number>(50000);
   const [directMethod, setDirectMethod] = useState<string>("Cash at Office");
   const [directType, setDirectType] = useState<string>("First Payment (Medical Deposit)");
@@ -473,7 +489,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
         amount: Number(directAmount),
         previouslyPaid: candidate.totalPaid,
         totalPaid: candidate.totalPaid + Number(directAmount),
-        totalPackage: candidate.packageCost || 350000,
+        totalPackage: candidate.packageCost || 0,
         officerName: resJson.data?.collector || "Accounts & Cashier",
         collectorName: resJson.data?.collector || "Accounts & Cashier",
         collectorRole: (resJson.data?.collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
@@ -518,6 +534,29 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const queryClient = useQueryClient();
+  const [deletingCandidateId, setDeletingCandidateId] = useState<string | null>(null);
+
+  // Super Administrator only: permanently removes the candidate and everything linked to them.
+  async function handleDeleteCandidate(row: { id: string; fullName: string; candidateNo?: string }) {
+    const label = `${row.fullName}${row.candidateNo ? ` (${row.candidateNo})` : ""}`;
+    if (!window.confirm(`Permanently delete ${label}?\n\nThis also deletes their file, passport and stage records, uploaded documents, interviews and calls. This cannot be undone.`)) return;
+    setDeletingCandidateId(row.id);
+    try {
+      const res = await fetch(`/api/candidates/${row.id}`, { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error?.message || json?.message || "Could not delete the candidate.");
+      toast.success(json.message || "Candidate deleted.");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["all-candidates-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["payment-collection"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard-data"] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the candidate.");
+    } finally {
+      setDeletingCandidateId(null);
+    }
+  }
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateItem | null>(null);
   const [activeStageTab, setActiveStageTab] = useState<string | null>(null);
@@ -774,7 +813,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
     placeholderData: (prev) => prev,
   });
 
-  const countriesQuery = useQuery<Array<{ name: string; candidateCount: number }>>({
+  const countriesQuery = useQuery<Array<{ name: string; candidateCount: number; flag?: string }>>({
     queryKey: ["active-countries-setup"],
     queryFn: async () => {
       const res = await fetch("/api/countries");
@@ -782,21 +821,31 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
       const json = await res.json();
       return (json.data || json || [])
         .filter((c: { active?: boolean }) => c.active !== false)
-        .map((c: { name: string; candidateCount?: number }) => ({
+        .map((c: { name: string; candidateCount?: number; flag?: string }) => ({
           name: c.name,
           candidateCount: Number(c.candidateCount ?? 0),
+          flag: c.flag || undefined,
         }));
     },
-    staleTime: 60_000,
+    staleTime: 0, // a newly added destination must show up immediately
   });
 
   const schedulesQuery = useQuery({
     queryKey: ["candidate-profile-interview-schedules"],
-    queryFn: async () => {
-      const res = await fetch("/api/interviews?pageSize=100");
-      if (!res.ok) throw new Error("Could not load interview schedules");
-      const json = await res.json();
-      return (json.data || []) as ScheduleOption[];
+    queryFn: async ({ signal }) => {
+      // The API caps pageSize at 100, so walk every page instead of silently truncating the schedule list.
+      const all: ScheduleOption[] = [];
+      let pageNo = 1;
+      let totalPages = 1;
+      do {
+        const res = await fetch(`/api/interviews?pageSize=100&page=${pageNo}`, { signal });
+        if (!res.ok) throw new Error("Could not load interview schedules");
+        const json = await res.json();
+        all.push(...((json.data || []) as ScheduleOption[]));
+        totalPages = Number(json.meta?.totalPages ?? 1);
+        pageNo += 1;
+      } while (pageNo <= totalPages && pageNo <= 50);
+      return all;
     },
     staleTime: 60_000,
   });
@@ -925,21 +974,19 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
   };
   const meta = query.data?.meta ?? { page, pageSize, total: 0, totalPages: 1 };
   
+  // Country tabs = the active destinations from Country Setup (added/edited/removed there). Nothing is hardcoded.
   const countries = useMemo<string[]>(() => {
-    if (isProcessingManager) {
-      const activeCountries = (countriesQuery.data || [])
-        .filter((c: { name: string; candidateCount: number }) => (c.candidateCount ?? 0) > 0)
-        .map((c: { name: string; candidateCount: number }) => c.name);
-      if (activeCountries.length > 0) return activeCountries;
-    }
-    const fromApi = query.data?.filters?.countries;
-    if (fromApi && fromApi.length > 0) return fromApi;
-    const fromCountrySetup = countriesQuery.data?.map((c: { name: string; candidateCount: number }) => c.name);
-    if (fromCountrySetup && fromCountrySetup.length > 0) {
-      return [...fromCountrySetup, "Other"].filter((n, i, a) => a.indexOf(n) === i);
-    }
-    return ["Saudi Arabia", "Dubai", "Oman", "Bahrain", "Malaysia", "Singapore", "Other"];
-  }, [isProcessingManager, countriesQuery.data, query.data?.filters?.countries]);
+    const fromCountrySetup = (countriesQuery.data || []).map((c) => c.name);
+    if (fromCountrySetup.length > 0) return fromCountrySetup;
+    return query.data?.filters?.countries ?? [];
+  }, [countriesQuery.data, query.data?.filters?.countries]);
+
+  // Flag shown on each tab comes from Country Setup too (static emoji map only as a fallback).
+  const flagByCountry = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of countriesQuery.data || []) if (c.flag) map.set(c.name, c.flag);
+    return map;
+  }, [countriesQuery.data]);
 
   const currentCountryStages = useMemo(() => {
     if (query.data?.filters?.stages && query.data.filters.stages.length > 0) {
@@ -973,65 +1020,104 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
     setPage(1);
   };
 
-  const downloadCsv = () => {
-    if (!data.length) return;
-    const escape = (val: unknown) => `"${String(val ?? "").replaceAll('"', '""')}"`;
-    const headers = [
-      "SL",
-      "Candidate ID",
-      "Full Name",
-      "Phone",
-      "Passport No",
-      "District",
-      "Target Country",
-      "Profession",
-      "Agent",
-      "Interview Drive",
-      "Interview Status",
-      "Processing File No",
-      "Pipeline Stage",
-      "Total Paid (BDT)",
-      "Package Cost (BDT)",
-      "Balance Due (BDT)",
-      "Status",
-      "Registration Date",
-    ];
+  const [exporting, setExporting] = useState(false);
 
-    const rows = data.map((c, i) => {
-      const pkgCost = c.packageCost || (/dubai/i.test(c.rawCountry || c.preferredCountry) ? 300000 : 350000);
-      const paid = c.totalPaid || 0;
-      const due = c.dueAmount !== undefined ? c.dueAmount : Math.max(0, pkgCost - paid);
+  // Exports every candidate matching the current filters (not just this page) as a full Excel sheet.
+  const exportExcel = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({ q: appliedSearch, country, stage, status, desk, paymentStatus: paymentFilter, all: "1" });
+      const res = await fetch(`/api/all-candidates?${params}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("Could not load candidates for export");
+      const json = (await res.json()) as { data: any[] };
+      const rows = json.data;
+      if (!rows.length) {
+        toast.info("There are no candidates to export.");
+        return;
+      }
 
-      return [
-        (meta.page - 1) * meta.pageSize + i + 1,
-        c.candidateNo,
-        c.fullName,
-        c.phone,
-        c.passportNo,
-        c.district,
-        c.preferredCountry,
-        c.profession,
-        c.agent || c.source || "Direct Office",
-        c.latestInterview?.title || (c.interviewOptions?.interviewSchedule && c.interviewOptions.interviewSchedule !== "—" ? c.interviewOptions.interviewSchedule : "No Drive"),
-        c.latestInterview?.status || (c.interviewOptions?.interviewStatus && c.interviewOptions.interviewStatus !== "—" && c.interviewOptions.interviewStatus !== "Not Scheduled" ? c.interviewOptions.interviewStatus : (c.latestInterview?.title ? "Waiting For Interview" : "Not Scheduled")),
-        c.activeFile?.fileNo || "No File",
-        c.activeFile?.currentStage || "—",
-        paid,
-        pkgCost,
-        due,
-        c.status,
-        formatDate(c.createdAt),
-      ];
-    });
+      const dash = (value: unknown) => {
+        const text = String(value ?? "").trim();
+        return text === "—" ? "" : text;
+      };
+      const day = (value?: string | null) => (value ? new Date(value).toISOString().slice(0, 10) : "");
 
-    const csvContent = [headers.map(escape).join(","), ...rows.map((r) => r.map(escape).join(","))].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `candidate-directory-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+      const XLSX = await import("xlsx");
+      const sheet = XLSX.utils.json_to_sheet(
+        rows.map((c, index) => {
+          const file = c.activeFile;
+          const stages = file?.stageDetails ?? {};
+          const interview = c.latestInterview;
+          return {
+            SL: index + 1,
+            "Candidate ID": c.candidateNo,
+            "Registration No": dash(c.registrationNo),
+            "Full Name": c.fullName,
+            Phone: c.phone,
+            "Additional Phones": (c.additionalPhones ?? []).join(", "),
+            Email: dash(c.email),
+            "Date of Birth": dash(c.dob),
+            Gender: dash(c.gender),
+            "Marital Status": dash(c.maritalStatus),
+            "Passport No": dash(c.passportNo),
+            "Passport Issue Date": dash(stages["Passport Entry"]?.issueDate),
+            "Passport Expiry Date": dash(stages["Passport Entry"]?.expiryDate),
+            "National ID": dash(c.nationalId),
+            District: dash(c.district),
+            Address: dash(c.address),
+            Education: dash(c.education),
+            "Education Details": c.educationDetails ?? "",
+            Experience: dash(c.experience),
+            "Experience Details": c.experienceDetails ?? "",
+            "Trade / Profession": c.profession,
+            "Work Category": dash(c.interviewOptions?.workCategory),
+            "Target Country": c.preferredCountry,
+            "Agent Name": c.agent,
+            "Agent Code / ID": c.agentCode || (c.agent === "Direct Office" ? "Direct" : ""),
+            "Agent Phone": c.agentPhone ?? "",
+            Source: dash(c.source),
+            "Registered By": c.registeredBy ?? "",
+            "Processing Officer": c.officerName,
+            Office: c.officeName ?? "",
+            "Interview Drive": interview?.title ?? "",
+            "Interview Status": interview?.status ?? "",
+            "File No": file?.fileNo ?? "",
+            "Pipeline Stage": file?.currentStage ?? "",
+            "File Status": file?.status ?? "",
+            Company: file?.company ?? "",
+            "Medical Result": dash(file?.medicalResult),
+            "Medical Expiry": dash(stages["Medical"]?.expiryDate),
+            "MOFA Number": dash(stages["MOFA"]?.mofaNumber),
+            "MOFA Status": file ? dash(stages["MOFA"]?.status) : "",
+            "Takamul Certificate": dash(stages["Takamul"]?.certNo),
+            "Police Clearance": file ? dash(stages["Police Clearance"]?.status) : "",
+            "Visa Number": dash(stages["Visa Stamping"]?.visaNumber),
+            "Visa Status": dash(file?.visaResult),
+            "Visa Expiry": dash(stages["Visa Stamping"]?.expiryDate),
+            "Manpower Smart Card": dash(stages["Manpower"]?.smartCardNo),
+            "Flight Ticket": dash(stages["Flight"]?.ticketNo),
+            "Package Title": dash(c.packageTitle),
+            "Package Cost (BDT)": c.packageCost || 0,
+            "Discount (BDT)": c.discount || 0,
+            "Total Paid (BDT)": c.totalPaid || 0,
+            "Balance Due (BDT)": c.dueAmount ?? Math.max(0, (c.packageCost || 0) - (c.totalPaid || 0)),
+            Status: c.status,
+            "Registered On": day(c.createdAt),
+          };
+        }),
+      );
+      const widths = [5, 16, 14, 24, 15, 20, 26, 12, 9, 12, 14, 13, 13, 18, 14, 28, 14, 34, 14, 34, 18, 18, 16, 22, 14, 15, 14, 18, 22, 16, 22, 16, 16, 12, 12, 20, 12, 12, 14, 12, 18, 14, 14, 12, 12, 18, 16, 20, 14, 12, 14, 14, 12, 12];
+      sheet["!cols"] = widths.map((wch) => ({ wch }));
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, sheet, "Candidates");
+      XLSX.writeFile(book, `candidates-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success(`${rows.length} candidate${rows.length === 1 ? "" : "s"} exported to Excel.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export candidates.");
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -1049,7 +1135,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
           </p>
         </div>
         <div className="country-design-actions directory-design-actions">
-          <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={downloadCsv}><Download size={14} /> Export CSV</button>
+          <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={exportExcel} disabled={exporting} title="Download all matching candidates as an Excel file"><Download size={14} /> {exporting ? "Exporting…" : "Export Excel"}</button>
           {!isProcessingManager && !isAccountant && (
             <>
               <button
@@ -1152,15 +1238,15 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
             flexWrap: "wrap",
           }}
         >
-          <div role="group" aria-label="Filter by country" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {[{ id: "", label: "All Countries", flag: "🌍" }, ...countries.map((cName: string) => ({ id: cName, label: cName, flag: getCountryFlag(cName) }))].map(c => (
+          <div className="directory-country-options" role="group" aria-label="Filter by country" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {[{ id: "", label: "All Countries", flag: "🌍" }, ...countries.map((cName: string) => ({ id: cName, label: cName, flag: flagByCountry.get(cName) || getCountryFlag(cName) }))].map(c => (
               <button key={c.id || "all"} type="button" aria-pressed={country === c.id}
                 className={country === c.id ? "selected" : ""} onClick={() => handleSelectCountry(c.id)}>{c.flag} {c.label}</button>
             ))}
           </div>
 
           {!isAccountant ? (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            <div className="directory-desk-filter" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
               <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", whiteSpace: "nowrap" }}>
                 Desk Filter:
               </span>
@@ -1190,7 +1276,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </div>
             </div>
           ) : (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            <div className="directory-desk-filter" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
               <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", whiteSpace: "nowrap" }}>
                 Billing Filter:
               </span>
@@ -1362,6 +1448,21 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                                 <RefreshCcw size={11} /> Transfer
                               </button>
                             )}
+                            {isSuperAdmin && (
+                              <button
+                                data-action-ui="danger"
+                                data-action-size="compact"
+                                type="button"
+                                className="country-design-dossier"
+                                onClick={() => void handleDeleteCandidate(row)}
+                                disabled={deletingCandidateId === row.id}
+                                title="Permanently delete this candidate (Super Administrator only)"
+                                aria-label={`Delete ${row.fullName}`}
+                                style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                              >
+                                <Trash2 size={11} /> {deletingCandidateId === row.id ? "..." : "Delete"}
+                              </button>
+                            )}
                           </>
                         ) : row.isUnassigned ? (
                           <>
@@ -1460,6 +1561,21 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                               }}
                             >
                               {row.activeFile.fileNo}
+                            </span>
+                          )}
+                          {(row.status === "REJECTED" || row.activeFile?.status === "REJECTED" || row.activeFile?.currentStage?.toLowerCase().includes("reject")) && (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 800,
+                                color: "#dc2626",
+                                background: "#fef2f2",
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                border: "1px solid #fecaca",
+                              }}
+                            >
+                              ✕ Embassy : Reject {row.activeFile?.embassyRejectionCount ? `(${row.activeFile.embassyRejectionCount}x)` : ""}
                             </span>
                           )}
                         </div>
@@ -1632,7 +1748,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                         ) : (
                           <div className="directory-design-stage-cell">
                             <span className="country-design-stage" style={directoryStageStyle(row.activeFile.currentStage)}>
-                              <CheckCircle2 size={12} /> {row.activeFile.currentStage}
+                              {row.activeFile.currentStage?.toLowerCase().includes("reject") ? <X size={12} /> : <CheckCircle2 size={12} />} {row.activeFile.currentStage}
                             </span>
                             <div className="directory-design-micro-badges">
                               {row.activeFile.medicalResult && (
@@ -1662,7 +1778,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                         </div>
                       ) : (
                         (() => {
-                          const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                          const gross = Number(row.contractPackage || row.packageCost) || 0;
                           const discount = Number(row.discount || 0);
                           const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
                           const paid = row.totalPaid || 0;
@@ -1722,7 +1838,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </thead>
               <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
                 {data.map((row, index) => {
-                  const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                  const gross = Number(row.contractPackage || row.packageCost) || 0;
                   const discount = Number(row.discount || 0);
                   const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
                   const paid = row.totalPaid || 0;
@@ -1895,14 +2011,14 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </tbody>
             </table>
           ) : (
-          <table style={{ minWidth: "1995px", width: "100%" }}>
-            <colgroup>{[50, 270, 260, 135, 140, 130, 140, 165, 180, 210, 190, 155].map((width, i) => <col key={i} style={{ width }} />)}</colgroup>
-            <thead><tr>{["SL", "Actions", "Candidate", "Contact", "Passport / NID", "Target Country", "Trade / Profession", "Agent", "Interview", "Processing File", "Recruitment Stage", "Financial Ledger"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+          <table style={{ minWidth: isFrontDesk ? "1780px" : "2125px", width: "100%" }}>
+            <colgroup>{[50, 350, 260, 130, 135, 140, 130, 140, 165, 180, 210, 190, 155].slice(0, isFrontDesk ? 11 : 13).map((width, i) => <col key={i} style={{ width }} />)}</colgroup>
+            <thead><tr>{["SL", "Actions", "Candidate", "Created", "Contact", "Passport / NID", "Target Country", "Trade / Profession", "Agent", "Interview", "Processing File", ...(isFrontDesk ? [] : ["Recruitment Stage", "Financial Ledger"])].map(label => <th key={label}>{label}</th>)}</tr></thead>
             <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
               {data.map((row, index) => (
                 <tr key={row.id}>
                   <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + index + 1}</td>
-                  <td style={{ width: "270px", minWidth: "270px" }}>
+                  <td style={{ width: "350px", minWidth: "350px" }}>
                     <div className="directory-design-row-actions" style={{ display: "flex", alignItems: "center", flexWrap: "nowrap", gap: "5px", width: "100%" }}>
                     {row.isPendingIncomingTransfer && row.pendingTransfer ? (
                       <>
@@ -1948,7 +2064,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       </>
                     ) : row.isPendingOutgoingTransfer && row.pendingTransfer ? (
                       <>
-                        {row.activeFile && (
+                        {row.activeFile && !isFrontDesk && (
                           <Link
                             data-action-ui="secondary"
                             data-action-size="compact"
@@ -1986,7 +2102,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       </>
                     ) : (row.isAssignedToMe || isSuperAdmin) ? (
                       <>
-                        {row.activeFile && (
+                        {row.activeFile && !isFrontDesk && (
                           <Link
                             data-action-ui="secondary"
                             data-action-size="compact"
@@ -2024,6 +2140,21 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                             style={{ color: "#7c3aed", borderColor: "#ddd6fe", background: "#f5f3ff", border: "1px solid #ddd6fe", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
                           >
                             <RefreshCcw size={11} /> Transfer
+                          </button>
+                        )}
+                        {isSuperAdmin && (
+                          <button
+                            data-action-ui="danger"
+                            data-action-size="compact"
+                            type="button"
+                            className="country-design-dossier"
+                            onClick={() => void handleDeleteCandidate(row)}
+                            disabled={deletingCandidateId === row.id}
+                            title="Permanently delete this candidate (Super Administrator only)"
+                            aria-label={`Delete ${row.fullName}`}
+                            style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", padding: "5px 9px", borderRadius: "8px", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                          >
+                            <Trash2 size={11} /> {deletingCandidateId === row.id ? "..." : "Delete"}
                           </button>
                         )}
                       </>
@@ -2118,6 +2249,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       )}
                     </div>
                   </td>
+                  <td>{(() => { const created = formatDateTime(row.createdAt); return <div className="country-design-cell"><b>{created.date}</b>{created.time && <small>{created.time}</small>}</div>; })()}</td>
                   <td><div className="country-design-cell"><b>{row.phone}</b><small>{row.district || "—"}</small></div></td>
                   <td><div className="country-design-cell"><b>{row.passportNo}</b>{row.nationalId !== "—" && <small>NID: {row.nationalId}</small>}</div></td>
                   <td><span className="directory-design-country">{getCountryFlag(row.preferredCountry)} {row.preferredCountry}</span></td>
@@ -2300,7 +2432,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       <span className="directory-design-muted">No File Yet</span>
                     )}
                   </td>
-                  <td>
+                  {!isFrontDesk && <td>
                     {row.activeFile ? (
                       (!row.isAssignedToMe && !isSuperAdmin) ? (
                         <div className="directory-design-stage-cell">
@@ -2323,8 +2455,8 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                     ) : (
                       <span className="directory-design-micro paid">Registered (No File)</span>
                     )}
-                  </td>
-                  <td data-label="Financial Ledger">
+                  </td>}
+                  {!isFrontDesk && <td data-label="Financial Ledger">
                     {(!row.isAssignedToMe && !isSuperAdmin) ? (
                       <div className="country-design-cell financial" style={{ minWidth: "125px" }}>
                         <span style={{ fontSize: "11px", color: "var(--muted)", fontStyle: "italic", background: "#f8fafc", padding: "2px 6px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
@@ -2333,7 +2465,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       </div>
                     ) : (
                       (() => {
-                        const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                        const gross = Number(row.contractPackage || row.packageCost) || 0;
                         const discount = Number(row.discount || 0);
                         const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
                         const paid = row.totalPaid || 0;
@@ -2364,11 +2496,11 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                         );
                       })()
                     )}
-                  </td>
+                  </td>}
                 </tr>
               ))}
-              {query.isLoading && <tr><td colSpan={12} className="country-design-empty">Loading candidates...</td></tr>}
-              {!query.isLoading && data.length === 0 && <tr><td colSpan={12} className="country-design-empty">No candidates found matching criteria.</td></tr>}
+              {query.isLoading && <tr><td colSpan={isFrontDesk ? 11 : 13} className="country-design-empty">Loading candidates...</td></tr>}
+              {!query.isLoading && data.length === 0 && <tr><td colSpan={isFrontDesk ? 11 : 13} className="country-design-empty">No candidates found matching criteria.</td></tr>}
             </tbody>
           </table>
           )}
@@ -2440,7 +2572,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                 if (!interviewDriveTitle) return null;
 
                 return (
-                  <div style={{
+                  <div className="candidate-mobile-ledger" style={{
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
@@ -2492,7 +2624,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               )}
 
               {/* Financial Ledger Mobile Strip */}
-              {(() => {
+              {!isFrontDesk && (() => {
                 if (!row.isAssignedToMe && !isSuperAdmin && !isAccountant) {
                   return (
                     <div style={{ padding: "7px 11px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "9px", margin: "5px 0 8px" }}>
@@ -2503,7 +2635,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                   );
                 }
 
-                const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                const gross = Number(row.contractPackage || row.packageCost) || 0;
                 const discount = Number(row.discount || 0);
                 const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
                 const paid = row.totalPaid || 0;
@@ -2708,15 +2840,15 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       >
                         <Eye size={14} /> Details
                       </button>
-                      <Link data-action-ui="secondary" data-action-size="normal"
+                      {!isFrontDesk && <Link data-action-ui="secondary" data-action-size="normal"
                         href={`/candidate/${row.id}/cv`}
                         className="candidate-mobile-btn cv"
                         style={{ textDecoration: "none" }}
                         title="Generate & Download CV"
                       >
                         <FileText size={14} /> CV
-                      </Link>
-                      {row.activeFile && (
+                      </Link>}
+                      {row.activeFile && !isFrontDesk && (
                         <Link data-action-ui="secondary" data-action-size="normal"
                           href={`/file/${row.activeFile.id}?view=pipeline`}
                           className="candidate-mobile-btn pipeline"
@@ -2806,7 +2938,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                         style={{ background: "#007aff", color: "#fff", fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", whiteSpace: "nowrap" }}
                         onClick={() => {
                           setCollectingCandidate(row);
-                          const gross = Number(row.contractPackage || row.packageCost) || (/dubai/i.test(row.rawCountry || row.preferredCountry) ? 300000 : 350000);
+                          const gross = Number(row.contractPackage || row.packageCost) || 0;
                           const discount = Number(row.discount || 0);
                           const pkgCost = row.packageCost !== undefined ? row.packageCost : Math.max(0, gross - discount);
                           const paid = row.totalPaid || 0;
@@ -2886,7 +3018,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
 
       {/* 6. CANDIDATE 360° DETAILS MODAL */}
       {selectedCandidate && (
-        <div className="master-modal-overlay"
+        <div className="master-modal-overlay candidate-profile-modal"
           role="dialog"
           aria-modal="true"
           aria-label="Candidate details"
@@ -2918,7 +3050,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="master-modal-header" style={{ padding: "20px 24px", borderBottom: "1px solid var(--line)", background: "#fafafd", display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
+            <div className="master-modal-header cpm-header" style={{ padding: "20px 24px", borderBottom: "1px solid var(--line)", background: "#fafafd", display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
                 <div className="master-modal-accent master-modal-icon"
                   style={{
@@ -3011,7 +3143,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                 >
                   <Clock size={12} /> Transfer History
                 </button>
-                {(selectedCandidate.isAssignedToMe || isSuperAdmin) ? (
+                {((selectedCandidate.isAssignedToMe || isSuperAdmin) && !isFrontDesk) ? (
                   <>
                     <Link
                       data-action-ui="primary"
@@ -3067,7 +3199,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
             </div>
 
             {/* Modal Body */}
-            <div style={{ padding: "24px", display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", flex: 1 }}>
+            <div className="cpm-body" style={{ padding: "24px", display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", flex: 1 }}>
               {/* Desk Alert Banner if candidate is not assigned to me */}
               {(!selectedCandidate.isAssignedToMe && !isSuperAdmin) && (
                 selectedCandidate.isUnassigned ? (
@@ -3106,7 +3238,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               )}
 
               {/* Profile Photo Editor */}
-              <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
+              <div className="master-modal-panel cpm-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
                 <CandidateProfileImageField
                   candidateName={selectedCandidate.fullName}
                   imageUrl={selectedCandidate.profileImageUrl}
@@ -3134,7 +3266,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                 </a>
 
                 {selectedCandidate.activeFile ? (
-                  (selectedCandidate.isAssignedToMe || isSuperAdmin) ? (
+                  ((selectedCandidate.isAssignedToMe || isSuperAdmin) && !isFrontDesk) ? (
                     <>
                       <Link
                         className="candidate-detail-action"
@@ -3170,11 +3302,11 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </div>
 
               {/* Basic Information */}
-              <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
-                <h3 style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", textTransform: "uppercase", letterSpacing: "0.5px", margin: "0 0 12px", display: "flex", alignItems: "center", gap: "6px" }}>
+              <div className="master-modal-panel cpm-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
+                <h3 className="cpm-title" style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", textTransform: "uppercase", letterSpacing: "0.5px", margin: "0 0 12px", display: "flex", alignItems: "center", gap: "6px" }}>
                   <User size={14} className="text-indigo-600" /> Basic &amp; Contact Details
                 </h3>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12.5px" }}>
+                <div className="cpm-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12.5px" }}>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>Primary Phone:</span><b>{selectedCandidate.phone}</b></div>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>Additional Phones:</span><b>{selectedCandidate.additionalPhones.length ? selectedCandidate.additionalPhones.join(", ") : "None"}</b></div>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>District:</span><b>{selectedCandidate.district}</b></div>
@@ -3215,11 +3347,11 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </div>
 
               {/* Passport & Identity */}
-              <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
-                <h3 style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", textTransform: "uppercase", letterSpacing: "0.5px", margin: "0 0 12px", display: "flex", alignItems: "center", gap: "6px" }}>
+              <div className="master-modal-panel cpm-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px solid var(--line)" }}>
+                <h3 className="cpm-title" style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", textTransform: "uppercase", letterSpacing: "0.5px", margin: "0 0 12px", display: "flex", alignItems: "center", gap: "6px" }}>
                   <FileCheck size={14} className="text-emerald-600" /> Passport &amp; Legal Identity
                 </h3>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12.5px" }}>
+                <div className="cpm-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12.5px" }}>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>Passport Number:</span><b>{selectedCandidate.passportNo}</b></div>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>National ID (NID):</span><b>{selectedCandidate.nationalId}</b></div>
                   <div><span style={{ color: "var(--muted)", display: "block", fontSize: "11px" }}>Target Country:</span><b>{getCountryFlag(selectedCandidate.preferredCountry)} {selectedCandidate.preferredCountry}</b></div>
@@ -3229,11 +3361,11 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
 
               {/* Processing File & Recruitment Stage Status */}
               {selectedCandidate.activeFile ? (
-                (!selectedCandidate.isAssignedToMe && !isSuperAdmin) ? (
+                (isFrontDesk || (!selectedCandidate.isAssignedToMe && !isSuperAdmin)) ? (
                   <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "28px 20px", borderRadius: "12px", border: "1.5px dashed #cbd5e1", textAlign: "center", color: "#64748b" }}>
                     <Layers size={32} style={{ margin: "0 auto 10px", opacity: 0.4 }} />
                     <div style={{ fontWeight: 800, fontSize: "14px", color: "#1e293b" }}>
-                      {selectedCandidate.isUnassigned ? "Stage Pipeline & Document Workflow Locked" : `Restricted to ${selectedCandidate.officerName}`}
+                      {isFrontDesk ? "Pipeline & Financial Ledger are handled by the Processing Officer" : selectedCandidate.isUnassigned ? "Stage Pipeline & Document Workflow Locked" : `Restricted to ${selectedCandidate.officerName}`}
                     </div>
                     <p style={{ fontSize: "12px", color: "#64748b", margin: "6px auto 14px", maxWidth: "420px" }}>
                       {selectedCandidate.isUnassigned
@@ -3553,7 +3685,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                 </div>
                 )
               ) : (
-                <div className="master-modal-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px dashed var(--line)", textAlign: "center" }}>
+                <div className="master-modal-panel cpm-panel" style={{ background: "#f8fafc", padding: "16px", borderRadius: "12px", border: "1px dashed var(--line)", textAlign: "center" }}>
                   <p style={{ margin: 0, fontSize: "12.5px", color: "var(--muted)", fontWeight: 600 }}>
                     Candidate is registered in system but has no active overseas processing file opened yet.
                   </p>
@@ -3712,6 +3844,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                   </div>
                 )}
               </div>
+
             </div>
           </div>
         </div>
@@ -4075,7 +4208,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
 
             {/* Financial Snapshot Card */}
             {(() => {
-              const gross = Number(collectingCandidate.contractPackage || collectingCandidate.packageCost) || (/dubai/i.test(collectingCandidate.rawCountry || collectingCandidate.preferredCountry) ? 300000 : 350000);
+              const gross = Number(collectingCandidate.contractPackage || collectingCandidate.packageCost) || 0;
               const discount = Number(collectingCandidate.discount || 0);
               const pkgCost = collectingCandidate.packageCost !== undefined ? collectingCandidate.packageCost : Math.max(0, gross - discount);
               const paid = collectingCandidate.totalPaid || 0;
@@ -4113,158 +4246,152 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               );
             })()}
 
-            {/* Deposit Form */}
-            <form onSubmit={handleDirectCollectSubmit} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
-                    Collection Amount (BDT) *
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={directAmount}
-                    onChange={(e) => setDirectAmount(Number(e.target.value))}
-                    style={{
-                      width: "100%",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      border: "1.5px solid #007aff",
-                      fontSize: "15px",
-                      fontWeight: 700,
-                      color: "#0f172a",
-                    }}
-                  />
-                </div>
+            {/* Deposit Form (same fields as the Payment stage form) */}
+            {(() => {
+              const gross = Number(collectingCandidate.contractPackage || collectingCandidate.packageCost) || 0;
+              const discount = Number(collectingCandidate.discount || 0);
+              const pkgCost = collectingCandidate.packageCost !== undefined ? Number(collectingCandidate.packageCost) : Math.max(0, gross - discount);
+              const paid = Number(collectingCandidate.totalPaid || 0);
+              const due = collectingCandidate.dueAmount !== undefined ? Number(collectingCandidate.dueAmount) : Math.max(0, pkgCost - paid);
+              const amount = Number(directAmount) || 0;
+              const afterDue = Math.max(0, due - amount);
+              const extra = Math.max(0, amount - due);
+              const labelStyle = { display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" } as const;
+              const fieldStyle = { width: "100%", height: "40px", padding: "0 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "13px", background: "white", boxSizing: "border-box" } as const;
 
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
-                    Payment Method *
-                  </label>
-                  <select
-                    value={directMethod}
-                    onChange={(e) => setDirectMethod(e.target.value)}
+              return (
+                <form onSubmit={(e) => { e.preventDefault(); if (Number(directAmount) > 0) setConfirmCollect(true); }} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                    <div>
+                      <label style={labelStyle}>Payment Title / Purpose *</label>
+                      <input
+                        type="text"
+                        required
+                        list="cashier-payment-titles"
+                        value={directType}
+                        onChange={(e) => setDirectType(e.target.value)}
+                        placeholder="e.g. Second Payment (Visa Fee)"
+                        style={fieldStyle}
+                      />
+                      <datalist id="cashier-payment-titles">
+                        <option value="First Payment (Medical Deposit)" />
+                        <option value="Second Payment (Visa Fee)" />
+                        <option value="Third Payment (Manpower & BMET)" />
+                        <option value="Final Payment (Flight Clearance)" />
+                        <option value="Walk-in Counter Deposit" />
+                      </datalist>
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Deposit Amount (BDT) *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={directAmount}
+                        onChange={(e) => setDirectAmount(Number(e.target.value))}
+                        style={{ ...fieldStyle, border: "1.5px solid #007aff", fontSize: "15px", fontWeight: 700, color: "#0f172a" }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                    <div>
+                      <label style={labelStyle}>Payment Method *</label>
+                      <select value={directMethod} onChange={(e) => setDirectMethod(e.target.value)} style={{ ...fieldStyle, fontWeight: 600 }}>
+                        {PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Receipt / Reference No</label>
+                      <input type="text" value={directRef} onChange={(e) => setDirectRef(e.target.value)} placeholder="e.g. REC-849201" style={fieldStyle} />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Remarks / Collection Note (Optional)</label>
+                    <input type="text" value={directNotes} onChange={(e) => setDirectNotes(e.target.value)} placeholder="e.g. Received counter cash deposit" style={fieldStyle} />
+                  </div>
+
+                  {/* Live balance preview */}
+                  <div
                     style={{
-                      width: "100%",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "13px",
-                      fontWeight: 600,
-                      background: "white",
+                      display: "grid",
+                      gridTemplateColumns: "1fr auto",
+                      rowGap: "4px",
+                      padding: "10px 14px",
+                      borderRadius: "10px",
+                      background: extra > 0 ? "#fffbeb" : "#f0fdf4",
+                      border: `1px solid ${extra > 0 ? "#fde68a" : "#bbf7d0"}`,
+                      fontSize: "12.5px",
+                      color: "#334155",
                     }}
                   >
-                    <option value="Cash at Office">💵 Cash at Office (Physical Drawer)</option>
-                    <option value="Bank Transfer">🏦 Bank Transfer / Cheque</option>
-                    <option value="bKash / Nagad / MFS">📱 bKash / Nagad (MFS)</option>
-                  </select>
-                </div>
-              </div>
+                    <span>This deposit</span><b>{formatTk(amount)}</b>
+                    <span>Balance due after this deposit</span>
+                    <b style={{ color: afterDue > 0 ? "#dc2626" : "#16a34a" }}>{afterDue > 0 ? formatTk(afterDue) : "Fully paid"}</b>
+                    {extra > 0 && (
+                      <>
+                        <span style={{ color: "#b45309" }}>Exceeds due — recorded as advance</span>
+                        <b style={{ color: "#b45309" }}>{formatTk(extra)}</b>
+                      </>
+                    )}
+                  </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
-                    Payment Stage / Type *
-                  </label>
-                  <select
-                    value={directType}
-                    onChange={(e) => setDirectType(e.target.value)}
-                    style={{
-                      width: "100%",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "13px",
-                      background: "white",
-                    }}
-                  >
-                    <option value="First Payment (Medical Deposit)">First Payment (Medical Deposit)</option>
-                    <option value="Second Payment (Visa Fee)">Second Payment (Visa Fee)</option>
-                    <option value="Third Payment (Manpower & BMET)">Third Payment (Manpower & BMET)</option>
-                    <option value="Final Payment (Flight Clearance)">Final Payment (Flight Clearance)</option>
-                    <option value="Walk-in Counter Deposit">Walk-in Counter Deposit</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
-                    Receipt / Ref Slip No
-                  </label>
-                  <input
-                    type="text"
-                    value={directRef}
-                    onChange={(e) => setDirectRef(e.target.value)}
-                    placeholder="e.g. REC-849201"
-                    style={{
-                      width: "100%",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "13px",
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
-                  Remarks / Collection Note (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={directNotes}
-                  onChange={(e) => setDirectNotes(e.target.value)}
-                  placeholder="e.g. Received counter cash deposit"
-                  style={{
-                    width: "100%",
-                    padding: "8px 12px",
-                    borderRadius: "8px",
-                    border: "1px solid #cbd5e1",
-                    fontSize: "13px",
-                  }}
-                />
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px", borderTop: "1px solid #e2e8f0", paddingTop: "14px" }}>
-                <button
-                  type="button"
-                  disabled={isSubmittingPayment}
-                  onClick={() => setCollectingCandidate(null)}
-                  style={{
-                    padding: "8px 16px",
-                    borderRadius: "8px",
-                    border: "1px solid #cbd5e1",
-                    background: "white",
-                    color: "#475569",
-                    fontWeight: 600,
-                    fontSize: "13px",
-                    cursor: "pointer",
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingPayment}
-                  style={{
-                    padding: "8px 20px",
-                    borderRadius: "8px",
-                    border: "none",
-                    background: "#007aff",
-                    color: "white",
-                    fontWeight: 700,
-                    fontSize: "13px",
-                    cursor: isSubmittingPayment ? "wait" : "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                  }}
-                >
-                  {isSubmittingPayment ? "Saving Payment..." : "💳 Confirm & Issue Money Receipt"}
-                </button>
-              </div>
-            </form>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", borderTop: "1px solid #e2e8f0", paddingTop: "14px" }}>
+                    <button
+                      type="button"
+                      disabled={isSubmittingPayment}
+                      onClick={() => setCollectingCandidate(null)}
+                      data-action-ui="neutral" data-action-size="normal"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingPayment || amount <= 0}
+                      data-action-ui="primary" data-action-size="normal"
+                    >
+                      {isSubmittingPayment ? "Saving Payment..." : "💳 Record Payment & Issue Receipt"}
+                    </button>
+                  </div>
+                  {confirmCollect && (
+                    <div
+                      role="alertdialog"
+                      aria-modal="true"
+                      aria-label="Confirm payment"
+                      style={{ position: "fixed", inset: 0, zIndex: 100000, display: "grid", placeItems: "center", background: "rgba(15,23,42,0.45)", padding: "20px" }}
+                      onClick={(e) => { e.stopPropagation(); if (!isSubmittingPayment) setConfirmCollect(false); }}
+                    >
+                      <div style={{ background: "#fff", borderRadius: "14px", padding: "22px 24px", width: "100%", maxWidth: "400px", boxShadow: "0 20px 40px rgba(0,0,0,.3)" }} onClick={(e) => e.stopPropagation()}>
+                        <h4 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>Confirm payment</h4>
+                        {extra > 0 && (
+                          <p style={{ margin: "0 0 10px", padding: "8px 10px", borderRadius: "8px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12.5px", fontWeight: 600 }}>
+                            ⚠ Alert: this is {formatTk(extra)} more than the remaining due ({formatTk(due)}). The extra will be recorded as advance.
+                          </p>
+                        )}
+                        <p style={{ margin: 0, fontSize: "13.5px", lineHeight: 1.55, color: "#475569" }}>
+                          Record <b style={{ color: "#0f172a" }}>{formatTk(amount)}</b> from <b style={{ color: "#0f172a" }}>{collectingCandidate.fullName}</b> via {directMethod}?
+                          {" "}Balance due after this deposit: <b style={{ color: afterDue > 0 ? "#dc2626" : "#16a34a" }}>{afterDue > 0 ? formatTk(afterDue) : "Fully paid"}</b>.
+                        </p>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+                          <button type="button" data-action-ui="neutral" data-action-size="normal" disabled={isSubmittingPayment} onClick={() => setConfirmCollect(false)}>
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmittingPayment}
+                            onClick={async (e) => { await handleDirectCollectSubmit(e as unknown as React.FormEvent); setConfirmCollect(false); }}
+                            data-action-ui="primary" data-action-size="normal"
+                          >
+                            {isSubmittingPayment ? "Saving..." : "OK"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </form>
+              );
+            })()}
           </div>
         </div>
       )}

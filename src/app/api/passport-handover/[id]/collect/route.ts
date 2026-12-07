@@ -1,3 +1,4 @@
+import { clientSafeMessage } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
@@ -37,8 +38,8 @@ async function POSTHandler(
   } catch (error: any) {
     console.error("Failed to collect passport items:", error);
     return NextResponse.json(
-      { error: error?.message || "Failed to collect passports" },
-      { status: 400 }
+      { error: clientSafeMessage(error, "Failed to collect passports") },
+      { status: error?.status ?? 400 }
     );
   }
 }

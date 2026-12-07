@@ -12,11 +12,12 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { requireSuperAdmin, requirePermission } from "@/lib/authorization";
 import { assertPortalEmailAvailable } from "@/lib/agent-portal-account";
+import { generateStrongPassword, withUniqueRetry } from "@/lib/id-generator";
+import { nextAgentCode } from "@/lib/agent-code";
 import { uploadAgentProfileImage } from "@/features/agents/profile-image";
 
 const createAgentSchema = z.object({
   name: z.string().min(2, "Agent name is required"),
-  code: z.string().optional(),
   contactPerson: z.string().optional(),
   phone: z.string().min(6, "Phone number is required"),
   email: z.string().email().optional().or(z.literal("")),
@@ -26,7 +27,7 @@ const createAgentSchema = z.object({
   agreementKey: z.string().optional(),
   enablePortalLogin: z.boolean().optional(),
   portalEmail: z.string().email().optional().or(z.literal("")),
-  portalPassword: z.string().optional().or(z.literal("")),
+  portalPassword: z.string().min(10, "Portal password must be at least 10 characters").optional().or(z.literal("")),
 });
 
 async function GETHandler(request: Request) {
@@ -44,11 +45,12 @@ async function GETHandler(request: Request) {
     const q = (searchParams.get("q") || "").trim().toLowerCase();
     const status = searchParams.get("status") || "All";
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
-    const pageSize = Math.max(1, parseInt(searchParams.get("pageSize") || "50", 10));
+    const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get("pageSize") || "50", 10) || 50));
     const all = searchParams.get("all") === "true" || searchParams.get("scope") === "all";
 
     const officerId = isSuperAdmin ? undefined : session.userId;
-    const result = await getAgentsData({ q, status, page, pageSize, officerId, all });
+    const withCandidates = searchParams.get("candidates") === "1";
+    const result = await getAgentsData({ q, status, page, pageSize, officerId, all, withCandidates });
     return NextResponse.json(result);
   } catch (error) {
     console.error("GET /api/agents error:", error);
@@ -82,51 +84,41 @@ async function POSTHandler(request: Request) {
     const input = createAgentSchema.parse(body);
     if (input.enablePortalLogin) requireSuperAdmin(session);
 
-    // Generate next agent code if not provided
-    let agentCode = input.code?.trim();
-    if (!agentCode) {
-      const count = await prisma.agent.count();
-      agentCode = `AGT-${(count + 101).toString().padStart(3, "0")}`;
-    }
-
-    // Check duplicate code
-    const existing = await prisma.agent.findFirst({
-      where: {
-        OR: [{ code: agentCode }, { phone: input.phone.trim() }],
-      },
-    });
-
+    const existing = await prisma.agent.findFirst({ where: { phone: input.phone.trim() } });
     if (existing) {
-      if (existing.code === agentCode) {
-        agentCode = `AGT-${Date.now().toString().slice(-4)}`;
-      } else {
-        throw new AppError("DUPLICATE_AGENT", `An agent with phone "${input.phone}" already exists (${existing.name}).`, 409);
-      }
+      throw new AppError("DUPLICATE_AGENT", `An agent with phone "${input.phone}" already exists (${existing.name}).`, 409);
     }
 
-    if (input.enablePortalLogin) await assertPortalEmailAvailable(input.portalEmail || input.email || `${agentCode.toLowerCase()}@agent.orbit.com`);
-    const agent = await prisma.agent.create({
-      data: {
-        code: agentCode,
-        name: input.name.trim(),
-        contactPerson: input.contactPerson?.trim() || null,
-        phone: input.phone.trim(),
-        email: input.email?.trim() || null,
-        address: input.address?.trim() || null,
-        country: input.country?.trim() || "Dhaka",
-        status: input.status,
-        commissionRule: { agentNotes: [], documents: [] },
-        agreementKey: input.agreementKey?.trim() || `AGR-${agentCode}`,
-      },
+    const agent = await withUniqueRetry(async () => {
+      const agentCode = nextAgentCode(await prisma.agent.findMany({ select: { code: true } }));
+      if (input.enablePortalLogin) await assertPortalEmailAvailable(input.portalEmail || input.email || `${agentCode.toLowerCase()}@agent.orbit.com`);
+      return prisma.agent.create({
+        data: {
+          code: agentCode,
+          name: input.name.trim(),
+          contactPerson: input.contactPerson?.trim() || null,
+          phone: input.phone.trim(),
+          email: input.email?.trim() || null,
+          address: input.address?.trim() || null,
+          country: input.country?.trim() || "Dhaka",
+          status: input.status,
+          commissionRule: { agentNotes: [], documents: [] },
+          agreementKey: input.agreementKey?.trim() || `AGR-${agentCode}`,
+        },
+      });
     });
+    const agentCode = agent.code;
 
     // Handle portal login user creation
     let portalUserCreated = false;
     let portalLoginEmail = "";
+    let generatedPortalPassword: string | null = null;
     if (input.enablePortalLogin === true) {
       const loginEmail = (input.portalEmail || input.email || `${agentCode.toLowerCase()}@agent.orbit.com`).trim().toLowerCase();
       portalLoginEmail = loginEmail;
-      const rawPassword = input.portalPassword?.trim() || "Agent@2026";
+      const providedPassword = input.portalPassword?.trim();
+      const rawPassword = providedPassword || generateStrongPassword();
+      if (!providedPassword) generatedPortalPassword = rawPassword;
       const passwordHash = await bcrypt.hash(rawPassword, 10);
       const username = `${agentCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_agent`;
 
@@ -147,7 +139,7 @@ async function POSTHandler(request: Request) {
         update: {
           name: agent.name,
           username,
-          passwordHash,
+          ...(providedPassword ? { passwordHash } : {}),
           status: input.status === "Active" ? "ACTIVE" : "INACTIVE",
           roleId: agentRole.id,
           agentId: agent.id,
@@ -198,6 +190,7 @@ async function POSTHandler(request: Request) {
         message: `Agent "${agent.name}" (${agent.code}) created successfully!${portalUserCreated ? ` Login Email: ${portalLoginEmail}` : ""}`,
         data: agent,
         portalLoginEmail: portalUserCreated ? portalLoginEmail : null,
+        generatedPortalPassword,
         profileImageWarning,
       },
       { status: 201 }

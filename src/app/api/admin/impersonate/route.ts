@@ -11,6 +11,8 @@ import { roleHome, toAppRole } from "@/lib/roles";
 import { sessionExpiresAt } from "@/lib/auth-policy";
 
 export const IMPERSONATOR_COOKIE = "orbit_impersonator";
+// Impersonation is deliberately short-lived: the temporary session and the stored admin token both expire after an hour.
+const IMPERSONATION_TTL_MS = 60 * 60 * 1000;
 
 async function POSTHandler(request: Request) {
   try {
@@ -50,7 +52,8 @@ async function POSTHandler(request: Request) {
       throw new AppError("UNAUTHORIZED", "Active session not found.", 401);
     }
 
-    const expires = sessionExpiresAt();
+    const normalExpires = sessionExpiresAt();
+    const expires = new Date(Math.min(normalExpires.getTime(), Date.now() + IMPERSONATION_TTL_MS));
     const targetToken = await signSession(
       {
         userId: targetUser.id,
@@ -65,7 +68,7 @@ async function POSTHandler(request: Request) {
         userId: targetUser.id,
         tokenHash: hashToken(targetToken),
         expiresAt: expires,
-        device: "Super Admin Impersonation",
+        device: `Super Admin Impersonation (by ${session!.userId})`.slice(0, 190),
       },
     });
 
@@ -80,6 +83,8 @@ async function POSTHandler(request: Request) {
           targetUserId: targetUser.id,
           targetName: targetUser.name,
           targetRole: targetUser.role.name,
+          impersonatorUserId: session!.userId,
+          impersonatorSessionExpires: expires.toISOString(),
         },
         correlationId: crypto.randomUUID(),
       },
@@ -97,7 +102,7 @@ async function POSTHandler(request: Request) {
     if (!existingImpersonator) {
       response.cookies.set(IMPERSONATOR_COOKIE, currentAdminToken, {
         httpOnly: true,
-        sameSite: "lax",
+        sameSite: "strict",
         secure: process.env.NODE_ENV === "production",
         path: "/",
         expires,
@@ -150,6 +155,20 @@ async function DELETEHandler() {
 
     // Clean up temporary impersonation session from database
     const currentStaffToken = cookieStore.get(SESSION_COOKIE)?.value;
+    const staffSession = currentStaffToken
+      ? await prisma.session.findUnique({ where: { tokenHash: hashToken(currentStaffToken) }, select: { userId: true } })
+      : null;
+    await prisma.auditLog.create({
+      data: {
+        userId: adminSession.userId,
+        role: adminSession.user.role.name,
+        module: "Administration",
+        recordId: staffSession?.userId ?? adminSession.userId,
+        action: "IMPERSONATE_USER_END",
+        newValue: { targetUserId: staffSession?.userId ?? null, impersonatorUserId: adminSession.userId },
+        correlationId: crypto.randomUUID(),
+      },
+    });
     if (currentStaffToken) {
       await prisma.session.deleteMany({
         where: { tokenHash: hashToken(currentStaffToken) },

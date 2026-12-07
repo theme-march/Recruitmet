@@ -234,39 +234,23 @@ export function AccessControlPanel() {
         </div>
       </header>
 
-      {/* Apple Metrics Cards */}
-      <section className={styles.metricsGrid} aria-label="Key access statistics">
-        <article className={styles.metricCard}>
-          <div className={styles.metricTop}>
-            <span className={styles.metricLabel}>Staff Roles</span>
-            <div className={`${styles.metricIconBadge} ${styles.metricBadgePurple}`}>
-              <ShieldCheck size={16} />
-            </div>
-          </div>
-          <div className={styles.metricValue}>{staffRoles.length}</div>
-          <p className={styles.metricDesc}>Default and custom roles</p>
+      {/* Summary strip */}
+      <section className={styles.statStrip} aria-label="Key access statistics">
+        <article className={styles.statItem}>
+          <span className={`${styles.statIcon} ${styles.metricBadgePurple}`}><ShieldCheck size={18} /></span>
+          <div><b>{staffRoles.length}</b><small>Staff roles</small></div>
         </article>
-
-        <article className={styles.metricCard}>
-          <div className={styles.metricTop}>
-            <span className={styles.metricLabel}>Assigned Staff</span>
-            <div className={`${styles.metricIconBadge} ${styles.metricBadgeBlue}`}>
-              <Users size={16} />
-            </div>
-          </div>
-          <div className={styles.metricValue}>{totalAssignedStaff}</div>
-          <p className={styles.metricDesc}>Staff assigned to roles</p>
+        <article className={styles.statItem}>
+          <span className={`${styles.statIcon} ${styles.metricBadgeBlue}`}><Users size={18} /></span>
+          <div><b>{totalAssignedStaff}</b><small>Staff with access</small></div>
         </article>
-
-        <article className={styles.metricCard}>
-          <div className={styles.metricTop}>
-            <span className={styles.metricLabel}>Security Framework</span>
-            <div className={`${styles.metricIconBadge} ${styles.metricBadgeGreen}`}>
-              <LockKeyhole size={16} />
-            </div>
-          </div>
-          <div className={styles.metricValue}>RBAC</div>
-          <p className={styles.metricDesc}>Google Enterprise Model</p>
+        <article className={styles.statItem}>
+          <span className={`${styles.statIcon} ${styles.statIconAmber}`}><Info size={18} /></span>
+          <div><b>{staffRoles.filter((r) => r.userCount === 0).length}</b><small>Roles with no staff</small></div>
+        </article>
+        <article className={styles.statItem}>
+          <span className={`${styles.statIcon} ${styles.metricBadgeGreen}`}><LockKeyhole size={18} /></span>
+          <div><b>RBAC</b><small>Access model in force</small></div>
         </article>
       </section>
 
@@ -385,344 +369,102 @@ function RoleDetailViewer({
   const roleKind = toAppRole(role?.name || role?.kind || "");
   const roleDef = ROLE_DEFINITIONS[roleKind] || ROLE_DEFINITIONS.PROCESSING_OFFICER;
   const coverageList = ROLE_MODULE_COVERAGE[roleKind] || ROLE_MODULE_COVERAGE.PROCESSING_OFFICER;
+  const userCount = role?.userCount ?? 0;
 
   return (
-    <div
-      style={{
-        background: "#ffffff",
-        padding: "28px",
-        borderRadius: "18px",
-        border: "1px solid rgba(0,0,0,0.08)",
-        boxShadow: "0 2px 12px rgba(0,0,0,0.02)",
-        flex: 1,
-        minWidth: 0,
-      }}
-    >
-      {/* 1. Header & Identity */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          marginBottom: "20px",
-          borderBottom: "1px solid #f1f5f9",
-          paddingBottom: "18px",
-          flexWrap: "wrap",
-          gap: "12px",
-        }}
-      >
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
-            <span
-              style={{
-                display: "inline-block",
-                padding: "4px 10px",
-                borderRadius: "6px",
-                background: `${roleDef.badgeColor}15`,
-                color: roleDef.badgeColor,
-                fontWeight: 700,
-                fontSize: "12px",
-                letterSpacing: "0.4px",
-                textTransform: "uppercase",
-              }}
-            >
-              {roleDef.badge}
-            </span>
-            <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
-              Standard System Role
-            </span>
+    <article className={styles.rd} style={{ "--role-color": roleDef.badgeColor } as React.CSSProperties}>
+      <header className={styles.rdHeader}>
+        <div className={styles.rdIdentity}>
+          <div className={styles.rdBadgeRow}>
+            <span className={styles.rdBadge}>{roleDef.badge}</span>
+            <span className={styles.rdKind}>Standard system role</span>
           </div>
-          <h2
-            style={{
-              fontSize: "22px",
-              fontWeight: 800,
-              color: "#0f172a",
-              margin: "0 0 6px 0",
-              letterSpacing: "-0.02em",
-            }}
-          >
-            {roleDef.title}
-          </h2>
-          <p style={{ margin: 0, fontSize: "13px", color: "#64748b", maxWidth: "650px", lineHeight: "1.5" }}>
-            {roleDef.description}
-          </p>
+          <h2>{roleDef.title}</h2>
+          <p>{roleDef.description}</p>
         </div>
+        <button type="button" className={styles.rdCta} onClick={onAssignStaff}>
+          <Users size={15} />
+          <span>Manage staff</span>
+          <span className={styles.rdCtaCount}>{userCount}</span>
+        </button>
+      </header>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <button
-            type="button"
-            onClick={onAssignStaff}
-            style={{
-              padding: "9px 16px",
-              borderRadius: "10px",
-              background: "#007aff",
-              color: "#ffffff",
-              border: "none",
-              fontWeight: 700,
-              fontSize: "13px",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              boxShadow: "0 2px 6px rgba(0, 122, 255, 0.2)",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <Users size={15} />
-            <span>Manage Assigned Staff ({role?.userCount ?? 0}) →</span>
-          </button>
-        </div>
+      <div className={styles.rdScope}>
+        <span className={styles.rdScopeIcon}><ShieldCheck size={16} /></span>
+        <p>
+          <b>Operational scope</b>
+          {roleDef.operationalScope}
+        </p>
       </div>
 
-      {/* 2. Operational Scope Callout */}
-      <div
-        style={{
-          background: "#f8fafc",
-          border: "1px solid #e2e8f0",
-          borderRadius: "12px",
-          padding: "14px 18px",
-          marginBottom: "24px",
-          display: "flex",
-          alignItems: "center",
-          gap: "12px",
-          fontSize: "13px",
-          color: "#334155",
-        }}
-      >
-        <div
-          style={{
-            width: "32px",
-            height: "32px",
-            borderRadius: "8px",
-            background: "#e2e8f0",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-            color: "#475569",
-          }}
-        >
-          <ShieldCheck size={18} />
-        </div>
-        <div>
-          <b style={{ color: "#0f172a" }}>Operational Scope:</b> {roleDef.operationalScope}
-        </div>
-      </div>
-
-      {/* 3. Authorized Capabilities vs Restricted Boundaries */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "18px",
-          marginBottom: "28px",
-        }}
-      >
-        {/* Allowed Capabilities Card */}
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            borderRadius: "14px",
-            padding: "18px",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              marginBottom: "12px",
-              color: "#166534",
-              fontWeight: 800,
-              fontSize: "14px",
-            }}
-          >
-            <div
-              style={{
-                width: "24px",
-                height: "24px",
-                borderRadius: "50%",
-                background: "#dcfce7",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Check size={14} color="#16a34a" />
-            </div>
-            <span>Authorized Capabilities</span>
-          </div>
-          <ul
-            style={{
-              margin: 0,
-              paddingLeft: "18px",
-              fontSize: "12.5px",
-              color: "#166534",
-              display: "flex",
-              flexDirection: "column",
-              gap: "8px",
-              lineHeight: "1.4",
-            }}
-          >
+      <div className={styles.rdGrid}>
+        <section className={`${styles.rdList} ${styles.rdAllow}`} aria-label="Authorized capabilities">
+          <h3>
+            <span><Check size={13} /></span>
+            Can do
+          </h3>
+          <ul>
             {roleDef.allowedHighlights.map((item, idx) => (
-              <li key={idx} style={{ fontWeight: 500 }}>
-                {item}
-              </li>
+              <li key={idx}><Check size={13} aria-hidden="true" />{item}</li>
             ))}
           </ul>
-        </div>
+        </section>
 
-        {/* Restricted Security Boundaries Card */}
-        <div
-          style={{
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            borderRadius: "14px",
-            padding: "18px",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              marginBottom: "12px",
-              color: "#991b1b",
-              fontWeight: 800,
-              fontSize: "14px",
-            }}
-          >
-            <div
-              style={{
-                width: "24px",
-                height: "24px",
-                borderRadius: "50%",
-                background: "#fee2e2",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <X size={14} color="#dc2626" />
-            </div>
-            <span>Restricted Security Boundaries</span>
-          </div>
+        <section className={`${styles.rdList} ${styles.rdDeny}`} aria-label="Restricted boundaries">
+          <h3>
+            <span><X size={13} /></span>
+            Cannot do
+          </h3>
           {roleDef.restrictedHighlights.length === 0 ? (
-            <p style={{ margin: 0, fontSize: "12.5px", color: "#991b1b", lineHeight: "1.5" }}>
-              Unrestricted root authority across all agency operations, data, finances, and system settings.
+            <p className={styles.rdRoot}>
+              Unrestricted root authority across all agency operations, data, finances and system settings.
             </p>
           ) : (
-            <ul
-              style={{
-                margin: 0,
-                paddingLeft: "18px",
-                fontSize: "12.5px",
-                color: "#991b1b",
-                display: "flex",
-                flexDirection: "column",
-                gap: "8px",
-                lineHeight: "1.4",
-              }}
-            >
+            <ul>
               {roleDef.restrictedHighlights.map((item, idx) => (
-                <li key={idx} style={{ fontWeight: 500 }}>
-                  {item}
-                </li>
+                <li key={idx}><X size={13} aria-hidden="true" />{item}</li>
               ))}
             </ul>
           )}
-        </div>
+        </section>
       </div>
 
-      {/* 4. Operational Module Coverage Table */}
-      <div style={{ border: "1px solid #e2e8f0", borderRadius: "14px", overflow: "hidden" }}>
-        <div
-          style={{
-            padding: "14px 18px",
-            background: "#f8fafc",
-            borderBottom: "1px solid #e2e8f0",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-          }}
-        >
+      <section className={styles.rdTableCard} aria-label="Module access and data scope">
+        <header>
           <div>
-            <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 800, color: "#0f172a" }}>
-              Functional Module Access &amp; Data Scope
-            </h4>
-            <p style={{ margin: "2px 0 0 0", fontSize: "11.5px", color: "#64748b" }}>
-              Standard operational access boundaries enforced across API endpoints and UI controls.
-            </p>
+            <h3>Module access &amp; data scope</h3>
+            <p>Boundaries enforced on both API endpoints and UI controls.</p>
           </div>
-          <span
-            style={{
-              fontSize: "11.5px",
-              fontWeight: 700,
-              color: "#059669",
-              background: "#ecfdf5",
-              padding: "4px 10px",
-              borderRadius: "6px",
-              border: "1px solid #a7f3d0",
-            }}
-          >
-            ✓ Enforced by RBAC
-          </span>
-        </div>
-
-        <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "12.5px" }}>
-          <thead>
-            <tr
-              style={{
-                background: "#fcfcfd",
-                borderBottom: "1px solid #e2e8f0",
-                color: "#64748b",
-                fontSize: "11px",
-                fontWeight: 700,
-                textTransform: "uppercase",
-              }}
-            >
-              <th style={{ padding: "10px 16px", width: "240px" }}>FUNCTIONAL MODULE</th>
-              <th style={{ padding: "10px 16px", width: "260px" }}>DATA SCOPE / BOUNDARY</th>
-              <th style={{ padding: "10px 16px" }}>AUTHORIZED OPERATIONS</th>
-              <th style={{ padding: "10px 16px", width: "130px", textAlign: "right" }}>ACCESS LEVEL</th>
-            </tr>
-          </thead>
-          <tbody>
-            {coverageList.map((cov: RoleModuleCoverage, idx: number) => (
-              <tr
-                key={idx}
-                style={{
-                  borderBottom: idx < coverageList.length - 1 ? "1px solid #f1f5f9" : "none",
-                }}
-              >
-                <td style={{ padding: "12px 16px", fontWeight: 700, color: "#1e293b" }}>{cov.area}</td>
-                <td style={{ padding: "12px 16px", color: "#64748b" }}>{cov.scope}</td>
-                <td style={{ padding: "12px 16px", color: "#334155" }}>{cov.operations}</td>
-                <td style={{ padding: "12px 16px", textAlign: "right" }}>
-                  <span
-                    style={{
-                      display: "inline-block",
-                      padding: "2px 8px",
-                      borderRadius: "5px",
-                      background: `${cov.accessColor}15`,
-                      color: cov.accessColor,
-                      fontSize: "11px",
-                      fontWeight: 700,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {cov.accessLevel}
-                  </span>
-                </td>
+          <span className={styles.rdEnforced}><Check size={12} /> Enforced by RBAC</span>
+        </header>
+        <div className={styles.rdTableWrap}>
+          <table>
+            <thead>
+              <tr>
+                <th>Module</th>
+                <th>Data scope</th>
+                <th>Authorized operations</th>
+                <th>Access</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+            </thead>
+            <tbody>
+              {coverageList.map((cov: RoleModuleCoverage, idx: number) => (
+                <tr key={idx}>
+                  <td className={styles.rdArea}>{cov.area}</td>
+                  <td className={styles.rdMuted}>{cov.scope}</td>
+                  <td>{cov.operations}</td>
+                  <td>
+                    <span className={styles.rdAccess} style={{ "--access-color": cov.accessColor } as React.CSSProperties}>
+                      {cov.accessLevel}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </article>
   );
 }
 
@@ -842,7 +584,7 @@ function StaffManager({
             Office staff accounts created by Super Administrator. Manage agent portal accounts from their agent profiles.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div className={styles.staffHeaderActions} style={{ display: "flex", alignItems: "center", gap: "10px" }}>
           <Link
             href="/staff-performance"
             className={styles.discardBtn}
@@ -917,7 +659,6 @@ function StaffManager({
               outline: "none",
             }}
           >
-            <option value={5}>5</option>
             <option value={10}>10</option>
             <option value={20}>20</option>
             <option value={50}>50</option>
@@ -1012,7 +753,7 @@ function StaffManager({
                           <div className={styles.avatar}>{getInitials(user.name)}</div>
                           <div className={styles.userMeta}>
                             <span className={styles.userName}>{user.name}</span>
-                            <span className={styles.userEmail}>{user.email}</span>
+                            <span className={styles.userEmail}>{user.email} · @{user.username}</span>
                           </div>
                         </div>
                       </td>
@@ -1164,8 +905,7 @@ function StaffManager({
                     cursor: "pointer",
                   }}
                 >
-                  <option value={5}>5</option>
-                  <option value={10}>10</option>
+                        <option value={10}>10</option>
                   <option value={20}>20</option>
                   <option value={50}>50</option>
                 </select>
@@ -1350,6 +1090,13 @@ function StaffEditor({
             </>
           )}
 
+          {user && (
+            <div className={styles.field}>
+              <label htmlFor={usernameId}>Username (login)</label>
+              <input id={usernameId} name="username" required minLength={3} maxLength={80} autoComplete="off" defaultValue={user.username} className={styles.input} />
+            </div>
+          )}
+
           <div className={styles.field}>
             <label htmlFor={emailId}>Work email / login email</label>
             <input
@@ -1449,6 +1196,20 @@ function StaffEditor({
                 onClick={() => setShowPassword(value => !value)}
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+              <button
+                type="button"
+                className={styles.passwordToggle}
+                style={{ width: "auto", padding: "0 10px", fontSize: 12, fontWeight: 600 }}
+                onClick={() => {
+                  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
+                  const bytes = crypto.getRandomValues(new Uint32Array(16));
+                  const input = document.getElementById(passwordId) as HTMLInputElement | null;
+                  if (input) input.value = Array.from(bytes, b => chars[b % chars.length]).join("");
+                  setShowPassword(true);
+                }}
+              >
+                Generate
               </button>
             </div>
             {user && <p className={styles.metricDesc}>Existing passwords cannot be viewed. Leave blank to keep the current password, or enter at least 12 characters to reset it.</p>}
@@ -1585,7 +1346,7 @@ function StaffMonitorModal({
             <div className={styles.monitorTitleWrap}>
               <div className={styles.monitorAvatar}>{getInitials(data.name)}</div>
               <div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div className={styles.monitorNameRow} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>{data.name}</h3>
                   <span
                     className={`${styles.statusPill} ${
@@ -1608,7 +1369,7 @@ function StaffMonitorModal({
           ) : (
             <h3 style={{ margin: 0 }}>Staff Monitoring</h3>
           )}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div className={styles.monitorHeaderActions} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <Link
               href="/staff-performance"
               className={styles.discardBtn}
@@ -1626,7 +1387,7 @@ function StaffMonitorModal({
               <ExternalLink size={12} />
               <span>Full Analytics Page</span>
             </Link>
-            <button type="button" className={styles.modalCloseBtn} onClick={onClose}>
+            <button type="button" className={styles.modalCloseBtn} aria-label="Close staff details" onClick={onClose}>
               <X size={16} />
             </button>
           </div>
@@ -1868,7 +1629,7 @@ function StaffMonitorModal({
           className={styles.modalFooter}
           style={{ justifyContent: "space-between", background: "#f8fafc" }}
         >
-          <div style={{ display: "flex", gap: "8px" }}>
+          <div className={styles.monitorFooterActions} style={{ display: "flex", gap: "8px" }}>
             {!isSuperAdmin && (
               <>
                 <button

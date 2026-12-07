@@ -28,6 +28,7 @@ export function CountryCandidatesListPage({
   const [officerFilter, setOfficerFilter] = useState("");
   const [deskFilter, setDeskFilter] = useState("all");
   const [agentFilter, setAgentFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
 
   useEffect(() => {
     if (isProcessingManager && deskFilter === "all") {
@@ -122,6 +123,7 @@ export function CountryCandidatesListPage({
       status: statusFilter,
       officer: officerFilter,
       agent: agentFilter,
+      category: categoryFilter,
       desk: deskFilter !== "all" ? deskFilter : undefined,
       page,
       pageSize,
@@ -144,6 +146,7 @@ export function CountryCandidatesListPage({
   const officers = data?.filters?.officers || [];
   const accountants = data?.filters?.accountants || [];
   const agents = data?.filters?.agents || [];
+  const categories = data?.filters?.categories || [];
 
   const handleClear = () => {
     setSearch("");
@@ -154,6 +157,7 @@ export function CountryCandidatesListPage({
     setDeskFilter("all");
     setOfficerFilter("");
     setAgentFilter("");
+    setCategoryFilter("");
     setPage(1);
   };
 
@@ -216,6 +220,9 @@ export function CountryCandidatesListPage({
 
   const getStageBadge = (stage: string) => {
     const s = stage.toLowerCase();
+    if (s.includes("reject")) {
+      return { bg: "#fef2f2", color: "#dc2626", border: "#fecaca", icon: "✕", label: stage };
+    }
     if (s.includes("passport")) {
       return { bg: "#eff6ff", color: "#1d4ed8", border: "#bfdbfe", icon: "📘", label: stage };
     }
@@ -271,9 +278,6 @@ export function CountryCandidatesListPage({
           <button type="button" aria-pressed={activeView === "candidates"} className={activeView === "candidates" ? "selected" : ""} onClick={() => startTabTransition(() => setActiveView("candidates"))}>{country} Candidates ({stats?.totalCandidates ?? meta.total})</button>
           <button type="button" aria-pressed={activeView === "agents"} className={`agents-tab ${activeView === "agents" ? "selected" : ""}`} onClick={() => startTabTransition(() => setActiveView("agents"))}>Working Agents for {country} ({countryAgents.length})</button>
           {activeView === "candidates" && <div className="country-design-source-tabs">
-            <button type="button" aria-pressed={!agentFilter && statusFilter !== "PENDING"} onClick={() => {setAgentFilter(""); setStatusFilter("all"); setPage(1);}}>All Files ({stats?.totalCandidates ?? meta.total})</button>
-            <button type="button" aria-pressed={agentFilter === "HAS_AGENT" && statusFilter !== "PENDING"} onClick={() => {setAgentFilter("HAS_AGENT"); setStatusFilter("all"); setPage(1);}}>Agent Partner Files Only</button>
-            <button type="button" aria-pressed={agentFilter === "Direct" && statusFilter !== "PENDING"} onClick={() => {setAgentFilter("Direct"); setStatusFilter("all"); setPage(1);}}>Direct Office</button>
             <button
               type="button"
               style={{
@@ -283,7 +287,7 @@ export function CountryCandidatesListPage({
                 borderColor: statusFilter === "PENDING" ? "#fde68a" : "transparent",
               }}
               aria-pressed={statusFilter === "PENDING"}
-              onClick={() => { setStatusFilter("PENDING"); setAgentFilter(""); setPage(1); }}
+              onClick={() => { setStatusFilter(statusFilter === "PENDING" ? "all" : "PENDING"); setAgentFilter(""); setPage(1); }}
             >
               ⏳ Agent Submissions (Pending)
             </button>
@@ -293,26 +297,15 @@ export function CountryCandidatesListPage({
           <div className="country-design-filters">
             <div className="country-design-filter-fields">
               <div className="country-design-search"><CountryDesignIcon name="Search" /><input aria-label="Search country candidates" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Search by candidate name, ID, passport..." />{search && <button data-action-ui="ghost" data-action-size="icon" type="button" aria-label="Clear search" onClick={() => {setSearch("");setPage(1);}}><X size={12} /></button>}</div>
-              <div className="country-design-select"><select aria-label="Candidate status" value={statusFilter} onChange={e => {setStatusFilter(e.target.value);setPage(1);}}><option value="all">All Statuses</option><option value="PENDING">⏳ Agent Submissions (Pending)</option><option value="ACTIVE">Active Files</option><option value="COMPLETED">Completed</option><option value="HOLD">Hold Files</option><option value="RETURNED">Return Files</option></select><CountryDesignIcon name="ChevronDown" /></div>
               <div className="country-design-select">
-                <select aria-label="Workspace Desk" value={isProcessingManager && deskFilter === "all" ? "my" : deskFilter} onChange={e => {setDeskFilter(e.target.value);setPage(1);}}>
-                  {isProcessingManager ? (
-                    <>
-                      <option value="my">👤 My Desk (Assigned)</option>
-                      <option value="unassigned">⚡ Unassigned Pool</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="all">🌐 All Workspaces</option>
-                      <option value="my">👤 My Desk (Assigned)</option>
-                      <option value="unassigned">⚡ Unassigned Pool</option>
-                    </>
-                  )}
+                <select aria-label="Work category" value={categoryFilter} onChange={e => { setCategoryFilter(e.target.value); setPage(1); }}>
+                  <option value="">All Work Categories</option>
+                  {categoryFilter && !categories.includes(categoryFilter) && <option value={categoryFilter}>{categoryFilter}</option>}
+                  {categories.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
                 <CountryDesignIcon name="ChevronDown" />
               </div>
-              <div className="country-design-select agent-select"><select aria-label="Agent or source" value={agentFilter} onChange={e => {setAgentFilter(e.target.value);setPage(1);}}><option value="">All Agents / Sources</option><option value="HAS_AGENT">All Agent Partner Files</option><option value="Direct">Direct Office Candidates</option><optgroup label="Registered Agency Partners">{agents.map(ag => <option key={ag.id} value={ag.name}>{ag.name} ({ag.code})</option>)}</optgroup></select><CountryDesignIcon name="ChevronDown" /></div>
-              {(search || stageFilter !== "all" || statusFilter !== "all" || officerFilter || agentFilter) && <button data-action-ui="neutral" data-action-size="normal" className="country-design-clear" type="button" onClick={handleClear}>Clear Filters</button>}
+              {(search || stageFilter !== "all" || statusFilter !== "all" || officerFilter || agentFilter || categoryFilter) && <button data-action-ui="neutral" data-action-size="normal" className="country-design-clear" type="button" onClick={handleClear}>Clear Filters</button>}
             </div>
             <label className="country-design-page-size">Per Page:<span className="country-design-select"><select aria-label="Candidates per page" value={pageSize} onChange={e => {setPageSize(Number(e.target.value));setPage(1);}}>{[10,20,50,100].map(size => <option value={size} key={size}>{size}</option>)}</select><CountryDesignIcon name="ChevronDown" /></span></label>
           </div>
@@ -321,7 +314,7 @@ export function CountryCandidatesListPage({
           </div>
           <div className="desktop-country-candidates-table country-design-table">
             <table><colgroup>{[62,120,180,120,190,170,150,150,150,108].map((width,i) => <col key={i} style={{width}} />)}</colgroup>
-              <thead><tr>{["SL","Actions","Client Information","Passport","Profession & Sponsor","Agent / Source","Current Stage","Financial Ledger","Officer & Branch","Status"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+              <thead><tr>{["SL","Actions","Client Information","Passport","Work Category","Agent / Source","Current Stage","Financial Ledger","Officer & Branch","Status"].map(label => <th key={label}>{label}</th>)}</tr></thead>
               <tbody>
                 {isLoading ? <tr><td colSpan={10} className="country-design-empty">Loading {country} candidates...</td></tr> : isError && !data ? <tr><td colSpan={10} className="country-design-empty">Candidate data is unavailable. Use Retry above.</td></tr> : !rows.length ? <tr><td colSpan={10} className="country-design-empty">No {country} candidates found matching current filters.</td></tr> : rows.map((row,idx) => {
                   const stageBadge = getStageBadge(row.currentStage);
@@ -346,9 +339,22 @@ export function CountryCandidatesListPage({
                         )}
                       </div>
                     </td>
-                    <td><div className="country-design-cell client"><Link prefetch={true} href={`/file/${row.id}`}>{row.name}</Link><span className="country-design-candidate-id">{row.candidateNo}</span><small>{row.phone}</small></div></td>
+                    <td>
+                      <div className="country-design-cell client">
+                        <Link prefetch={true} href={`/file/${row.id}`}>{row.name}</Link>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span className="country-design-candidate-id">{row.candidateNo}</span>
+                          {row.currentStage?.toLowerCase().includes("reject") && (
+                            <span style={{ fontSize: "10.5px", padding: "1px 5px", borderRadius: "3px", background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", fontWeight: 700 }}>
+                              ✕ Embassy : Reject
+                            </span>
+                          )}
+                        </div>
+                        <small>{row.phone}</small>
+                      </div>
+                    </td>
                     <td><div className="country-design-cell"><b>{row.passportNumber}</b><small>{row.district}</small></div></td>
-                    <td><div className="country-design-cell"><b>{row.profession}</b><small>{row.company}</small></div></td>
+                    <td><div className="country-design-cell"><b>{row.profession || "—"}</b></div></td>
                     <td>
                       <div className="country-design-agent">
                         <CountryDesignIcon name={(["AgentOrange","AgentPurple","AgentGreen"] as const)[idx % 3]} />

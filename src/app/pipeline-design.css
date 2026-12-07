@@ -135,12 +135,19 @@
 .pipeline-design-page .stage-card > form { padding: 20px; }
 .pipeline-design-page .pipeline-flight-card > form { padding-bottom: 17px; }
 .pipeline-design-page :is(.form-grid, .passport-form-grid) { gap: 16px; }
-.pipeline-design-page .pipeline-flight-fields { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pipeline-design-page .pipeline-flight-sections { display: grid; gap: 24px; }
+.pipeline-design-page .pipeline-flight-section { min-width: 0; }
+.pipeline-design-page .pipeline-flight-section + .pipeline-flight-section { border-top: 1px solid #e5e5ea; padding-top: 20px; }
+.pipeline-design-page .pipeline-flight-section h3 { margin: 0 0 14px; color: #1d1d1f; font-size: 14px; line-height: 20px; font-weight: 600; }
+.pipeline-design-page .pipeline-flight-booking-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.pipeline-design-page .pipeline-flight-route-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.pipeline-design-page .pipeline-flight-additional-fields { grid-template-columns: minmax(0,1fr) minmax(0,2fr); align-items: start; }
+.pipeline-design-page .pipeline-flight-ticket-fields { grid-template-columns: minmax(0,1fr); }
+.pipeline-design-page .pipeline-flight-section .pipeline-flight-hint { margin: 10px 0 0; color: #6e6e73; font-size: 12px; line-height: 18px; }
+.main main .pipeline-design-page .pipeline-flight-section .form-grid textarea[name="connections"] { height: auto !important; min-height: 100px !important; padding: 10px 12px !important; line-height: 20px; resize: vertical; }
 .pipeline-design-page :is(.form-grid, .passport-form-grid) label { min-width: 0; color: #1d1d1f; font-size: 11px; line-height: 13px; font-weight: 600; gap: 6px; }
 .pipeline-design-page :is(.form-grid, .passport-form-grid) label em { color: #ff3b30; font-style: normal; }
 .pipeline-design-page :is(.form-grid, .passport-form-grid) :is(input:not([type=checkbox]):not([type=file]),select,textarea) { min-width: 0; height: 40px; padding: 0 12px; border: 1px solid #e5e5ea; border-radius: 10px; background-color: white; color: #1d1d1f; font-size: 13px; font-weight: 400; box-shadow: 0 1px 1px #00000008; }
-.pipeline-design-page .pipeline-flight-fields > label:nth-child(4) { grid-column: 1 / -1; }
-.pipeline-design-page .pipeline-flight-fields > label:nth-child(4) input { width: 280px; max-width: 100%; }
 .pipeline-design-page :is(.form-grid, .passport-form-grid) :is(.full, .checkbox-row, .medical-checklist-wrapper) { grid-column: 1 / -1 !important; width: 100% !important; }
 .pipeline-design-page .medical-checklist-wrapper { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 6px; }
 .pipeline-design-page .medical-checklist-title { color: #1d1d1f; font-size: 11px; line-height: 13px; font-weight: 600; letter-spacing: -0.01em; }
@@ -449,10 +456,9 @@
 .workspace-design-page .payment-history-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 20px; background: #f2f2f7; color: #8e8e93; font-size: 12px; line-height: 17px; }
 .workspace-design-page .payment-history-footer b { margin-left: 8px; color: #1d1d1f; font-weight: 600; }
 @media (max-width:1200px) {
+  .pipeline-design-page .pipeline-flight-booking-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .workspace-design-page .vital-info-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .pipeline-design-page .file-main-grid { grid-template-columns: minmax(0,1fr) 330px; }
-  .pipeline-design-page .pipeline-flight-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .pipeline-design-page .pipeline-flight-fields > label:nth-child(4) { grid-column: auto; }
   .workspace-design-page .pipeline-steps { overflow-x: auto; }
   .workspace-design-page .pipeline-step { flex: 1 0 120px; }
 }
@@ -503,8 +509,6 @@
   .main main .pipeline-design-page :is(.form-grid, .passport-form-grid) { grid-template-columns: minmax(0,1fr) !important; gap: 18px !important; }
   .main main .pipeline-design-page :is(.form-grid, .passport-form-grid) > * { min-width: 0; grid-column: 1 / -1 !important; }
   .main main .pipeline-design-page :is(.form-grid, .passport-form-grid) label { font-size: 12px; line-height: 18px; gap: 8px; }
-  .main main .pipeline-design-page .pipeline-flight-fields { grid-template-columns: 1fr !important; }
-  .main main .pipeline-design-page .pipeline-flight-fields > label:nth-child(4) input { width: 100%; }
   .main main .pipeline-design-page .medical-checklist-grid { grid-template-columns: 1fr !important; gap: 8px !important; }
   .main main .pipeline-design-page :is(.form-grid, .passport-form-grid) :is(input:not([type=checkbox]):not([type=file]),select,textarea) { height: 40px !important; min-height: 0 !important; padding: 0 12px !important; border-radius: 10px !important; background-color: white !important; box-shadow: 0 1px 1px #00000008 !important; font-size: 13px !important; }
   .main main .pipeline-design-page .file-upload-label { font-size: 12px; line-height: 18px; }
@@ -554,4 +558,87 @@
     }
     .pipeline-design-page .stage-nav-btn svg { flex-shrink: 0; }
   }
+}
+
+/* Financial ledger: discount request + empty state + progress */
+.pipeline-design-page .ledger-discount-card { margin: 12px 20px 14px; padding: 12px 14px; border: 1px solid #e5e5ea; border-radius: 12px; background: #fff; box-shadow: 0 1px 2px #00000008; display: flex; flex-direction: column; gap: 8px; }
+.ledger-discount-top { display: flex; align-items: center; gap: 10px; }
+.ledger-discount-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: #fff4e0; color: #d27a00; }
+.is-waiting .ledger-discount-icon { background: #eaf2ff; color: #007aff; }
+.ledger-discount-title { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.ledger-discount-title small { color: #8e8e93; font-size: 9px; line-height: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.ledger-discount-title b { color: #1d1d1f; font-size: 13px; line-height: 16px; font-weight: 700; }
+.ledger-discount-pending { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; background: #fff4e0; color: #b86e00; font-size: 10px; line-height: 12px; font-weight: 600; }
+.ledger-discount-by { margin: 0; color: #8e8e93; font-size: 10px; line-height: 13px; }
+.ledger-discount-by b { color: #1d1d1f; font-weight: 600; }
+.ledger-discount-reason { margin: 0; padding: 6px 10px; border-radius: 8px; background: #f9f9fb; color: #48484a; font-size: 11px; line-height: 14px; font-style: italic; }
+.ledger-discount-actions { display: flex; gap: 8px; }
+.ledger-discount-actions button { height: 23px; padding: 0 12px; border-radius: 8px; font-size: 11px; line-height: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.ledger-discount-actions .approve { flex: 1; border: 0; background: #007aff; color: #fff; box-shadow: 0 2px 3px #007aff33; }
+.ledger-discount-actions .reject { border: 1px solid #e5e5ea; background: #fff; color: #ff3b30; }
+.ledger-discount-actions button:hover:not(:disabled) { filter: brightness(0.96); }
+.ledger-discount-actions button:disabled { opacity: 0.6; cursor: default; }
+.ledger-discount-cancel { flex: none; height: 23px; padding: 0 10px; border: 1px solid #e5e5ea; background: #fff; color: #ff3b30; border-radius: 8px; font-size: 11px; line-height: 13px; font-weight: 600; cursor: pointer; }
+
+.ledger-progress { position: relative; height: 14px; margin-top: 10px; border-radius: 999px; background: #e5e5ea; overflow: hidden; }
+.ledger-progress i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: #34c759; transition: width 0.3s ease; }
+.ledger-progress span { position: relative; display: block; padding: 0 8px; font-size: 9px; line-height: 14px; font-weight: 600; color: #1d1d1f; text-align: right; }
+
+.ledger-empty { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 20px; text-align: center; }
+.ledger-empty span { display: grid; place-items: center; width: 30px; height: 30px; margin-bottom: 6px; border-radius: 50%; background: #f2f2f7; color: #8e8e93; font-size: 14px; }
+.ledger-empty b { color: #1d1d1f; font-size: 12px; font-weight: 600; }
+.ledger-empty small { color: #8e8e93; font-size: 10.5px; line-height: 13px; }
+
+/* Financial ledger: package breakdown */
+.pipeline-design-page .pipeline-ledger-summary { flex: 1; }
+.ledger-breakdown { margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; border: 1px solid #e5e5ea; border-radius: 10px; background: #fff; overflow: hidden; }
+.ledger-breakdown > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 12px; }
+.ledger-breakdown > div + div { border-top: 1px solid #f0f0f3; }
+.ledger-breakdown dt { margin: 0; color: #8e8e93; font-size: 10px; line-height: 13px; }
+.ledger-breakdown dd { margin: 0; color: #1d1d1f; font-size: 11px; line-height: 14px; font-weight: 600; text-align: right; }
+.ledger-breakdown dd.discount { color: #34c759; }
+.ledger-breakdown dd.muted { color: #8e8e93; font-weight: 500; }
+.ledger-breakdown dd.due { color: #ff3b30; }
+.ledger-breakdown dd.settled { color: #34c759; }
+.ledger-breakdown .net { background: #f9f9fb; }
+.ledger-breakdown .net dt { color: #1d1d1f; font-weight: 600; }
+.ledger-breakdown .net dd { font-size: 12px; font-weight: 700; }
+
+/* Financial ledger: layout polish (icon top-right, content full width) */
+.pipeline-design-page .ledger-total-box { position: relative; display: block; padding: 16px 20px 18px; }
+.pipeline-design-page .ledger-total-box .pipeline-ledger-dollar { position: absolute; top: 16px; right: 20px; width: 36px; height: 36px; font-size: 17px; }
+.pipeline-design-page .pipeline-ledger-summary { width: 100%; gap: 2px; }
+.pipeline-design-page .pipeline-ledger-summary > strong { padding-right: 48px; }
+.ledger-breakdown { margin-top: 14px; border-color: #eaeaee; border-radius: 12px; }
+.ledger-breakdown > div { padding: 8px 14px; }
+.ledger-progress { margin-top: 12px; }
+
+/* Document vault: tones for pipeline-driven rows */
+.pipeline-design-page .doc-vault-icon.doc-tone-takamul, .pipeline-design-page .doc-vault-icon.doc-tone-approval { background: #f1ecff; }
+.pipeline-design-page .doc-vault-icon.doc-tone-mofa { background: #fff3e0; }
+
+@media (max-width: 768px) {
+  .main main .pipeline-design-page :is(.pipeline-flight-booking-fields, .pipeline-flight-route-fields, .pipeline-flight-additional-fields) { grid-template-columns: minmax(0,1fr) !important; }
+  .pipeline-design-page .pipeline-flight-sections { gap: 20px; }
+}
+
+.pipeline-design-page .pipeline-flight-leg-editor { display: grid; gap: 16px; }
+.pipeline-design-page .pipeline-flight-leg { min-width: 0; overflow: hidden; border: 1px solid #e5e5ea; border-radius: 12px; background: #fff; }
+.pipeline-design-page .pipeline-flight-leg-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #e5e5ea; background: #f9f9fb; }
+.pipeline-design-page .pipeline-flight-leg-heading h4 { margin: 0; font-size: 13px; color: #1d1d1f; }
+.pipeline-design-page .pipeline-flight-leg-fields { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 16px; }
+.pipeline-design-page .pipeline-add-flight { justify-self: start; }
+@media (max-width: 768px) {
+  .main main .pipeline-design-page .pipeline-flight-leg-fields { grid-template-columns: minmax(0,1fr) !important; }
+}
+
+.pipeline-design-page .pipeline-flight-leg-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pipeline-design-page .pipeline-flight-leg-icon { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 10px; background: #e8f2ff; color: #007aff; }
+.pipeline-design-page .pipeline-flight-leg-title .pipeline-flight-leg-route { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 3px 0 0; color: #6e6e73; font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.pipeline-design-page .pipeline-flight-leg-route svg { flex-shrink: 0; color: #8e8e93; }
+.pipeline-design-page .pipeline-flight-leg-heading > button { flex-shrink: 0; }
+.pipeline-design-page .pipeline-flight-leg-fields label { align-self: start; }
+@media (max-width: 768px) {
+  .pipeline-design-page .pipeline-flight-leg-heading { padding: 12px; }
+  .pipeline-design-page .pipeline-flight-leg-fields { padding: 14px 12px; }
 }

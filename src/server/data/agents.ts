@@ -1,5 +1,7 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import "server-only";
 import { prisma } from "@/lib/prisma";
+import { countryPackagePrice } from "@/lib/country-package-price";
 
 export type AgentQueryOptions = {
   q?: string;
@@ -8,6 +10,8 @@ export type AgentQueryOptions = {
   pageSize?: number;
   officerId?: string;
   all?: boolean;
+  /** Include each agent's referred candidates (candidate no. and name); used by the Excel export. */
+  withCandidates?: boolean;
 };
 
 export async function isAgentAssignedToOfficer(officerId: string, agentIdOrCodeOrName: string): Promise<boolean> {
@@ -109,6 +113,10 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
       }
     : undefined;
 
+  const dbCountries = options.withCandidates
+    ? await prisma.country.findMany({ where: { active: true }, include: { packages: { where: { active: true }, orderBy: [{ isDefault: "desc" }, { price: "asc" }] } } })
+    : [];
+
   const [files, candidates] = await Promise.all([
     prisma.processingFile.findMany({
       where: fileFilter,
@@ -121,12 +129,23 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
         status: true,
         candidateId: true,
         assignedToId: true,
+        ...(options.withCandidates
+          ? {
+              profession: true,
+              contractPackage: true,
+              discount: true,
+              createdAt: true,
+              payments: { select: { amount: true, currency: true, status: true, refunds: { select: { amount: true, status: true } } } },
+            }
+          : {}),
         candidate: {
           select: {
             id: true,
+            candidateNo: true,
             fullName: true,
             phone: true,
             source: true,
+            profession: true,
           },
         },
       },
@@ -135,6 +154,7 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
       where: candidateFilter,
       select: {
         id: true,
+        candidateNo: true,
         fullName: true,
         phone: true,
         source: true,
@@ -179,6 +199,50 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
       );
     });
 
+    const referredCandidates = options.withCandidates
+      ? (() => {
+          const byId = new Map<string, { candidateNo: string; fullName: string }>();
+          for (const c of candidates) {
+            if (candidateIdsForAgent.has(c.id)) byId.set(c.id, { candidateNo: c.candidateNo, fullName: c.fullName });
+          }
+          for (const f of agentFiles) {
+            if (f.candidate?.id && !byId.has(f.candidate.id)) {
+              byId.set(f.candidate.id, { candidateNo: f.candidate.candidateNo, fullName: f.candidate.fullName });
+            }
+          }
+          return [...byId.values()].sort((a, b) => a.candidateNo.localeCompare(b.candidateNo));
+        })()
+      : undefined;
+
+    const exportStats = options.withCandidates
+      ? (() => {
+          let packageValue = 0;
+          let collected = 0;
+          const countries = new Set<string>();
+          const professions = new Set<string>();
+          let lastReferral: Date | null = null;
+          for (const f of agentFiles as any[]) {
+            const gross =
+              f.contractPackage !== null && f.contractPackage !== undefined
+                ? Number(f.contractPackage)
+                : countryPackagePrice(dbCountries as never, f.country || "", f.profession || f.candidate?.profession);
+            packageValue += Math.max(0, gross - Number(f.discount || 0));
+            collected += ledgerTotals(f.payments ?? []).netPaid;
+            if (f.country) countries.add(f.country);
+            if (f.profession) professions.add(f.profession);
+            if (f.createdAt && (!lastReferral || f.createdAt > lastReferral)) lastReferral = f.createdAt;
+          }
+          return {
+            packageValue,
+            collected,
+            due: Math.max(0, packageValue - collected),
+            countries: [...countries].join(", "),
+            professions: [...professions].join(", "),
+            lastReferralOn: lastReferral ? (lastReferral as Date).toISOString().slice(0, 10) : "",
+          };
+        })()
+      : undefined;
+
     const totalCandidates = Math.max(candidateIdsForAgent.size, agentFiles.length);
     const activeDossiers = agentFiles.filter((f) => f.status === "ACTIVE" || (f.status as string) === "PROCESSING").length;
     const completedDossiers = agentFiles.filter((f) => f.status === "COMPLETED" || (f.currentStage || "").toLowerCase().includes("flight")).length;
@@ -200,6 +264,10 @@ export async function getAgentsData(options: AgentQueryOptions = {}) {
         ? `/api/agents/${agent.id}/profile-image?v=${agent.updatedAt.getTime()}`
         : null,
       totalCandidates,
+      referredCandidates,
+      exportStats,
+      countryName: agent.country || "",
+      commissionRule: options.withCandidates && agent.commissionRule ? JSON.stringify(agent.commissionRule) : "",
       activeDossiers,
       completedDossiers,
       hasPortalAccess: Boolean(portalUser),

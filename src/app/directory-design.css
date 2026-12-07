@@ -140,3 +140,56 @@
   .main main .directory-design-page .micro-badge.bmet-badge { background: #fff7ed !important; color: #c2410c !important; }
   .main main .directory-design-page .candidate-mobile-src { overflow-wrap: anywhere; }
 }
+
+/* Keep the country strip separate from desk/billing controls on small screens. */
+@media screen and (max-width: 768px) {
+  .main main .directory-design-page .directory-design-country-tabs {
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch !important;
+    flex-wrap: nowrap !important;
+    gap: 12px !important;
+    padding: 12px !important;
+    min-height: 0 !important;
+    overflow: visible;
+    border-radius: 0 !important;
+    background: #fff !important;
+  }
+  .main main .directory-design-country-tabs .directory-country-options {
+    display: flex;
+    flex-wrap: nowrap !important;
+    gap: 8px !important;
+    min-width: 0;
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+  .main main .directory-design-country-tabs .directory-country-options > button {
+    white-space: nowrap !important;
+    flex: 0 0 auto;
+  }
+  .main main .directory-design-country-tabs .directory-desk-filter {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px !important;
+    min-width: 0;
+    width: 100%;
+  }
+  .directory-desk-filter .country-design-select {
+    width: 100% !important;
+    min-width: 0;
+    height: 40px;
+    border: 1px solid #e5e5ea;
+    border-radius: 10px;
+    background: #fff;
+  }
+  .main main .directory-desk-filter .country-design-select select {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    height: 100% !important;
+    padding-right: 30px !important;
+  }
+}

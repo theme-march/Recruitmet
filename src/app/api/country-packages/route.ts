@@ -4,11 +4,29 @@ export const POST = withApiAccess("country-packages", POSTHandler);
 export const PATCH = withApiAccess("country-packages", PATCHHandler);
 export const DELETE = withApiAccess("country-packages", DELETEHandler);
 
+import { z } from "zod";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { AppError, errorResponse } from "@/lib/errors";
-import { matchesCountry, syncDemandToCountryPackage } from "@/lib/country-package-sync";
+import { matchesCountry } from "@/lib/country-package-sync";
+
+const priceSchema = z.coerce.number().finite().min(0);
+const createSchema = z.object({
+  countryId: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(150),
+  price: priceSchema,
+  description: z.string().max(1000).nullish(),
+  isDefault: z.boolean().optional(),
+});
+const updateSchema = z.object({
+  id: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(150).optional(),
+  price: priceSchema.optional(),
+  description: z.string().max(1000).nullish(),
+  isDefault: z.boolean().optional(),
+  active: z.boolean().optional(),
+});
 
 async function GETHandler(request: Request) {
   try {
@@ -39,7 +57,7 @@ async function GETHandler(request: Request) {
     if (targetCountry) {
       const allDemands = await prisma.demand.findMany({
         where: {
-          status: { notIn: ["Expired", "Cancelled"] },
+          status: { notIn: ["Closed", "Completed", "Expired", "Cancelled"] },
         },
         include: { company: true },
         orderBy: { createdAt: "desc" },
@@ -48,13 +66,7 @@ async function GETHandler(request: Request) {
       matchedDemands = allDemands.filter((d) =>
         matchesCountry(targetCountry.name, targetCountry.code, d.country)
       );
-
-      // Auto-sync active demands of this country to ensure packages exist
-      for (const dm of matchedDemands) {
-        if (dm.visaRate && Number(dm.visaRate) > 0) {
-          await syncDemandToCountryPackage(dm.id);
-        }
-      }
+      // Read-only: packages are synced by the demand create/update paths.
     }
 
     const packages = await prisma.countryPackage.findMany({
@@ -91,7 +103,7 @@ async function GETHandler(request: Request) {
         visaRate: Number(d.visaRate || 0),
         status: d.status,
       })),
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);
   }
@@ -102,35 +114,26 @@ async function POSTHandler(request: Request) {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
 
-    const body = await request.json();
-    const { countryId, name, price, description, isDefault } = body;
-
-    if (!countryId || !name || price === undefined) {
-      throw new AppError("VALIDATION_ERROR", "Country, Package Name and Price are required.", 422);
+    const { countryId, name, price: numPrice, description, isDefault } = createSchema.parse(await request.json());
+    if (!(await prisma.country.findUnique({ where: { id: countryId }, select: { id: true } }))) {
+      throw new AppError("VALIDATION_ERROR", "Country not found.", 422);
     }
 
-    const numPrice = Number(price);
-    if (isNaN(numPrice) || numPrice < 0) {
-      throw new AppError("VALIDATION_ERROR", "Price must be a valid non-negative number.", 422);
-    }
-
-    // If marked as default, unset other defaults for this country
-    if (isDefault) {
-      await prisma.countryPackage.updateMany({
-        where: { countryId },
-        data: { isDefault: false },
+    const newPkg = await prisma.$transaction(async (tx) => {
+      // If marked as default, unset other defaults for this country
+      if (isDefault) {
+        await tx.countryPackage.updateMany({ where: { countryId }, data: { isDefault: false } });
+      }
+      return tx.countryPackage.create({
+        data: {
+          countryId,
+          name,
+          price: numPrice,
+          description: description?.trim() || null,
+          isDefault: Boolean(isDefault),
+          active: true,
+        },
       });
-    }
-
-    const newPkg = await prisma.countryPackage.create({
-      data: {
-        countryId,
-        name: name.trim(),
-        price: numPrice,
-        description: description?.trim() || null,
-        isDefault: Boolean(isDefault),
-        active: true,
-      },
     });
 
     return NextResponse.json({
@@ -150,30 +153,25 @@ async function PATCHHandler(request: Request) {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
 
-    const body = await request.json();
-    const { id, name, price, description, isDefault, active } = body;
-
-    if (!id) throw new AppError("VALIDATION_ERROR", "Package ID is required.", 422);
+    const { id, name, price, description, isDefault, active } = updateSchema.parse(await request.json());
 
     const existing = await prisma.countryPackage.findUnique({ where: { id } });
     if (!existing) throw new AppError("NOT_FOUND", "Package not found.", 404);
 
-    if (isDefault) {
-      await prisma.countryPackage.updateMany({
-        where: { countryId: existing.countryId },
-        data: { isDefault: false },
+    const updated = await prisma.$transaction(async (tx) => {
+      if (isDefault) {
+        await tx.countryPackage.updateMany({ where: { countryId: existing.countryId }, data: { isDefault: false } });
+      }
+      return tx.countryPackage.update({
+        where: { id },
+        data: {
+          ...(name !== undefined ? { name } : {}),
+          ...(price !== undefined ? { price } : {}),
+          ...(description !== undefined ? { description: description?.trim() || null } : {}),
+          ...(isDefault !== undefined ? { isDefault } : {}),
+          ...(active !== undefined ? { active } : {}),
+        },
       });
-    }
-
-    const updated = await prisma.countryPackage.update({
-      where: { id },
-      data: {
-        ...(name !== undefined ? { name: String(name).trim() } : {}),
-        ...(price !== undefined ? { price: Number(price) } : {}),
-        ...(description !== undefined ? { description: description?.trim() || null } : {}),
-        ...(isDefault !== undefined ? { isDefault: Boolean(isDefault) } : {}),
-        ...(active !== undefined ? { active: Boolean(active) } : {}),
-      },
     });
 
     return NextResponse.json({

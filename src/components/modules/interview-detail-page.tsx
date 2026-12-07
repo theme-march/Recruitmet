@@ -75,7 +75,6 @@ type DemandInfo = {
   salary: number;
   currency: string;
   visaRate: number;
-  commission: number;
   deadline: string | null;
   workHour: string;
   workLocation: string;
@@ -340,9 +339,11 @@ export function InterviewDetailPage({ scheduleId: propScheduleId }: { scheduleId
     const csvContent = [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    const csvUrl = URL.createObjectURL(blob);
+    link.href = csvUrl;
     link.download = `Interview_${schedule?.title || "List"}_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
+    setTimeout(() => URL.revokeObjectURL(csvUrl), 1000);
     toast.success("CSV exported successfully!");
   };
 
@@ -566,33 +567,6 @@ export function InterviewDetailPage({ scheduleId: propScheduleId }: { scheduleId
                 gap: "12px",
               }}
             >
-              <div style={specCardStyle}>
-                <span style={specLabelStyle}>
-                  <Banknote size={14} className="text-emerald-600" /> Monthly Salary
-                </span>
-                <b style={specValueStyle}>
-                  {demand?.salary ? `${demand.salary.toLocaleString()} ${demand.currency}` : "50,000 BDT"}
-                </b>
-              </div>
-
-              <div style={specCardStyle}>
-                <span style={specLabelStyle}>
-                  <Coins size={14} className="text-indigo-600" /> Visa Package Rate
-                </span>
-                <b style={specValueStyle}>
-                  ৳ {demand?.visaRate ? Number(demand.visaRate).toLocaleString() : "500,000"}
-                </b>
-              </div>
-
-              <div style={specCardStyle}>
-                <span style={specLabelStyle}>
-                  <Briefcase size={14} className="text-amber-600" /> Target Vacancies
-                </span>
-                <b style={specValueStyle}>
-                  {demand?.totalVisaQty ? `${demand.totalVisaQty} Persons` : "50 Persons"}
-                </b>
-              </div>
-
               <div style={specCardStyle}>
                 <span style={specLabelStyle}>
                   <Clock size={14} className="text-sky-600" /> Duty Hours

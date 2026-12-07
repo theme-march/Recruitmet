@@ -12,6 +12,8 @@ import {
   Globe,
   Layers,
   LogOut,
+  Handshake,
+  Mail,
   Menu,
   MoreHorizontal,
   Search,
@@ -27,6 +29,7 @@ import { moduleItemPath, moduleItemSlug, modules } from "@/lib/modules";
 import { allModuleIds, moduleIdsForRole, toAppRole } from "@/lib/roles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { countryCandidatesQueryOptions } from "@/lib/queries/country-candidates";
+import { NotificationBell } from "@/components/layout/notification-bell";
 import { NavigationPending } from "@/components/layout/navigation-pending";
 import { countriesQueryOptions } from "@/lib/queries/countries";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
@@ -43,6 +46,10 @@ type SearchResult = {
   country: string;
   stage: string;
 };
+
+const WORK_NAV_LABELS = ["Works & Categories", "Work Category List"];
+// Sidebar-only names; routes, counts and permissions keep using the original labels.
+const navLabel = (label: string) => label;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -73,9 +80,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const isDesignDashboard = path === "/dashboard";
   const dashboardNavIcons: Record<string, DashboardIconName> = {
-    dashboard: "LayoutDashboard", "call-center": "Users", "office-vendor": "Handshake",
+    dashboard: "LayoutDashboard", "call-center": "Users", "office-vendor": "Handshake", works: "Handshake",
     agents: "Contact", "payment-collection": "Wallet", document: "Files",
-    "country-setup": "Globe", tutorials: "GraduationCap", "passport-handover": "Files",
+    "country-setup": "Globe", tutorials: "GraduationCap", "passport-handover": "Files", "embassy-submission": "FileCheck1", "expiry-tracker": "CalendarDays",
   };
   const isPortalRoute = path.startsWith("/portal");
   const routeParts = path.split("/").filter(Boolean);
@@ -85,12 +92,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ? "call-center"
       : path.startsWith("/passport-handover")
         ? "passport-handover"
+        : path.startsWith("/embassy-submission")
+          ? "embassy-submission"
         : path === "/agents" || path.startsWith("/agent")
           ? "agents"
           : path === "/payments" || path.startsWith("/payments")
             ? "payment-collection"
             : null;
-  const selectedPage = routeParts[0] === "module" ? routeParts[2] : (path === "/demands" ? "works-and-demands" : path === "/candidates" ? "candidate-list" : path === "/interviews" ? "registration-and-interviews" : null);
+  const selectedPage = routeParts[0] === "module" ? routeParts[2] : (path === "/demands" ? "works-and-categories" : path === "/candidates" ? "candidate-list" : path === "/interviews" ? "registration-and-interviews" : null);
 
   const visible = useMemo(() => {
     if (!profile || profile?.roleKey === "AGENT" || isPortalRoute) {
@@ -119,6 +128,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           (m.id === "agents" && isProcessingOfficer) ||
           (m.id === "payment-collection" && isProcessingOfficer) ||
           (m.id === "passport-handover" && isProcessingOfficer) ||
+          (m.id === "embassy-submission" && (isProcessingOfficer || profile.roleKey === "SUPER_ADMIN" || allowed.includes("embassy-submission" as any))) ||
           (m.id === "expiry-tracker" && (allowed.includes("document") || isProcessingOfficer || profile.roleKey === "SUPER_ADMIN")) ||
           (m.id === "call-center" && (allowed.includes("registration") || allowed.includes("office-vendor"))) ||
           (m.id === "passport-handover" && (allowed.includes("document") || allowed.includes("passport-handover")))),
@@ -188,20 +198,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       combined.push(...(effectiveCountryMods as any));
     }
 
+    const isFrontDesk = profile.roleKey === "CALL_CENTER";
+
     return combined
+      // Office Operations only gets Dashboard + Create Candidate + Candidate List.
+      .filter((m) => !isFrontDesk || ["dashboard", "call-center"].includes(m.id))
       .map((m) => ({
         ...m,
         items: m.items.filter((item) => {
+          if (isFrontDesk && m.id === "call-center" && !["Create Candidate", "Candidate List"].includes(item.label)) return false;
           if (isAccountant) {
             if ((m as any).isCountry || m.id === "agents" || m.id === "tutorials" || m.id === "country-setup") return false;
             if (m.id === "call-center" && item.label !== "Candidate List") return false;
           }
           if (profile.roleKey === "SUPER_ADMIN") return true;
-          if ((m.id === "agents" || m.id === "payment-collection" || m.id === "passport-handover") && isProcessingOfficer) return true;
+          if ((m.id === "agents" || m.id === "payment-collection" || m.id === "passport-handover" || m.id === "embassy-submission" || m.id === "expiry-tracker") && isProcessingOfficer) return true;
           if (isProcessingOfficer && (m as any).isCountry) return true;
           const permissionModule = /interview/i.test(item.label)
             ? "registration"
-            : /demand|work/i.test(item.label)
+            : item.label !== "Work Category List" && /demand|work/i.test(item.label)
               ? "office-vendor"
               : m.id;
           return (
@@ -211,6 +226,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           );
         }),
       }))
+      .flatMap((m) => {
+        // "Works" is its own sidebar entry; URLs, counts and permissions still belong to the call-center module.
+        if (m.id !== "call-center") return [m];
+        const isWorkItem = (label: string) => WORK_NAV_LABELS.includes(label);
+        const rest = { ...m, items: m.items.filter((item) => !isWorkItem(item.label)) };
+        const works = { ...m, id: "works", sourceId: "call-center", label: "Works Category", icon: Handshake, items: m.items.filter((item) => isWorkItem(item.label)) } as typeof m;
+        return [rest, works];
+      })
       .filter((m) => m.items.length > 0)
       .filter(
         (m) =>
@@ -222,7 +245,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [moduleQuery, profile, dbCountries, isPortalRoute]);
 
   useEffect(() => {
-    const current = path.match(/^\/module\/([^/]+)/)?.[1] || (path.startsWith("/candidate") || path === "/demands" || path === "/interviews" ? "call-center" : null);
+    let current = path.match(/^\/module\/([^/]+)/)?.[1] || (path.startsWith("/candidate") || path === "/demands" || path === "/interviews" ? "call-center" : null);
+    // Works is a separate sidebar entry, so open that one (not Candidates) on its pages.
+    const page = path.match(/^\/module\/call-center\/([^/]+)/)?.[1];
+    if (path === "/demands" || (page && WORK_NAV_LABELS.some((label) => moduleItemSlug(label) === page))) current = "works";
     setExpandedModule(current || null);
   }, [path]);
 
@@ -428,6 +454,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
       <aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
         <div className="brand">
+          <Link href={isPortalRoute ? `/portal/agent${effectiveAgentId ? `?agentId=${encodeURIComponent(effectiveAgentId)}` : ""}` : "/dashboard"} onClick={() => setOpen(false)} aria-label="Go to home" style={{ display: "contents", color: "inherit", textDecoration: "none" }}>
           <span
             className="brand-mark"
             style={{
@@ -451,6 +478,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <b>{settings.softwareName}</b>
             <small>{isPortalRoute ? "AGENT PARTNER PORTAL" : settings.softwareSubtitle}</small>
           </span>
+          </Link>
           <button className="icon mobile" aria-label="Close navigation menu" onClick={() => setOpen(false)}>
             <X size={20} />
           </button>
@@ -689,16 +717,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
               {visible.map((module, index) => {
+                const sourceId = (module as any).sourceId ?? module.id;
+                const onWorkPage = WORK_NAV_LABELS.some((label) => moduleItemSlug(label) === selectedPage);
                 const activeModule =
                   module.id === "dashboard"
                     ? path === "/dashboard"
                     : module.id === "expiry-tracker"
                       ? path === "/expiry-tracker" || path.startsWith("/module/expiry-tracker")
-                      : selectedModule === module.id;
+                      : module.id === "works"
+                        ? selectedModule === "call-center" && onWorkPage
+                        : module.id === "call-center"
+                          ? selectedModule === "call-center" && !onWorkPage
+                          : selectedModule === module.id;
                 const expanded =
                   expandedModule === module.id || Boolean(moduleQuery);
                 const accent = ["#5ca8ec", "#f7bd23", "#8368ef", "#4fd3a1"][index % 4];
-                const navSection = (item: typeof module) => item.id === "dashboard" || item.id === "call-center" ? "RECRUITMENT" : item.id === "agents" ? "AGENTS" : (item as any).isCountry ? "COUNTRIES" : ["payment-collection", "document", "expiry-tracker", "passport-handover"].includes(item.id) ? "OPERATIONS" : ["country-setup", "tutorials"].includes(item.id) ? "ADMINISTRATION" : "COUNTRIES";
+                const navSection = (item: typeof module) => item.id === "dashboard" || item.id === "call-center" || item.id === "works" ? "RECRUITMENT" : item.id === "agents" ? "AGENTS" : (item as any).isCountry ? "COUNTRIES" : ["payment-collection", "document", "expiry-tracker", "passport-handover", "embassy-submission"].includes(item.id) ? "OPERATIONS" : ["country-setup", "tutorials"].includes(item.id) ? "ADMINISTRATION" : "COUNTRIES";
                 const sectionHeading = (index === 0 || navSection(module) !== navSection(visible[index - 1])) ? navSection(module) : undefined;
 
                 if (module.id === "dashboard") {
@@ -743,14 +777,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   const singleCount =
                     module.id === "country-setup"
                       ? dbCountries.length ||
-                        (navCounts[module.id]?.[singleItem.label] ?? 0)
+                        (navCounts[sourceId]?.[singleItem.label] ?? 0)
                       : module.id === "expiry-tracker"
                         ? (navCounts["expiry-tracker"]?.["Expiry Tracker"] ?? 0)
                         : (module as any).candidateCount !== undefined
                           ? (module as any).candidateCount
-                          : (navCounts[module.id]?.[singleItem.label] ?? 0);
+                          : (navCounts[sourceId]?.[singleItem.label] ?? 0);
                   const hideBadge =
-                    module.id === "document" || module.id === "payment-collection" || module.id === "passport-handover";
+                    module.id === "document" || module.id === "payment-collection" || module.id === "passport-handover" || module.id === "embassy-submission";
                   return (
                     <div
                       className="nav-group"
@@ -765,7 +799,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     onMouseEnter={prefetchCountry}
                     onFocus={prefetchCountry}
                     onTouchStart={prefetchCountry}
-                    href={module.id === "passport-handover" ? "/passport-handover" : module.id === "expiry-tracker" ? "/expiry-tracker" : moduleItemPath(module.id, singleItem.label)}
+                    href={module.id === "passport-handover" ? "/passport-handover" : module.id === "embassy-submission" ? "/embassy-submission" : module.id === "expiry-tracker" ? "/expiry-tracker" : moduleItemPath(sourceId, singleItem.label)}
                     className={`nav-main ${activeModule ? "active active-module" : ""}`}
                     style={{
                       display: "flex",
@@ -829,7 +863,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const itemActive =
                       activeModule &&
                       selectedPage === moduleItemSlug(item.label);
-                    const count = navCounts[module.id]?.[item.label] ?? 0;
+                    const count = navCounts[sourceId]?.[item.label] ?? 0;
                     const isActionItem = /^(create|add|new|register\s*$)/i.test(
                       item.label.trim(),
                     );
@@ -839,10 +873,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         prefetch={true}
                         className={`nav-child ${itemActive ? "active" : ""}`}
                         onClick={() => setOpen(false)}
-                        href={moduleItemPath(module.id, item.label)}
+                        href={moduleItemPath(sourceId, item.label)}
                       >
                         <span className="nav-child-label">
-                          <i /> <span>{item.label}</span>
+                          <i /> <span>{navLabel(item.label)}</span>
                         </span>
                         {!isActionItem && (
                           <span className="nav-badge">{count}</span>
@@ -855,6 +889,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             );
           })}
+
+          {profile && profile.roleKey !== "AGENT" && !isPortalRoute && (
+            <div className="nav-group" data-module="email-setup" style={{ "--nav-accent": "#0a84ff" } as React.CSSProperties}>
+              <Link prefetch={true} onClick={() => setOpen(false)} href="/email-setup" className={`nav-main ${path === "/email-setup" ? "active active-module" : ""}`}>
+                <span className="nav-main-content" style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}>
+                  <span className="nav-icon"><Mail size={13} color="#fff" /></span>
+                  <span>Email Setup</span>
+                </span>
+                <NavigationPending />
+              </Link>
+            </div>
+          )}
 
           {profile?.roleKey === "SUPER_ADMIN" && (
             <>
@@ -977,6 +1023,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     }}
                   >
                     Admin
+                  </span>
+                  <NavigationPending />
+                </Link>
+              </div>
+
+              <div
+                className="nav-group"
+                data-module="login-log"
+                style={{ "--nav-accent": "#30b0c7" } as React.CSSProperties}
+              >
+                <Link
+                  prefetch={true}
+                  onClick={() => setOpen(false)}
+                  href="/login-log"
+                  className={`nav-main ${path === "/login-log" ? "active active-module" : ""}`}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
+                >
+                  <span
+                    className="nav-main-content"
+                    style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}
+                  >
+                    <span className="nav-icon">
+                      <DashboardIcon name="LoginLog" />
+                    </span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      Login Log
+                    </span>
+                  </span>
+                  <NavigationPending />
+                </Link>
+              </div>
+
+              <div className="nav-group" data-module="invoice-setup" style={{ "--nav-accent": "#5856d6" } as React.CSSProperties}>
+                <Link prefetch={true} onClick={() => setOpen(false)} href="/invoice-setup" className={`nav-main ${path === "/invoice-setup" ? "active active-module" : ""}`}>
+                  <span className="nav-main-content" style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}>
+                    <span className="nav-icon"><DashboardIcon name="CreditCard" /></span>
+                    <span>Invoice Setup</span>
                   </span>
                   <NavigationPending />
                 </Link>
@@ -1176,16 +1259,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <DashboardIcon name="Settings" />
               </Link>
             )}
-            <button className="icon notification" aria-label="Notifications">
-              <DashboardIcon name="Bell" />
-              {isPortalRoute ? (
-                portalMissingDocsCount > 0 && <i>{portalMissingDocsCount}</i>
-              ) : (
-                Boolean(profile?.unreadNotifications) && (
-                  <i>{profile?.unreadNotifications}</i>
-                )
-              )}
-            </button>
+            <NotificationBell badgeOverride={isPortalRoute ? portalMissingDocsCount : undefined} />
             <span className="header-divider" aria-hidden="true" />
             <div className="profile">
               <div className="avatar">{initials}</div>

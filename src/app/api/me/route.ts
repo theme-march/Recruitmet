@@ -3,6 +3,7 @@ export const GET = withApiAccess("me", GETHandler);
 import { cookies } from "next/headers";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { visibleNotificationsWhere } from "@/features/notifications/visibility";
 import { getSession } from "@/lib/session";
 import { roleHome, roleLabel, toAppRole } from "@/lib/roles";
 import { getRoleCatalog } from "@/lib/role-administration";
@@ -14,7 +15,7 @@ async function GETHandler() {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
-    const unreadNotifications = await prisma.notification.count({ where: { recipient: session.userId, readAt: null } });
+    const unreadNotifications = await prisma.notification.count({ where: { AND: [visibleNotificationsWhere(session), { readAt: null }] } });
     const roleKey = toAppRole(session.user.role.name);
     const isSuperAdmin = roleKey === "SUPER_ADMIN";
     const isImpersonating = Boolean((await cookies()).get("orbit_impersonator")?.value);

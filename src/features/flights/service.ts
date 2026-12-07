@@ -1,7 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { can } from "@/lib/authorization";
+import { can, officeScope } from "@/lib/authorization";
 import { AppError } from "@/lib/errors";
 import type { AwaitedSession } from "@/lib/types";
 
@@ -32,8 +32,12 @@ export async function scheduleFlight(input: ScheduleFlightInput, session: Sessio
     throw new AppError("PASSENGERS_REQUIRED", "Assign at least one ready passenger.", 422);
   }
 
+  // Drop duplicate fileIds so a repeat doesn't look like a missing file.
+  const seen = new Set<string>();
+  input = { ...input, passengers: input.passengers.filter((x) => (seen.has(x.fileId) ? false : (seen.add(x.fileId), true))) };
+
   const files = await prisma.processingFile.findMany({
-    where: { id: { in: input.passengers.map((x) => x.fileId) } },
+    where: { id: { in: input.passengers.map((x) => x.fileId) }, ...officeScope(session) },
     include: {
       documents: true,
       payments: true,
@@ -118,6 +122,17 @@ export async function markFlightFlown(flightId: string, session: Session) {
 
   if (!flight) {
     throw new AppError("NOT_FOUND", "Flight not found.", 404);
+  }
+  // Re-running this would push every passenger file back to COMPLETED and duplicate the history.
+  if (flight.status !== "Scheduled") {
+    throw new AppError("CONFLICT", `Only a scheduled flight can be marked flown (current status: ${flight.status}).`, 409);
+  }
+
+  const inScope = await prisma.processingFile.count({
+    where: { id: { in: flight.passengers.map((p) => p.fileId) }, ...officeScope(session) },
+  });
+  if (inScope !== new Set(flight.passengers.map((p) => p.fileId)).size) {
+    throw new AppError("FORBIDDEN", "One or more passenger files are outside your data scope.", 403);
   }
 
   return prisma.$transaction(async (tx) => {

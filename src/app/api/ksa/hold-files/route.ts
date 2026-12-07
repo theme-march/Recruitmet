@@ -4,6 +4,7 @@ import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { activeHoldWhere } from "@/features/exceptions/constants";
 import { workflowCountryWhere, workflowModule } from "@/lib/workflow-country";
 
 const dayStart = (value: string) => value ? new Date(`${value}T00:00:00`) : null;
@@ -23,10 +24,11 @@ if (!(await can(session, workflowModule(request), "View"))) throw new AppError("
       where: {
         ...processingFileDeskScope(session),
         country: workflowCountryWhere(request),
-        OR: [
-          { status: "HOLD" },
-          { holds: { some: { type: { in: ["Hold", "HOLD", "hold"] } } } },
-        ],
+        // Only files that are currently held: file status HOLD with an unreleased hold row.
+        status: "HOLD",
+        holds: { some: activeHoldWhere },
+        ...(param("officer") ? { assignedToId: param("officer") } : {}),
+        ...(param("company") ? { company: param("company") } : {}),
       },
       orderBy: { updatedAt: "desc" },
       take: 5000,
@@ -34,12 +36,13 @@ if (!(await can(session, workflowModule(request), "View"))) throw new AppError("
         candidate: true,
         passport: true,
         assignedTo: { select: { id: true, name: true } },
-        holds: { where: { type: { in: ["Hold", "HOLD", "hold"] } }, orderBy: { createdAt: "desc" }, take: 1 },
+        holds: { where: activeHoldWhere, orderBy: { createdAt: "desc" }, take: 1 },
       },
     });
-    const rows = files.map((file) => {
+    const rows = files.flatMap((file) => {
       const hold = file.holds[0];
-      return {
+      if (!hold) return [];
+      return [{
         id: file.id,
         holdId: hold.id,
         fileNo: file.fileNo,
@@ -57,7 +60,7 @@ if (!(await can(session, workflowModule(request), "View"))) throw new AppError("
         expectedRelease: hold.expectedRelease?.toISOString() ?? null,
         owner: hold.owner ?? file.assignedTo?.name ?? "Unassigned",
         status: hold.status,
-      };
+      }];
     });
     const from = dayStart(param("holdFrom"));
     const to = dayEnd(param("holdTo"));

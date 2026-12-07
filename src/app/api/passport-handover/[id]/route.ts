@@ -1,3 +1,4 @@
+import { clientSafeMessage, clientSafeStatus } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
@@ -43,9 +44,17 @@ async function GETHandler(
     }
 
     if (!isSuperAdmin(session)) {
+      const isOwn = (it: (typeof handover.items)[number]) => {
+        const c = it.candidate;
+        if (!c) return false;
+        return (
+          c.assignedToId === session.userId ||
+          c.files.some((f) => f.assignedToId === session.userId)
+        );
+      };
       const isOwner =
         handover.items.length > 0 &&
-        handover.items.every((it) => {
+        handover.items.some((it) => {
           const c = it.candidate;
           if (!c) return false;
           return (
@@ -60,11 +69,14 @@ async function GETHandler(
           { status: 403 }
         );
       }
+      // Officers only see the items on their own desk.
+      handover.items = handover.items.filter(isOwn);
     }
 
     return NextResponse.json({ data: handover });
   } catch (error: any) {
-    return NextResponse.json({ error: error?.message || "Error" }, { status: 500 });
+    console.error("[api] request failed:", error);
+    return NextResponse.json({ error: clientSafeMessage(error, "Error") }, { status: clientSafeStatus(error) });
   }
 }
 
@@ -80,11 +92,12 @@ async function DELETEHandler(
 
     const { id } = await params;
     const officerId = isSuperAdmin(session) ? undefined : session.userId;
-    await deletePassportHandover(id, officerId);
+    await deletePassportHandover(id, officerId, { userId: session.userId, role: session.user.role?.name });
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
-    return NextResponse.json({ error: error?.message || "Failed to delete" }, { status: 500 });
+    console.error("[api] request failed:", error);
+    return NextResponse.json({ error: clientSafeMessage(error, "Failed to delete") }, { status: clientSafeStatus(error) });
   }
 }
 

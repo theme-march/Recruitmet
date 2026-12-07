@@ -17,8 +17,6 @@ export const leadCreateSchema = z.object({
   passingYear: z.number().int().min(1950).max(2100).optional(),
   experience: z.string().optional(),
   skills: z.array(z.string()).default([]),
-  bankLoan: z.boolean().default(false),
-  xBidesh: z.boolean().default(false),
   country: z.string().optional(),
   workCategory: z.string().optional(),
   workSubCategory: z.string().optional(),

@@ -3,12 +3,14 @@ export const GET = withApiAccess("interview-schedules/[id]", GETHandler);
 export const POST = withApiAccess("interview-schedules/[id]", POSTHandler);
 export const PATCH = withApiAccess("interview-schedules/[id]", PATCHHandler);
 export const DELETE = withApiAccess("interview-schedules/[id]", DELETEHandler);
-import { can } from "@/lib/authorization";
+import { can, officeScope, workCallScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { uniqueSuffix, withUniqueRetry } from "@/lib/id-generator";
 
 const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
@@ -31,6 +33,7 @@ async function GETHandler(request: Request, { params }: { params: Promise<{ id: 
       include: {
         interviews: {
           orderBy: { createdAt: "asc" },
+          where: { candidate: officeScope(session) },
           include: {
             candidate: {
               include: {
@@ -137,31 +140,33 @@ async function GETHandler(request: Request, { params }: { params: Promise<{ id: 
     }
 
     const demandReq = (matchingDemand?.requirements ?? {}) as Record<string, unknown>;
+    // Only real demand/schedule data is reported; nothing is invented when the demand is missing.
     const demandInfo = {
       id: matchingDemand?.id || null,
-      demandNo: matchingDemand?.demandNo || "DEM-AUTO",
+      demandNo: matchingDemand?.demandNo || null,
       title: matchingDemand?.title || schedule.title,
-      country: matchingDemand?.country || (/dubai|uae/i.test(schedule.title || schedule.company || "") ? "Dubai" : "Saudi Arabia"),
-      company: matchingDemand?.company?.name || schedule.company || "Foreign Employer",
-      office: matchingDemand?.company?.office?.name || "Dhaka Head Office",
-      profession: matchingDemand?.profession || schedule.profession || "General",
-      totalVisaQty: matchingDemand?.visaQuantity || matchingDemand?.quantity || schedule.capacity || 50,
-      salary: Number(matchingDemand?.salary || 50000),
-      currency: matchingDemand?.currency || "BDT",
-      visaRate: Number(matchingDemand?.visaRate || 500000),
-      commission: Number(matchingDemand?.commissionPerFile || 15000),
+      country: matchingDemand?.country || null,
+      company: matchingDemand?.company?.name || schedule.company || null,
+      office: matchingDemand?.company?.office?.name || null,
+      profession: matchingDemand?.profession || schedule.profession || null,
+      totalVisaQty: matchingDemand?.visaQuantity || matchingDemand?.quantity || schedule.capacity || null,
+      salary: matchingDemand?.salary != null ? Number(matchingDemand.salary) : null,
+      currency: matchingDemand?.currency || null,
+      visaRate: matchingDemand?.visaRate != null ? Number(matchingDemand.visaRate) : null,
       deadline: matchingDemand?.deadline ? matchingDemand.deadline.toISOString() : null,
-      workHour: String(demandReq.workHour || "8 Hours / Day"),
-      workLocation: String(demandReq.workLocation || schedule.venue || "Saudi Arabia"),
-      note: String(demandReq.note || schedule.instructions || "Passport & relevant trade experience required"),
-      status: matchingDemand?.status || "Active",
+      workHour: demandReq.workHour ? String(demandReq.workHour) : null,
+      workLocation: demandReq.workLocation ? String(demandReq.workLocation) : schedule.venue || null,
+      note: demandReq.note ? String(demandReq.note) : schedule.instructions || null,
+      status: matchingDemand?.status || null,
     };
 
-    // Fetch all registered agency partners
-    const allRegisteredAgents = await prisma.agent.findMany({
-      select: { id: true, name: true, code: true },
-      orderBy: { name: "asc" },
-    });
+    // Agent partners are only listed to users who may view agents.
+    const allRegisteredAgents = (await can(session, "agents", "View"))
+      ? await prisma.agent.findMany({
+          select: { id: true, name: true, code: true },
+          orderBy: { name: "asc" },
+        })
+      : [];
 
     const start = exporting ? 0 : (page - 1) * pageSize;
     return Response.json({
@@ -194,76 +199,87 @@ async function POSTHandler(request: Request, { params }: { params: Promise<{ id:
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    if (!(await can(session, "interviews", "Add")) && !(await can(session, "registration", "Update"))) {
+      throw new AppError("FORBIDDEN", "Permission required to add candidates to interview drives.", 403);
+    }
 
     const { id } = await params;
-    const schedule = await prisma.interviewSchedule.findUnique({ where: { id } });
-    if (!schedule) throw new AppError("NOT_FOUND", "Interview schedule not found.", 404);
+    const preview = await prisma.interviewSchedule.findUnique({ where: { id } });
+    if (!preview) throw new AppError("NOT_FOUND", "Interview schedule not found.", 404);
+    if (["completed", "closed", "cancelled"].includes((preview.status || "").trim().toLowerCase())) {
+      throw new AppError("SCHEDULE_CLOSED", "This interview drive is no longer open for new candidates.", 409);
+    }
 
     const body = await request.json();
     const { candidateId, phone, name } = body;
     const cleanPhone = (phone ? String(phone) : "").trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, "");
+    if (!candidateId && phoneDigits.length < 10) {
+      throw new AppError("BAD_REQUEST", "A candidateId or a phone number with at least 10 digits is required.", 400);
+    }
+    const phoneVariants = Array.from(new Set([cleanPhone, phoneDigits, `+${phoneDigits}`, phoneDigits.slice(-11), `0${phoneDigits.slice(-10)}`, phoneDigits.slice(-10), `+88${phoneDigits.slice(-11)}`, `88${phoneDigits.slice(-11)}`].filter((v) => v.replace(/\D/g, "").length >= 10)));
+    const officeId = session.user.officeId || null;
+
+    const interview = await withUniqueRetry(() => prisma.$transaction(async (tx) => {
+    // Serialize adds to this drive so the capacity check below cannot be raced past.
+    await tx.$queryRaw`SELECT id FROM InterviewSchedule WHERE id = ${id} FOR UPDATE`;
+    const schedule = await tx.interviewSchedule.findUnique({ where: { id } });
+    if (!schedule) throw new AppError("NOT_FOUND", "Interview schedule not found.", 404);
 
     let candidateRecord = null;
+    const createFromLead = async (lead: { id: string; fullName: string | null; phone: string; country: string | null }) => {
+      const created = await tx.candidate.create({
+        data: {
+          candidateNo: `CAND-${uniqueSuffix(12)}`,
+          fullName: lead.fullName || name || "Candidate",
+          phone: lead.phone,
+          preferredCountry: lead.country || "",
+          status: "ACTIVE",
+          officeId,
+        },
+      });
+      await tx.workCall.update({ where: { id: lead.id }, data: { candidateId: created.id } });
+      return created;
+    };
 
-    // 1. If candidateId provided, check if it's a Candidate ID or a WorkCall ID
+    // 1. If candidateId provided, check if it's a Candidate ID or a WorkCall ID (both inside the caller's scope)
     if (candidateId) {
-      candidateRecord = await prisma.candidate.findUnique({ where: { id: candidateId } });
+      candidateRecord = await tx.candidate.findFirst({ where: { AND: [{ id: String(candidateId) }, officeScope(session)] } });
       if (!candidateRecord) {
-        const lead = await prisma.workCall.findUnique({ where: { id: candidateId } });
+        const lead = await tx.workCall.findFirst({ where: { AND: [{ id: String(candidateId) }, workCallScope(session)] } });
         if (lead) {
           if (lead.candidateId) {
-            candidateRecord = await prisma.candidate.findUnique({ where: { id: lead.candidateId } });
+            candidateRecord = await tx.candidate.findFirst({ where: { AND: [{ id: lead.candidateId }, officeScope(session)] } });
           }
-          if (!candidateRecord) {
-            candidateRecord = await prisma.candidate.create({
-              data: {
-                candidateNo: `CAND-${Date.now().toString().slice(-8)}`,
-                fullName: lead.fullName || name || "Candidate",
-                phone: lead.phone,
-                preferredCountry: lead.country || "Saudi Arabia",
-                status: "ACTIVE",
-              },
-            });
-            await prisma.workCall.update({ where: { id: lead.id }, data: { candidateId: candidateRecord.id } });
-          }
+          if (!candidateRecord && !lead.candidateId) candidateRecord = await createFromLead(lead);
         }
       }
     }
 
     // 2. If not found yet, check by phone
-    if (!candidateRecord && cleanPhone) {
-      candidateRecord = await prisma.candidate.findFirst({
-        where: { OR: [{ phone: cleanPhone }, { phone: { contains: cleanPhone.slice(-10) } }] },
+    if (!candidateRecord && !candidateId && phoneDigits.length >= 10) {
+      candidateRecord = await tx.candidate.findFirst({
+        where: { AND: [{ phone: { in: phoneVariants } }, officeScope(session)] },
       });
 
       if (!candidateRecord) {
-        const lead = await prisma.workCall.findFirst({
-          where: { OR: [{ phone: cleanPhone }, { phone: { contains: cleanPhone.slice(-10) } }] },
+        const lead = await tx.workCall.findFirst({
+          where: { AND: [{ phone: { in: phoneVariants } }, workCallScope(session)] },
         });
         if (lead) {
           if (lead.candidateId) {
-            candidateRecord = await prisma.candidate.findUnique({ where: { id: lead.candidateId } });
+            candidateRecord = await tx.candidate.findFirst({ where: { AND: [{ id: lead.candidateId }, officeScope(session)] } });
           }
-          if (!candidateRecord) {
-            candidateRecord = await prisma.candidate.create({
-              data: {
-                candidateNo: `CAND-${Date.now().toString().slice(-8)}`,
-                fullName: lead.fullName || name || "Candidate",
-                phone: lead.phone,
-                preferredCountry: lead.country || "Saudi Arabia",
-                status: "ACTIVE",
-              },
-            });
-            await prisma.workCall.update({ where: { id: lead.id }, data: { candidateId: candidateRecord.id } });
-          }
+          if (!candidateRecord && !lead.candidateId) candidateRecord = await createFromLead(lead);
         } else {
-          candidateRecord = await prisma.candidate.create({
+          candidateRecord = await tx.candidate.create({
             data: {
-              candidateNo: `CAND-${Date.now().toString().slice(-8)}`,
+              candidateNo: `CAND-${uniqueSuffix(12)}`,
               fullName: name || `Candidate ${cleanPhone.slice(-4)}`,
               phone: cleanPhone,
-              preferredCountry: "Saudi Arabia",
+              preferredCountry: "",
               status: "ACTIVE",
+              officeId,
             },
           });
         }
@@ -272,19 +288,26 @@ async function POSTHandler(request: Request, { params }: { params: Promise<{ id:
 
     if (!candidateRecord) throw new AppError("BAD_REQUEST", "Could not identify or create candidate record.", 400);
 
-    // Create or update interview record with validated Candidate ID
-    const existing = await prisma.interview.findFirst({
+    const existing = await tx.interview.findFirst({
       where: { candidateId: candidateRecord.id, scheduleId: schedule.id },
     });
 
+    if (!existing && schedule.capacity > 0) {
+      const registered = await tx.interview.count({ where: { scheduleId: schedule.id } });
+      if (registered >= schedule.capacity) {
+        throw new AppError("CAPACITY_FULL", `This interview drive is full (${schedule.capacity} candidates).`, 409);
+      }
+    }
+
+    // Re-adding an already assessed candidate never resets their result back to "Scheduled".
+    const alreadyAssessed = !!existing && (existing.result || "Scheduled").trim().toLowerCase() !== "scheduled";
     let interview;
     if (existing) {
-      interview = await prisma.interview.update({
-        where: { id: existing.id },
-        data: { result: "Scheduled", scheduledAt: schedule.scheduledAt },
-      });
+      interview = alreadyAssessed
+        ? existing
+        : await tx.interview.update({ where: { id: existing.id }, data: { scheduledAt: schedule.scheduledAt } });
     } else {
-      interview = await prisma.interview.create({
+      interview = await tx.interview.create({
         data: {
           candidateId: candidateRecord.id,
           scheduleId: schedule.id,
@@ -297,55 +320,27 @@ async function POSTHandler(request: Request, { params }: { params: Promise<{ id:
       });
     }
 
-    // Update WorkCall notes and ProcessingFile if existing
-    const lead = await prisma.workCall.findFirst({ where: { candidateId: candidateRecord.id } });
-    if (lead) {
-      const notes = object(lead.notes);
-      const interviewObj = object(notes.interview);
-      interviewObj.scheduleId = schedule.id;
-      interviewObj.scheduleTitle = schedule.title;
-      interviewObj.option = "With Interview";
-      interviewObj.status = "Scheduled";
-      await prisma.workCall.update({
-        where: { id: lead.id },
-        data: {
-          notes: { ...notes, interview: interviewObj } as unknown as Prisma.InputJsonObject,
-        },
-      });
+    // Update WorkCall notes. The ProcessingFile is intentionally NOT created here: it is created once,
+    // when the interview is assessed as Selected (see interviews/[id]/assessment).
+    if (!alreadyAssessed) {
+      const lead = await tx.workCall.findFirst({ where: { candidateId: candidateRecord.id } });
+      if (lead) {
+        const notes = object(lead.notes);
+        const interviewObj = object(notes.interview);
+        interviewObj.scheduleId = schedule.id;
+        interviewObj.scheduleTitle = schedule.title;
+        interviewObj.option = "With Interview";
+        interviewObj.status = "Scheduled";
+        await tx.workCall.update({
+          where: { id: lead.id },
+          data: {
+            notes: { ...notes, interview: interviewObj } as unknown as Prisma.InputJsonObject,
+          },
+        });
+      }
     }
-
-    const isDubai = /sobha|dubai|uae/i.test(schedule.title || schedule.company || "");
-    const schedCountry = isDubai ? "Dubai" : "Saudi Arabia";
-
-    const candidateFile = await prisma.processingFile.findFirst({
-      where: { candidateId: candidateRecord.id },
-    });
-
-    if (candidateFile) {
-      await prisma.processingFile.update({
-        where: { id: candidateFile.id },
-        data: {
-          country: schedCountry,
-          status: "ACTIVE",
-          company: schedule.company || candidateFile.company || "Saudi Binladen Group",
-          profession: schedule.profession || candidateFile.profession || "Electrician / Plumber",
-          currentStage: "Passport Entry",
-        },
-      });
-    } else {
-      await prisma.processingFile.create({
-        data: {
-          fileNo: `FILE-${Math.floor(100000 + Math.random() * 900000)}`,
-          candidateId: candidateRecord.id,
-          country: schedCountry,
-          currentStage: "Passport Entry",
-          status: "ACTIVE",
-          company: schedule.company || "Saudi Binladen Group",
-          profession: schedule.profession || candidateRecord.profession || "Electrician / Plumber",
-          assignedToId: session.userId,
-        },
-      });
-    }
+    return interview;
+    }), 5, ["candidateNo"]);
 
     return Response.json({ ok: true, data: interview, message: "Candidate added to interview!" }, { status: 201 });
   } catch (error) {
@@ -364,7 +359,17 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
     const { id } = await params;
     const body = await request.json();
-    const { title, company, profession, scheduledAt, venue, capacity, instructions, status } = body;
+    const parsedBody = z.object({
+      title: z.string().trim().min(1).max(200).optional(),
+      company: z.string().trim().max(200).nullish(),
+      profession: z.string().trim().max(200).nullish(),
+      scheduledAt: z.union([z.string(), z.date()]).nullish().refine((v) => !v || !Number.isNaN(new Date(v as string).getTime()), { message: "scheduledAt must be a valid date." }),
+      venue: z.string().max(300).nullish(),
+      capacity: z.coerce.number().int().min(0).optional(),
+      instructions: z.string().max(5000).nullish(),
+      status: z.string().refine((v) => ["scheduled", "open", "active", "ongoing", "completed", "closed", "cancelled", "postponed"].includes(v.trim().toLowerCase()), { message: "Unknown interview drive status." }).optional(),
+    }).parse(body);
+    const { title, company, profession, scheduledAt, venue, capacity, instructions, status } = parsedBody;
 
     const updated = await prisma.interviewSchedule.update({
       where: { id },
@@ -374,7 +379,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
         profession: profession !== undefined ? profession : undefined,
         scheduledAt: scheduledAt ? new Date(scheduledAt) : undefined,
         venue: venue !== undefined ? venue : undefined,
-        capacity: capacity !== undefined ? Number(capacity) : undefined,
+        capacity: capacity !== undefined ? capacity : undefined,
         instructions: instructions !== undefined ? instructions : undefined,
         status: status !== undefined ? status : undefined,
       },
@@ -396,8 +401,10 @@ async function DELETEHandler(request: Request, { params }: { params: Promise<{ i
 
     const { id } = await params;
     // Delete associated interviews first if needed
-    await prisma.interview.deleteMany({ where: { scheduleId: id } }).catch(() => {});
-    await prisma.interviewSchedule.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.interview.deleteMany({ where: { scheduleId: id } });
+      await tx.interviewSchedule.delete({ where: { id } });
+    });
 
     return Response.json({ ok: true, message: "Interview drive deleted successfully!" });
   } catch (error) {

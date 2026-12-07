@@ -2,7 +2,9 @@ import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("candidates/[id]/cv", GETHandler);
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { candidateAccessScope } from "@/lib/authorization";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { AppError, errorResponse } from "@/lib/errors";
 import {
   type CvData,
@@ -41,6 +43,7 @@ async function GETHandler(
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    if (toAppRole(session.user.role?.name || "") === "CALL_CENTER") throw new AppError("FORBIDDEN", "CV and MOFA documents are not available to Office Operations.", 403);
 
     const { id } = await params;
     const url = new URL(request.url);
@@ -61,11 +64,16 @@ async function GETHandler(
 
     let candidate = await prisma.candidate.findFirst({
       where: {
-        OR: [
-          { id },
-          { candidateNo: id },
-          { passportNo: id },
-          { phone: id },
+        AND: [
+          {
+            OR: [
+              { id },
+              { candidateNo: id },
+              { passportNo: id },
+              { phone: id },
+            ],
+          },
+          candidateAccessScope(session),
         ],
       },
       include: candidateInclude,
@@ -73,7 +81,7 @@ async function GETHandler(
 
     if (!candidate) {
       const file = await prisma.processingFile.findFirst({
-        where: { OR: [{ id }, { fileNo: id }] },
+        where: { AND: [{ OR: [{ id }, { fileNo: id }] }, { candidate: { is: candidateAccessScope(session) } }] },
         select: { candidateId: true },
       });
       if (file?.candidateId) {

@@ -40,7 +40,7 @@ async function POSTHandler(request: Request) {
     let fields;
     try { fields = schema.parse(JSON.parse(String(form.get("fields") || "[]"))); }
     catch { throw new AppError("INVALID_FIELDS", "Invalid OCR form fields.", 422); }
-    const result = await readWorkflowDocument(Buffer.from(await file.arrayBuffer()), file.type);
+    const result = await readWorkflowDocument(Buffer.from(await file.arrayBuffer()), file.type, { supplementTextLayer: fields.some(field => field.name === "centerName") });
     return Response.json({ success: true, data: { values: parseWorkflowText(result.text, fields), pages: result.pages } }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof AppError) return errorResponse(error);

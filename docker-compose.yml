@@ -3,16 +3,16 @@ services:
     image: mysql:8.4
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: recruitment_os
       MYSQL_USER: orbit
-      MYSQL_PASSWORD: orbit-change-me
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - orbit_mysql:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -21,8 +21,11 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      DATABASE_URL: mysql://orbit:orbit-change-me@mysql:3306/recruitment_os
-      AUTH_SECRET: replace-with-at-least-32-random-characters
+      DATABASE_URL: mysql://orbit:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/recruitment_os
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET (32+ random characters) in .env}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
       STORAGE_DRIVER: local
       STORAGE_LOCAL_ROOT: storage/private
     ports:

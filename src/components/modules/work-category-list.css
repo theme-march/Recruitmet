@@ -1,0 +1,25 @@
+.work-category-mobile-list,
+.work-category-mobile-candidates { display: none; }
+
+@media screen and (max-width: 768px) {
+  .work-category-mobile-list { display: grid; gap: 12px; padding: 0 12px 12px; }
+  .work-category-mobile-card { min-width: 0; padding: 14px; border: 1px solid #e5e5ea; border-radius: 14px; background: #fff; }
+  .work-category-mobile-card > header,
+  .work-category-mobile-candidates header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+  .work-category-mobile-card h2 { margin: 0; overflow-wrap: anywhere; }
+  .work-category-mobile-card > p { margin: 8px 0 12px; font-size: 12px; color: #6b6b73; }
+  .work-category-mobile-list dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; padding: 12px; border-radius: 10px; background: #f5f5f7; }
+  .work-category-mobile-list dl > div { min-width: 0; }
+  .work-category-mobile-list dt { font-size: 10px; color: #6b6b73; text-transform: uppercase; }
+  .work-category-mobile-list dd { margin: 4px 0 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+  .work-category-mobile-card > button { width: 100%; }
+  .work-category-mobile-card .work-category-candidate-panel { padding: 14px 0 0 !important; }
+  .work-category-mobile-candidates { display: grid; gap: 10px; }
+  .work-category-mobile-candidates > article { min-width: 0; padding: 12px; border: 1px solid #e5e5ea; border-radius: 10px; }
+  .work-category-mobile-candidates header { font-size: 12px; overflow-wrap: anywhere; }
+  .work-category-mobile-candidates header > span,
+  .work-category-mobile-candidates small { font-size: 10px; color: #6b6b73; }
+}
+@media screen and (max-width: 375px) {
+  .work-category-mobile-list dl { grid-template-columns: minmax(0, 1fr); }
+}

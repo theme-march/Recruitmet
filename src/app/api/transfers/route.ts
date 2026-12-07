@@ -20,7 +20,7 @@ async function GETHandler(request: Request) {
     const candidateId = searchParams.get("candidateId");
 
     if (fileId || candidateId) {
-      const history = await getTransferHistory(fileId, candidateId);
+      const history = await getTransferHistory(fileId, candidateId, session);
       return NextResponse.json({ success: true, data: history });
     }
 

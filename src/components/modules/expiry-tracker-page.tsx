@@ -2,17 +2,18 @@
 
 import { useQuery } from "@tanstack/react-query";
 import {
-  CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Clock,
   FileText,
   Phone,
   Printer,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { DashboardIcon } from "@/components/layout/dashboard-icon";
 
 export type ExpiryItem = {
   id: string;
@@ -61,6 +62,8 @@ export function ExpiryTrackerPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [expiryStatusFilter, setExpiryStatusFilter] = useState("ALL");
   const [expiryDocTypeFilter, setExpiryDocTypeFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery<ExpiryResponse>({
     queryKey: ["admin-expiry-tracker"],
@@ -109,6 +112,12 @@ export function ExpiryTrackerPage() {
     });
   }, [allItems, expiryDocTypeFilter, expiryStatusFilter, searchQuery]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredExpiryItems.length / pageSize));
+  const paginatedItems = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredExpiryItems.slice(start, start + pageSize);
+  }, [filteredExpiryItems, page, pageSize]);
+
   const timestamp = new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
     month: "short",
@@ -118,234 +127,248 @@ export function ExpiryTrackerPage() {
   }).format(new Date());
 
   return (
-    <div className="recruitment-dashboard agent-portal-dashboard agent-portal-design" style={{ padding: "0" }}>
-      {/* Executive Hero Header */}
-      <div className="dashboard-exec-hero">
-        <div className="dashboard-welcome">
-          <div className="dashboard-live-status">
-            <DashboardIcon name="LiveIndicator" />
-            <span>DEADLINE &amp; VALIDITY MONITOR</span>
-            <small>· Central Operations (SUPER-ADMIN)</small>
-          </div>
-          <h1>Document Expiry &amp; Validity Tracker</h1>
-          <p>{timestamp} · Monitor passport, medical GAMCA, and visa expiration dates to prevent costly delays</p>
+    <div className="agents-page country-design-page channel-partners-design expiry-tracker-page">
+      {/* 1. Breadcrumb matching Agents & Channel Partners */}
+      <div className="country-design-breadcrumb">Dashboard / Document / Expiry Tracker</div>
+
+      {/* 2. Page Heading matching Agents & Channel Partners */}
+      <div className="country-design-heading">
+        <div>
+          <h1>📅 Document Expiry &amp; Validity Tracker</h1>
+          <p>{timestamp} · Monitor passport, medical GAMCA, and visa expiration dates to prevent costly delays.</p>
         </div>
-        <div className="dashboard-exec-ctas">
-          <button type="button" className="dashboard-action" onClick={() => window.print()}>
-            <Printer size={14} /> Print Expiry Report
+        <div className="country-design-actions">
+          <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={() => window.print()} title="Print Expiry Report">
+            <Printer size={13} /> Print Expiry Report
           </button>
           <button
+            data-action-ui="primary"
+            data-action-size="normal"
             type="button"
-            className="dashboard-action primary"
             onClick={() => refetch()}
             disabled={isRefetching}
+            title="Refresh expiry data"
           >
-            <RefreshCw size={14} className={isRefetching ? "animate-spin" : ""} />{" "}
+            <RefreshCw size={13} className={isRefetching ? "animate-spin" : ""} />{" "}
             {isRefetching ? "Refreshing…" : "Refresh"}
           </button>
         </div>
       </div>
 
-      {/* 4 Expiry Urgency Health Cards */}
-      <section className="dashboard-kpi-grid" aria-label="Expiry urgency metrics">
+      {/* 3. 4 Expiry Urgency Health Cards matching Agents & Channel Partners */}
+      <div className="country-design-metrics channel-partner-metrics" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
         <div
-          className="dashboard-kpi-card"
-          onClick={() => setExpiryStatusFilter(expiryStatusFilter === "EXPIRED" ? "ALL" : "EXPIRED")}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: "pointer",
-            border: expiryStatusFilter === "EXPIRED" ? "2px solid #dc2626" : undefined,
-            background: expiryStatusFilter === "EXPIRED" ? "#fef2f2" : undefined,
-          }}
+          className="country-design-metric"
+          onClick={() => { setExpiryStatusFilter(expiryStatusFilter === "EXPIRED" ? "ALL" : "EXPIRED"); setPage(1); }}
+          style={{ cursor: "pointer", border: expiryStatusFilter === "EXPIRED" ? "2px solid #ef4444" : undefined }}
+          title="Click to filter Expired Documents"
         >
-          <div className="dashboard-metric-heading">
-            <span>EXPIRED (&lt; 0 DAYS)</span>
-            <Clock size={16} color="#dc2626" />
+          <div>
+            <span>Expired (&lt; 0 Days)</span>
+            <Clock size={16} color="#ef4444" />
           </div>
-          <b style={{ color: "#dc2626" }}>{counts.expired}</b>
+          <b style={{ color: counts.expired > 0 ? "#dc2626" : undefined }}>{counts.expired}</b>
           <p>Immediate renewal / re-issue required</p>
         </div>
 
         <div
-          className="dashboard-kpi-card"
-          onClick={() => setExpiryStatusFilter(expiryStatusFilter === "CRITICAL" ? "ALL" : "CRITICAL")}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: "pointer",
-            border: expiryStatusFilter === "CRITICAL" ? "2px solid #d97706" : undefined,
-            background: expiryStatusFilter === "CRITICAL" ? "#fffbeb" : undefined,
-          }}
+          className="country-design-metric"
+          onClick={() => { setExpiryStatusFilter(expiryStatusFilter === "CRITICAL" ? "ALL" : "CRITICAL"); setPage(1); }}
+          style={{ cursor: "pointer", border: expiryStatusFilter === "CRITICAL" ? "2px solid #f59e0b" : undefined }}
+          title="Click to filter Critical Documents"
         >
-          <div className="dashboard-metric-heading">
-            <span>CRITICAL (&lt; 15 DAYS)</span>
-            <Clock size={16} color="#d97706" />
+          <div>
+            <span>Critical (&lt; 15 Days)</span>
+            <Clock size={16} color="#f59e0b" />
           </div>
-          <b style={{ color: "#d97706" }}>{counts.critical}</b>
+          <b style={{ color: counts.critical > 0 ? "#d97706" : undefined }}>{counts.critical}</b>
           <p>Expedite visa stamping immediately</p>
         </div>
 
         <div
-          className="dashboard-kpi-card"
-          onClick={() => setExpiryStatusFilter(expiryStatusFilter === "WARNING" ? "ALL" : "WARNING")}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: "pointer",
-            border: expiryStatusFilter === "WARNING" ? "2px solid #ca8a04" : undefined,
-            background: expiryStatusFilter === "WARNING" ? "#fefce8" : undefined,
-          }}
+          className="country-design-metric"
+          onClick={() => { setExpiryStatusFilter(expiryStatusFilter === "WARNING" ? "ALL" : "WARNING"); setPage(1); }}
+          style={{ cursor: "pointer", border: expiryStatusFilter === "WARNING" ? "2px solid #eab308" : undefined }}
+          title="Click to filter Approaching Expiration"
         >
-          <div className="dashboard-metric-heading">
-            <span>WARNING (16 - 60 DAYS)</span>
+          <div>
+            <span>Warning (16 - 60 Days)</span>
             <Clock size={16} color="#eab308" />
           </div>
-          <b style={{ color: "#ca8a04" }}>{counts.warning}</b>
+          <b style={{ color: counts.warning > 0 ? "#ca8a04" : undefined }}>{counts.warning}</b>
           <p>Approaching expiration threshold</p>
         </div>
 
         <div
-          className="dashboard-kpi-card"
-          onClick={() => setExpiryStatusFilter(expiryStatusFilter === "SAFE" ? "ALL" : "SAFE")}
-          role="button"
-          tabIndex={0}
-          style={{
-            cursor: "pointer",
-            border: expiryStatusFilter === "SAFE" ? "2px solid #16a34a" : undefined,
-            background: expiryStatusFilter === "SAFE" ? "#f0fdf4" : undefined,
-          }}
+          className="country-design-metric"
+          onClick={() => { setExpiryStatusFilter(expiryStatusFilter === "SAFE" ? "ALL" : "SAFE"); setPage(1); }}
+          style={{ cursor: "pointer", border: expiryStatusFilter === "SAFE" ? "2px solid #16a34a" : undefined }}
+          title="Click to filter Safe & Valid"
         >
-          <div className="dashboard-metric-heading">
-            <span>SAFE &amp; VALID (&gt; 60 DAYS)</span>
+          <div>
+            <span>Safe &amp; Valid (&gt; 60 Days)</span>
             <CheckCircle2 size={16} color="#16a34a" />
           </div>
-          <b style={{ color: "#16a34a" }}>{counts.safe}</b>
+          <b style={{ color: counts.safe > 0 ? "#16a34a" : undefined }}>{counts.safe}</b>
           <p>Valid for embassy &amp; flight deployment</p>
         </div>
-      </section>
+      </div>
 
-      {/* Expiry Table Section */}
-      <section className="dashboard-activity-section" aria-label="Monitored expiration table">
-        <div className="dashboard-activity-toolbar">
-          <div className="dashboard-active-view-header">
-            <div className="dashboard-view-title">
-              <CalendarClock size={18} color="#d97706" />
-              <span>Document Expiry Tracker</span>
-              <span className="dashboard-count-badge warning">
-                {filteredExpiryItems.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="dashboard-module-tools">
-            <label className="dashboard-search-field">
-              <DashboardIcon name="Search" />
+      {/* 4. Results Workspace matching Agents & Channel Partners */}
+      <div className="agents-results-panel country-design-workspace channel-partner-workspace">
+        <div className="country-design-filters channel-partner-toolbar">
+          <div className="channel-partner-filter-fields" style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+            <label className="country-design-search channel-partner-search" style={{ width: "340px" }}>
+              <Search size={13} />
               <input
+                type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search expiring docs, name..."
+                onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+                aria-label="Search monitored documents"
+                placeholder="Search candidate name, phone, passport, file..."
               />
+              {searchQuery && (
+                <button
+                  data-action-ui="ghost"
+                  data-action-size="icon"
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => { setSearchQuery(""); setPage(1); }}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </label>
 
-            <select
-              aria-label="Filter by expiration urgency"
-              value={expiryStatusFilter}
-              onChange={(e) => setExpiryStatusFilter(e.target.value)}
-              className="portal-select-filter"
-            >
-              <option value="ALL">All Deadlines ({allItems.length})</option>
-              <option value="EXPIRED">Expired ({counts.expired})</option>
-              <option value="CRITICAL">Critical &lt; 15d ({counts.critical})</option>
-              <option value="WARNING">Warning (16-60d) ({counts.warning})</option>
-              <option value="SAFE">Safe / Valid ({counts.safe})</option>
-            </select>
+            <label className="country-design-select">
+              <select
+                aria-label="Filter by deadline urgency"
+                value={expiryStatusFilter}
+                onChange={(e) => { setExpiryStatusFilter(e.target.value); setPage(1); }}
+              >
+                <option value="ALL">All Deadlines ({allItems.length})</option>
+                <option value="EXPIRED">Expired ({counts.expired})</option>
+                <option value="CRITICAL">Critical &lt; 15d ({counts.critical})</option>
+                <option value="WARNING">Warning (16–60d) ({counts.warning})</option>
+                <option value="SAFE">Safe / Valid ({counts.safe})</option>
+              </select>
+              <ChevronDown size={12} aria-hidden="true" />
+            </label>
 
-            <select
-              aria-label="Filter by document type"
-              value={expiryDocTypeFilter}
-              onChange={(e) => setExpiryDocTypeFilter(e.target.value)}
-              className="portal-select-filter"
-            >
-              <option value="ALL">All Documents</option>
-              <option value="Passport">Passport</option>
-              <option value="GAMCA Medical">GAMCA Medical</option>
-              <option value="Police Clearance (PCC)">Police PCC</option>
-              <option value="Stamped Visa">Stamped Visa</option>
-            </select>
+            <label className="country-design-select">
+              <select
+                aria-label="Filter by document type"
+                value={expiryDocTypeFilter}
+                onChange={(e) => { setExpiryDocTypeFilter(e.target.value); setPage(1); }}
+              >
+                <option value="ALL">All Documents</option>
+                <option value="Passport">Passport</option>
+                <option value="GAMCA Medical">GAMCA Medical</option>
+                <option value="Police Clearance (PCC)">Police Clearance (PCC)</option>
+                <option value="Stamped Visa">Stamped Visa</option>
+              </select>
+              <ChevronDown size={12} aria-hidden="true" />
+            </label>
+          </div>
+
+          <label className="country-design-page-size">
+            Per Page:
+            <span className="country-design-select">
+              <select
+                aria-label="Items per page"
+                value={pageSize}
+                onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+              >
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+              </select>
+              <ChevronDown size={12} aria-hidden="true" />
+            </span>
+          </label>
+        </div>
+
+        {/* Count Header */}
+        <div className="country-design-count">
+          <span>Showing {filteredExpiryItems.length ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, filteredExpiryItems.length)} of {filteredExpiryItems.length} Monitored Documents</span>
+          <div className="expiry-result-summary" aria-label="Document deadline summary">
+            <span className="expiry-summary-expired">{counts.expired} Expired</span>
+            <span className="expiry-summary-critical">{counts.critical} Critical</span>
+            <span className="expiry-summary-warning">{counts.warning} Approaching</span>
+            <span className="expiry-summary-valid">{counts.safe} Valid</span>
           </div>
         </div>
 
-        <div id="dashboard-activity-panel" role="tabpanel">
-          <div className="desktop-dashboard-table dashboard-leads-table">
-            <table>
-              <thead>
+        {/* Expiry Table matching Agents & Channel Partners */}
+        <div className="desktop-agents-table country-design-table channel-partner-table" style={{ width: "100%", overflowX: "auto" }}>
+          <table style={{ width: "100%", minWidth: "1280px", borderCollapse: "collapse" }}>
+            <thead>
+              <tr>
+                <th style={{ width: "50px", textAlign: "center" }}>SL</th>
+                <th style={{ minWidth: "260px" }}>Candidate &amp; Contact</th>
+                <th style={{ minWidth: "180px" }}>Document Type &amp; Ref</th>
+                <th style={{ width: "150px" }}>Expiration Date</th>
+                <th style={{ width: "160px" }}>Validity Status</th>
+                <th style={{ minWidth: "240px" }}>Action Required</th>
+                <th style={{ width: "120px", textAlign: "right" }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {isLoading ? (
                 <tr>
-                  <th style={{ width: "48px", minWidth: "48px", textAlign: "center" }}>SL</th>
-                  <th style={{ minWidth: "240px" }}>CANDIDATE &amp; CONTACT</th>
-                  <th style={{ minWidth: "180px" }}>DOCUMENT TYPE &amp; REF</th>
-                  <th style={{ minWidth: "150px" }}>EXPIRATION DATE</th>
-                  <th style={{ minWidth: "150px" }}>VALIDITY STATUS</th>
-                  <th style={{ minWidth: "220px" }}>ACTION REQUIRED</th>
-                  <th style={{ minWidth: "140px", width: "140px", textAlign: "right" }}>ACTIONS</th>
+                  <td colSpan={7} className="channel-partner-empty">
+                    Loading monitored document expiration items…
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {isLoading ? (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
-                      Loading monitored document expiration items…
-                    </td>
-                  </tr>
-                ) : isError ? (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "40px", textAlign: "center", color: "#dc2626" }}>
-                      Failed to load expiration tracker data.{" "}
-                      <button
-                        type="button"
-                        onClick={() => refetch()}
-                        style={{
-                          marginLeft: "8px",
-                          padding: "4px 10px",
-                          fontSize: "12px",
-                          borderRadius: "6px",
-                          border: "1px solid #dc2626",
-                          background: "#fff",
-                          cursor: "pointer",
-                          color: "#dc2626",
-                        }}
-                      >
-                        Retry
-                      </button>
-                    </td>
-                  </tr>
-                ) : filteredExpiryItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "60px 20px", textAlign: "center", color: "#64748b" }}>
-                      <div style={{ display: "grid", placeItems: "center", gap: "8px" }}>
-                        <CheckCircle2 size={32} color="#16a34a" />
-                        <b style={{ fontSize: "14px", color: "#0f172a" }}>All document deadlines healthy!</b>
-                        <span style={{ fontSize: "12px" }}>No passports, GAMCA medical, or visas approaching expiration.</span>
-                      </div>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredExpiryItems.map((item, idx) => (
-                    <tr key={item.id}>
-                      <td style={{ color: "#64748b", fontWeight: 700, textAlign: "center", width: "48px", minWidth: "48px" }}>
-                        {idx + 1}
+              ) : isError ? (
+                <tr>
+                  <td colSpan={7} className="channel-partner-empty" style={{ color: "#dc2626" }}>
+                    Failed to load expiration tracker data.{" "}
+                    <button
+                      type="button"
+                      onClick={() => refetch()}
+                      style={{
+                        marginLeft: "8px",
+                        padding: "4px 10px",
+                        fontSize: "12px",
+                        borderRadius: "6px",
+                        border: "1px solid #dc2626",
+                        background: "#fff",
+                        cursor: "pointer",
+                        color: "#dc2626",
+                      }}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : filteredExpiryItems.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="channel-partner-empty">
+                    <div style={{ display: "grid", placeItems: "center", gap: "8px" }}>
+                      <CheckCircle2 size={32} color="#16a34a" />
+                      <b style={{ fontSize: "14px", color: "#1d1d1f" }}>All document deadlines healthy!</b>
+                      <span style={{ fontSize: "12px" }}>No passports, GAMCA medical, or visas approaching expiration.</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                paginatedItems.map((item, idx) => {
+                  const tone = ["blue", "purple", "orange", "green"][idx % 4];
+                  return (
+                    <tr key={item.id} className={`channel-partner-row tone-${tone}`}>
+                      <td className="channel-partner-serial" style={{ textAlign: "center" }}>
+                        {(page - 1) * pageSize + idx + 1}
                       </td>
 
                       {/* Candidate & Contact */}
-                      <td style={{ minWidth: "240px" }}>
-                        <div className="dashboard-candidate-identity">
-                          <Link href={`/file/${item.fileId}`} className="dashboard-candidate-avatar">
+                      <td>
+                        <div className="channel-partner-identity">
+                          <div className="channel-partner-avatar">
                             {item.fullName.slice(0, 2).toUpperCase()}
-                          </Link>
+                          </div>
                           <div>
-                            <Link href={`/file/${item.fileId}`} style={{ textDecoration: "none", color: "inherit" }}>
-                              <b>{item.fullName}</b>
-                            </Link>
+                            <Link href={`/file/${item.fileId}`}>{item.fullName}</Link>
                             <small>
                               <span>{item.fileNo}</span> • <Phone size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {item.phone}
                             </small>
@@ -354,26 +377,31 @@ export function ExpiryTrackerPage() {
                       </td>
 
                       {/* Document Type & Ref */}
-                      <td style={{ minWidth: "180px" }}>
-                        <div style={{ fontWeight: 600, color: "#0f172a" }}>{item.docType}</div>
-                        <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#64748b" }}>{item.docRef}</span>
+                      <td>
+                        <div style={{ fontWeight: 600, color: "#1d1d1f", fontSize: "12px" }}>{item.docType}</div>
+                        <small style={{ color: "#6b6b73", fontSize: "11px" }}>{item.docRef}</small>
                       </td>
 
                       {/* Expiration Date */}
-                      <td style={{ minWidth: "150px" }}>
-                        <b style={{ color: "#0f172a" }}>{formatDate(item.expiryDate)}</b>
+                      <td>
+                        <span style={{ fontWeight: 600, color: "#1d1d1f", fontSize: "12px" }}>
+                          {formatDate(item.expiryDate)}
+                        </span>
                       </td>
 
                       {/* Validity Status */}
-                      <td style={{ minWidth: "150px" }}>
+                      <td>
                         <span
-                          className={`badge ${
-                            item.urgency === "CRITICAL" || item.urgency === "EXPIRED"
-                              ? "overdue"
+                          className="channel-partner-status"
+                          style={
+                            item.urgency === "EXPIRED"
+                              ? { background: "#fff0f0", color: "#ff3b30" }
+                              : item.urgency === "CRITICAL"
+                              ? { background: "#fffbeb", color: "#d97706" }
                               : item.urgency === "WARNING"
-                              ? "attention"
-                              : "on-track"
-                          }`}
+                              ? { background: "#fefce8", color: "#ca8a04" }
+                              : { background: "#e5f8eb", color: "#34c759" }
+                          }
                         >
                           {item.daysLeft < 0
                             ? `Expired ${Math.abs(item.daysLeft)}d ago`
@@ -382,29 +410,63 @@ export function ExpiryTrackerPage() {
                       </td>
 
                       {/* Action Required */}
-                      <td style={{ minWidth: "220px" }}>
-                        <span style={{ fontSize: "12px", color: "#475569" }}>
+                      <td>
+                        <span style={{ fontSize: "12px", color: "#6b6b73", lineHeight: 1.4 }}>
                           {item.actionRequired}
                         </span>
                       </td>
 
                       {/* Actions */}
-                      <td style={{ minWidth: "140px", textAlign: "right" }}>
-                        <Link href={`/file/${item.fileId}`} className="dashboard-profile-link primary">
-                          <FileText size={12} style={{ marginRight: "4px" }} /> Dossier →
-                        </Link>
+                      <td style={{ textAlign: "right" }}>
+                        <div className="channel-partner-row-actions" style={{ justifyContent: "flex-end" }}>
+                          <Link
+                            data-action-ui="secondary"
+                            data-action-size="compact"
+                            href={`/file/${item.fileId}`}
+                            className="channel-partner-profile"
+                          >
+                            <FileText size={12} style={{ marginRight: "4px" }} /> Dossier →
+                          </Link>
+                        </div>
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-            <div className="dashboard-table-summary">
-              Showing {filteredExpiryItems.length} of {allItems.length} monitored document expiration items
-            </div>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination footer matching Agents & Channel Partners */}
+        <div className="country-design-pagination">
+          <span>
+            Showing {filteredExpiryItems.length ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, filteredExpiryItems.length)} of {filteredExpiryItems.length} Total Monitored Documents
+          </span>
+          <div>
+            <button
+              data-action-ui="neutral"
+              data-action-size="normal"
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              ← Previous
+            </button>
+            <span className="country-design-page-indicator">
+              Page {page} of {totalPages}
+            </span>
+            <button
+              data-action-ui="neutral"
+              data-action-size="normal"
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next →
+            </button>
           </div>
         </div>
-      </section>
+      </div>
     </div>
   );
 }

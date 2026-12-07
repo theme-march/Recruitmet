@@ -2,12 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { requirePermission, requireSuperAdmin } from "@/lib/authorization";
+import { requirePermission, requireSuperAdmin, assertCanModifyRecord } from "@/lib/authorization";
 import { getSession } from "@/lib/session";
 import { createLead, convertLead } from "@/features/leads/service";
 import { leadCreateSchema } from "@/features/leads/schemas";
 import type { z } from "zod";
 import type { ServerActionResult } from "./files";
+import { safeActionError } from "./safe-error";
 
 /**
  * Server Action: Create / Register a new work call / lead
@@ -93,6 +94,8 @@ export async function updateLeadStatusAction(
     if (!lead) {
       return { success: false, error: "Lead record not found." };
     }
+    // Assigned leads can only be changed by their officer or a Super Admin; unassigned leads stay open.
+    if (lead.assignedToId) assertCanModifyRecord(session, lead, "lead");
 
     const updated = await prisma.workCall.update({
       where: { id: leadId },
@@ -112,7 +115,6 @@ export async function updateLeadStatusAction(
       message: `Lead status updated to "${status}".`,
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update lead";
-    return { success: false, error: message };
+    return { success: false, error: safeActionError(err, "Failed to update lead") };
   }
 }

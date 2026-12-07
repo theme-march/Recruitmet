@@ -1,4 +1,5 @@
 "use client";
+import { safeUrl } from "./safe-url";
 
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -127,7 +128,7 @@ function ResourceLink({ row }: { row: TutorialRow }) {
 
   return (
     <a data-action-ui="secondary" data-action-size="normal"
-      href={row.resourceUrl}
+      href={safeUrl(row.resourceUrl) ?? "#"}
       target="_blank"
       rel="noopener noreferrer"
       className="country-design-dossier management-resource-link"

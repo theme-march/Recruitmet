@@ -1,3 +1,4 @@
+import { ledgerTotals } from "@/lib/payment-calculations";
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
@@ -74,13 +75,13 @@ export async function reportSummary(input: ReportSummaryInput, session: Session)
   ] = await Promise.all([
     prisma.candidate.count({ where: candidateWhere }),
     prisma.processingFile.count({ where: fileWhere }),
-    prisma.payment.aggregate({
+    prisma.payment.findMany({
       where: {
         file: fileWhere,
+        status: { in: ["PAID", "PARTIAL", "REFUNDED"] }, currency: "BDT",
         ...(input.from || input.to ? { createdAt: date } : {}),
       },
-      _sum: { amount: true },
-      _count: { _all: true },
+      select: { amount: true, status: true, refunds: { select: { amount: true, status: true } } },
     }),
     prisma.flight.count({
       where: input.from || input.to ? { departureAt: date } : {},
@@ -119,8 +120,10 @@ export async function reportSummary(input: ReportSummaryInput, session: Session)
     totals: {
       candidates,
       files,
-      paymentTransactions: payments._count._all,
-      paymentAmount: Number(payments._sum.amount ?? 0),
+      paymentTransactions: payments.length,
+      paymentAmount: ledgerTotals(payments).grossPaid,
+      paymentRefunded: ledgerTotals(payments).refunded,
+      paymentNet: ledgerTotals(payments).netPaid,
       flights,
       calls,
       interviews,

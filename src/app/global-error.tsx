@@ -10,7 +10,11 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
-    console.error("Critical Global Error:", error);
+    // Hook point: a monitoring SDK can listen for this event (window "app:error"). Production logs only non-sensitive context.
+    const detail = { scope: "global", digest: error.digest, name: error.name, message: error.message };
+    window.dispatchEvent(new CustomEvent("app:error", { detail }));
+    if (process.env.NODE_ENV === "production") console.error("[app-error]", detail.scope, error.digest ?? "no-digest");
+    else console.error("[app-error]", detail.scope, error);
   }, [error]);
 
   return (

@@ -5,6 +5,7 @@ import { getSession } from "@/lib/session";
 import { can } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { parsePagination, pageResult } from "@/lib/pagination";
+import { visibleNotificationsWhere } from "@/features/notifications/visibility";
 import { sendNotification } from "@/features/notifications/service";
 
 const schema = z.object({
@@ -26,16 +27,17 @@ async function GETHandler(request: Request) {
     }
 
     const p = parsePagination(request.url);
+    const unreadOnly = new URL(request.url).searchParams.get("unread") === "1";
+    const visible = visibleNotificationsWhere(session);
     const where = {
-      recipient: session.userId,
-      ...(p.q
-        ? {
-            OR: [{ title: { contains: p.q } }, { message: { contains: p.q } }],
-          }
-        : {}),
+      AND: [
+        visible,
+        ...(unreadOnly ? [{ readAt: null }] : []),
+        ...(p.q ? [{ OR: [{ title: { contains: p.q } }, { message: { contains: p.q } }] }] : []),
+      ],
     };
 
-    const [data, total] = await Promise.all([
+    const [data, total, unreadCount] = await Promise.all([
       prisma.notification.findMany({
         where,
         skip: p.skip,
@@ -43,9 +45,10 @@ async function GETHandler(request: Request) {
         orderBy: { createdAt: "desc" },
       }),
       prisma.notification.count({ where }),
+      prisma.notification.count({ where: { AND: [visible, { readAt: null }] } }),
     ]);
 
-    return Response.json(pageResult(data, total, p.page, p.pageSize));
+    return Response.json({ ...pageResult(data, total, p.page, p.pageSize), unreadCount });
   } catch (error) {
     return errorResponse(error);
   }

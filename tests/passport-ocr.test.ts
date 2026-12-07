@@ -119,7 +119,7 @@ test("VIZ parser extracts bilingual and English passport fields accurately", () 
   assert.equal(parsed.fatherName, "OBAIDUR RAHAMAN");
   assert.equal(parsed.motherName, "SHAFIYA BEGUM");
   assert.equal(parsed.nid, "4501736467");
-  assert.equal(parsed.phone, "+8801792368905");
+  assert.equal(parsed.phone, "01792368905");
   assert.ok(parsed.address.includes("MADARIPUR"));
 });
 
@@ -271,7 +271,7 @@ test("VIZ parser extracts multi-line Mother's Name, Place of Birth and Permanent
     parsed.address.includes("DURGABORDI") &&
     parsed.address.includes("MADARIPUR")
   );
-  assert.equal(parsed.phone, "+8801732368105");
+  assert.equal(parsed.phone, "01732368105");
 });
 
 test("VIZ parser handles realistic OCR distortions (Fathers Namo, Spouses Name, noise suffixes, weak Given Name line)", () => {
@@ -300,7 +300,7 @@ test("VIZ parser handles realistic OCR distortions (Fathers Namo, Spouses Name, 
   assert.equal(parsed.givenName, "ROBIN");
   assert.equal(parsed.fatherName, "OBAIDUR RAHAMAN");
   assert.equal(parsed.motherName, "NASRIN BEGUM");
-  assert.equal(parsed.spouseName, "SIMAKHANAM");
+  assert.equal(parsed.spouseName, "SIMA KHANAM");
   assert.equal(parsed.placeOfBirth, "DHAKA");
   assert.ok(parsed.address.includes("09 NO WARD BEPARI BARI"));
   assert.ok(parsed.address.includes("MADARIPUR"));

@@ -1,3 +1,4 @@
+import { PaymentStatus } from "@prisma/client";
 import { withApiAccess } from "@/lib/api-access";
 import { paymentScope } from "@/lib/data-scope";
 import { prisma } from "@/lib/prisma";
@@ -21,10 +22,13 @@ async function GETHandler(request: Request) {
     const p = parsePagination(request.url);
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
+    if (status && !Object.values(PaymentStatus).includes(status as PaymentStatus)) {
+      throw new AppError("VALIDATION_ERROR", "Invalid payment status.", 422);
+    }
 
     const where = {
       AND: [paymentScope(session)],
-      ...(status ? { status: status as never } : {}),
+      ...(status ? { status: status as PaymentStatus } : {}),
       ...(p.q
         ? {
             OR: [
@@ -71,7 +75,7 @@ async function POSTHandler(request: Request) {
       throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
     }
 
-    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
+    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || "";
     const payment = await collectPayment(
       paymentCreateSchema.parse(await request.json()),
       idempotencyKey,

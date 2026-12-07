@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 
 const BACKUP_DIR = path.join(process.cwd(), "storage", "backups");
@@ -26,9 +27,30 @@ export interface DatabaseStats {
 
 export function ensureBackupDir(): string {
   if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
   }
+  try { fs.chmodSync(BACKUP_DIR, 0o700); } catch { /* best effort (e.g. unsupported filesystem) */ }
   return BACKUP_DIR;
+}
+
+const ENCRYPTION_MAGIC = Buffer.from("ORBITENC1");
+
+/**
+ * Writes a backup with owner-only permissions. When BACKUP_ENCRYPTION_KEY is set the file is AES-256-GCM
+ * encrypted: layout = magic(9) | salt(16) | iv(12) | authTag(16) | ciphertext, key = scrypt(env key, salt).
+ */
+function writeBackupFile(filePath: string, content: string) {
+  const secret = process.env.BACKUP_ENCRYPTION_KEY;
+  let data: string | Buffer = content;
+  if (secret) {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", scryptSync(secret, salt, 32), iv);
+    const body = Buffer.concat([cipher.update(content, "utf8"), cipher.final()]);
+    data = Buffer.concat([ENCRYPTION_MAGIC, salt, iv, cipher.getAuthTag(), body]);
+  }
+  fs.writeFileSync(filePath, data, { mode: 0o600 });
+  try { fs.chmodSync(filePath, 0o600); } catch { /* best effort */ }
 }
 
 export function formatBytes(bytes: number): string {
@@ -43,6 +65,7 @@ export function escapeSqlValue(val: any): string {
   if (val === null || val === undefined) return "NULL";
   if (typeof val === "boolean") return val ? "1" : "0";
   if (typeof val === "number") return isFinite(val) ? String(val) : "NULL";
+  if (typeof val === "bigint") return val.toString();
   if (val instanceof Date) {
     return `'${val.toISOString().slice(0, 23).replace("T", " ")}'`;
   }
@@ -62,6 +85,18 @@ export function escapeSqlValue(val: any): string {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r");
   return `'${str}'`;
+}
+
+async function recordLastBackup(isoTime: string, now: Date): Promise<void> {
+  try {
+    await prisma.systemSetting.upsert({
+      where: { group_key: { group: "GENERAL", key: "LAST_BACKUP_AT" } },
+      update: { value: isoTime, updatedAt: now },
+      create: { group: "GENERAL", key: "LAST_BACKUP_AT", value: isoTime, updatedBy: "SYSTEM" },
+    });
+  } catch (err) {
+    console.warn("[database-backup] Could not update LAST_BACKUP_AT:", err);
+  }
 }
 
 /**
@@ -122,34 +157,21 @@ export async function generateDatabaseSqlBackup(options: { type?: "manual" | "au
         output += `\n`;
       }
     } catch (err: any) {
-      console.warn(`[database-backup] Warning dumping table ${table}:`, err?.message || err);
-      output += `-- Error backing up table ${table}: ${err?.message || "Unknown error"}\n\n`;
+      // A partial backup must never be reported as a success.
+      console.error(`[database-backup] Failed dumping table ${table}:`, err?.message || err);
+      throw new Error(`Backup failed: could not back up table "${table}".`);
     }
   }
 
   output += `SET FOREIGN_KEY_CHECKS = 1;\n`;
   output += `-- Backup successfully completed (${totalRows} records dumped) --\n`;
 
-  fs.writeFileSync(filePath, output, "utf8");
+  writeBackupFile(filePath, output);
 
   const stat = fs.statSync(filePath);
   const isoTime = now.toISOString();
 
-  // Update LAST_BACKUP_AT in SystemSetting
-  try {
-    await prisma.systemSetting.upsert({
-      where: { group_key: { group: "GENERAL", key: "LAST_BACKUP_AT" } },
-      update: { value: isoTime, updatedAt: now },
-      create: {
-        group: "GENERAL",
-        key: "LAST_BACKUP_AT",
-        value: isoTime,
-        updatedBy: "SYSTEM",
-      },
-    });
-  } catch (err) {
-    console.warn("[database-backup] Could not update LAST_BACKUP_AT:", err);
-  }
+  await recordLastBackup(isoTime, now);
 
   // Enforce Retention Policy
   await pruneOldBackups();
@@ -188,8 +210,9 @@ export async function generateDatabaseJsonBackup(options: { type?: "manual" | "a
       const rows: Array<Record<string, any>> = await prisma.$queryRawUnsafe(`SELECT * FROM \`${table}\``);
       dataDump[table] = rows;
       totalRows += rows.length;
-    } catch {
-      dataDump[table] = [];
+    } catch (err: any) {
+      console.error(`[database-backup] Failed dumping table ${table}:`, err?.message || err);
+      throw new Error(`Backup failed: could not back up table "${table}".`);
     }
   }
 
@@ -205,11 +228,12 @@ export async function generateDatabaseJsonBackup(options: { type?: "manual" | "a
     tables: dataDump,
   };
 
-  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+  writeBackupFile(filePath, JSON.stringify(payload, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
 
   const stat = fs.statSync(filePath);
   const isoTime = now.toISOString();
 
+  await recordLastBackup(isoTime, now);
   await pruneOldBackups();
 
   return {
@@ -351,7 +375,11 @@ export async function pruneOldBackups(): Promise<void> {
 /**
  * Check if automated backup should run, and trigger if due
  */
+let autoBackupInFlight = false;
+
 export async function checkAndRunAutoBackup(): Promise<boolean> {
+  if (autoBackupInFlight) return false;
+  autoBackupInFlight = true;
   try {
     const rows = await prisma.systemSetting.findMany({
       where: {
@@ -389,5 +417,7 @@ export async function checkAndRunAutoBackup(): Promise<boolean> {
   } catch (err) {
     console.warn("[database-backup] Auto backup check error:", err);
     return false;
+  } finally {
+    autoBackupInFlight = false;
   }
 }

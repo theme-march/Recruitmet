@@ -142,6 +142,10 @@ export default function Login() {
     <div className={styles.page}>
       <div className={styles.container}>
         <form className={styles.form} onSubmit={submit}>
+          <div className={styles.brand}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.png" alt="" className={styles.logo} />
+          </div>
           <span className={styles.welcome}>OFFICE LOGIN</span>
           <h1 className={styles.title}>Sign in to ORBIT</h1>
           <p className={styles.subtitle}>Enter your staff credentials to access your permitted work.</p>

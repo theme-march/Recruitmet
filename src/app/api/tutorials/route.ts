@@ -7,7 +7,7 @@ import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 
-const schema = z.object({ categoryCode: z.string().min(2), title: z.string().min(2), description: z.string().max(2000).optional(), type: z.string().min(2), resourceUrl: z.url(), audience: z.string().optional(), language: z.string().default("Bangla"), durationMin: z.coerce.number().int().positive().optional() });
+const schema = z.object({ categoryCode: z.string().min(2), title: z.string().min(2), description: z.string().max(2000).optional(), type: z.string().min(2), resourceUrl: z.url().refine((u) => { try { return ["http:", "https:"].includes(new URL(u).protocol); } catch { return false; } }, "Resource URL must start with http:// or https://"), audience: z.string().optional(), language: z.string().default("Bangla"), durationMin: z.coerce.number().int().positive().optional() });
 
 async function GETHandler(request: Request) {
   try {

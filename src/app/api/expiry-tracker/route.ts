@@ -1,10 +1,11 @@
+import { withApiAccess } from "@/lib/api-access";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { officeScope } from "@/lib/authorization";
 import { toAppRole } from "@/lib/roles";
 import { NextResponse } from "next/server";
 
-export async function GET(req: Request) {
+async function GETHandler(req: Request) {
   try {
     const session = await getSession();
     if (!session) {
@@ -313,3 +314,5 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Failed to load expiry data" }, { status: 500 });
   }
 }
+
+export const GET = withApiAccess("expiry-tracker", GETHandler);

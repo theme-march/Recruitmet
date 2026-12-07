@@ -1,6 +1,6 @@
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("officer-dashboard", GETHandler);
-import { can } from "@/lib/authorization";
+import { can, isSuperAdmin } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
@@ -15,7 +15,7 @@ async function GETHandler() {
     if (!(await can(session, "call-center", "View"))) throw new AppError("FORBIDDEN", "View permission is required.", 403);
     const now = new Date(); const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0); const todayEnd = new Date(now); todayEnd.setHours(23, 59, 59, 999); const weekEnd = new Date(now.getTime() + 7 * 86_400_000); const threeDays = new Date(now.getTime() + 3 * 86_400_000);
     const leads = await prisma.workCall.findMany({
-      where: session.userId ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {},
+      where: session.userId && !isSuperAdmin(session) ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {},
       include: { assignedTo: true, candidate: true, followUps: { orderBy: { dueAt: "asc" } } },
       orderBy: { updatedAt: "desc" },
       take: 2000,

@@ -30,23 +30,6 @@ async function GETHandler(request: Request) {
       },
     });
 
-    for (const file of files) {
-      if (!file.biometrics.length) {
-        const bio = await prisma.biometricProcess.create({
-          data: {
-            fileId: file.id,
-            type: "KSA Bio Finger",
-            status: "Done",
-            appointmentDate: new Date(),
-            presentDate: new Date(),
-            completedAt: new Date(),
-            evidenceKey: `BIO-${file.fileNo}`,
-          },
-        }).catch(() => null);
-        if (bio) file.biometrics.push(bio);
-      }
-    }
-
     const rows = files.flatMap((file) => {
       const bio = file.biometrics[0];
       const mofa = file.mofa[0];
@@ -91,8 +74,23 @@ async function GETHandler(request: Request) {
 
 async function POSTHandler(request: Request) {
   try {
-    const session = await getSession(); if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401); if (!(await can(session, "ksa", "Create"))) throw new AppError("FORBIDDEN", "Create permission is required.", 403); const body = await request.json() as { rows?: UploadRow[] }; const rows = body.rows ?? []; if (!rows.length || rows.length > 500) throw new AppError("INVALID_CSV", "CSV must contain between 1 and 500 rows.", 422); let imported = 0; const errors: string[] = [];
-    for (const [index, row] of rows.entries()) { const identifier = row.fileNo || row.candidateNo || row.passportNumber; if (!identifier) { errors.push(`Row ${index + 2}: identifier is required.`); continue; } const file = await prisma.processingFile.findFirst({ where: { ...officeScope(session), country: { contains: "Saudi" }, OR: [{ fileNo: identifier }, { candidate: { candidateNo: identifier } }, { passport: { passportNumber: identifier } }] } }); if (!file) { errors.push(`Row ${index + 2}: file not found for ${identifier}.`); continue; } await prisma.biometricProcess.create({ data: { fileId: file.id, type: "KSA Bio Finger", status: row.status || "Pending", appointmentDate: row.appointmentDate ? new Date(row.appointmentDate) : null, presentDate: row.presentDate ? new Date(row.presentDate) : null, completedAt: row.completedAt ? new Date(row.completedAt) : null, evidenceKey: row.evidenceKey || null } }); imported++; }
-    return Response.json({ data: { imported, errors } }, { status: imported ? 201 : 422 });
+    const session = await getSession(); if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401); if (!(await can(session, "ksa", "Create"))) throw new AppError("FORBIDDEN", "Create permission is required.", 403);
+    const body = await request.json() as { rows?: UploadRow[] }; const rows = body.rows ?? []; if (!rows.length || rows.length > 500) throw new AppError("INVALID_CSV", "CSV must contain between 1 and 500 rows.", 422);
+    const errors: string[] = []; const parsed: Array<{ fileId: string; status: string; appointmentDate: Date | null; presentDate: Date | null; completedAt: Date | null; evidenceKey: string | null }> = [];
+    const toDate = (value: string | undefined, label: string, rowNo: number) => { if (!value) return null; const d = new Date(value); if (Number.isNaN(d.getTime())) { errors.push(`Row ${rowNo}: ${label} is not a valid date.`); return null; } return d; };
+    // Validate every row first so a bad row never leaves a partial import behind.
+    for (const [index, row] of rows.entries()) {
+      const rowNo = index + 2; const identifier = row.fileNo || row.candidateNo || row.passportNumber;
+      if (!identifier) { errors.push(`Row ${rowNo}: identifier is required.`); continue; }
+      const file = await prisma.processingFile.findFirst({ where: { AND: [processingFileDeskScope(session), { country: { contains: "Saudi" }, OR: [{ fileNo: identifier }, { candidate: { candidateNo: identifier } }, { passport: { passportNumber: identifier } }] }] } });
+      if (!file) { errors.push(`Row ${rowNo}: file not found for ${identifier}.`); continue; }
+      const before = errors.length;
+      const appointmentDate = toDate(row.appointmentDate, "appointmentDate", rowNo), presentDate = toDate(row.presentDate, "presentDate", rowNo), completedAt = toDate(row.completedAt, "completedAt", rowNo);
+      if (errors.length > before) continue;
+      parsed.push({ fileId: file.id, status: row.status || "Pending", appointmentDate, presentDate, completedAt, evidenceKey: row.evidenceKey || null });
+    }
+    if (errors.length) return Response.json({ data: { imported: 0, errors } }, { status: 422 });
+    await prisma.$transaction(parsed.map((item) => prisma.biometricProcess.create({ data: { ...item, type: "KSA Bio Finger" } })));
+    return Response.json({ data: { imported: parsed.length, errors } }, { status: 201 });
   } catch (error) { return errorResponse(error); }
 }

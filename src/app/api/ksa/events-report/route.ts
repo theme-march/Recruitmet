@@ -4,6 +4,7 @@ import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { isActiveHoldStatus, isHoldType, isReturnType } from "@/features/exceptions/constants";
 import { workflowCountry, workflowCountryWhere, workflowModule } from "@/lib/workflow-country";
 
 const DAY = 86_400_000;
@@ -63,16 +64,16 @@ async function GETHandler(request: Request) {
       ["MANPOWER PENDING", files.filter((file) => !file.manpower.length || file.manpower.some((item) => /pending|submit/i.test(item.status))).length],
       ["READY TO FLIGHT", files.filter((file) => /ready.*flight/i.test(file.currentStage)).length],
       ["FLIGHT SCHEDULED", files.filter((file) => file.flights.some((passenger) => !passenger.flown)).length],
-      ["HOLD FILE", files.filter((file) => file.holds.some((hold) => hold.type === "HOLD" && !/release|closed/i.test(hold.status))).length],
-      ["RETURN FILE", files.filter((file) => file.holds.some((hold) => hold.type === "RETURN")).length],
+      ["HOLD FILE", files.filter((file) => file.holds.some((hold) => isHoldType(hold.type) && isActiveHoldStatus(hold.status))).length],
+      ["RETURN FILE", files.filter((file) => file.holds.some((hold) => isReturnType(hold.type))).length],
     ] as Array<[string, number]>;
     const stageCount = (stage: string) => files.reduce((sum, file) => sum + file.workflowEvents.filter((event) => event.stage === stage && inRange(event.createdAt)).length, 0);
     const dailyEvents = [
       ["PASSPORT ENTRY", files.filter((file) => inRange(file.passport?.createdAt)).length],
-      ["PASSPORT HOLD", files.reduce((sum, file) => sum + file.holds.filter((hold) => hold.type === "HOLD" && /passport/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
-      ["PASSPORT RETURN", files.reduce((sum, file) => sum + file.holds.filter((hold) => hold.type === "RETURN" && /passport/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
+      ["PASSPORT HOLD", files.reduce((sum, file) => sum + file.holds.filter((hold) => isHoldType(hold.type) && /passport/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
+      ["PASSPORT RETURN", files.reduce((sum, file) => sum + file.holds.filter((hold) => isReturnType(hold.type) && /passport/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
       ["INTERVIEW IN", stageCount("Interview")],
-      ["INTERVIEW RTN", files.reduce((sum, file) => sum + file.holds.filter((hold) => hold.type === "RETURN" && /interview/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
+      ["INTERVIEW RTN", files.reduce((sum, file) => sum + file.holds.filter((hold) => isReturnType(hold.type) && /interview/i.test(hold.previousStage) && inRange(hold.actionDate)).length, 0)],
       ["MEDICAL DONE", files.filter((file) => file.medical.some((medical) => inRange(medical.reportDate))).length],
       ["MEDICAL PENDING", files.filter((file) => file.currentStage === "Medical" && !file.medical.some((medical) => inRange(medical.reportDate))).length],
       ["MEDICAL FIT", files.filter((file) => file.medical.some((medical) => /fit/i.test(medical.result) && inRange(medical.reportDate ?? medical.updatedAt))).length],
@@ -86,7 +87,7 @@ async function GETHandler(request: Request) {
       ["MANPOWER", stageCount("Manpower")],
       ["READY TO FLIGHT", stageCount("Ready To Flight")],
       ["FLIGHT", stageCount("Flight")],
-      ["RETURN FILE", files.reduce((sum, file) => sum + file.holds.filter((hold) => hold.type === "RETURN" && inRange(hold.actionDate)).length, 0)],
+      ["RETURN FILE", files.reduce((sum, file) => sum + file.holds.filter((hold) => isReturnType(hold.type) && inRange(hold.actionDate)).length, 0)],
     ] as Array<[string, number]>;
     return Response.json({ data: {
       type,

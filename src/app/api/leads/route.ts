@@ -22,18 +22,19 @@ async function GETHandler(request: Request) {
     const roleName = session.user?.role?.name || "";
     const isSuper = roleName === "Super Administrator" || roleName === "SUPER_ADMIN" || toAppRole(roleName) === "SUPER_ADMIN";
 
-    const where: any = {
-      ...(p.q
-        ? {
-            OR: [
-              { leadNo: { contains: p.q } },
-              { fullName: { contains: p.q } },
-              { phone: { contains: p.q } },
-            ],
-          }
-        : {}),
-      ...(!isSuper ? { OR: [{ assignedToId: session.userId }, { assignedToId: null }] } : {}),
-    };
+    // Two separate OR groups must be combined with AND, otherwise the second OR overwrites the search filter.
+    const and: any[] = [];
+    if (p.q) {
+      and.push({
+        OR: [
+          { leadNo: { contains: p.q } },
+          { fullName: { contains: p.q } },
+          { phone: { contains: p.q } },
+        ],
+      });
+    }
+    if (!isSuper) and.push({ OR: [{ assignedToId: session.userId }, { assignedToId: null }] });
+    const where: any = and.length ? { AND: and } : {};
 
     const [data, total] = await Promise.all([
       prisma.workCall.findMany({

@@ -101,3 +101,19 @@
 @media(max-width:600px){.dubai-workflow-page>header h1{font-size:18px}.dubai-workflow-card{padding:18px 13px}.dubai-stage-filters{grid-template-columns:1fr}.dubai-stage-actions{display:grid;grid-template-columns:1fr 1fr}.dubai-stage-actions button:first-child{grid-column:1/-1}.dubai-stage-actions button{justify-content:center}.dubai-stage-table{margin-right:-13px;scrollbar-width:thin}}
 .tutorial-page header{margin-bottom:24px}.tutorial-page h1{margin:5px 0;font-size:24px}.tutorial-card{background:#fff;border-radius:14px;padding:28px;box-shadow:0 8px 24px #28344d0a}.tutorial-filters{display:grid;grid-template-columns:repeat(3,minmax(180px,1fr));gap:14px;max-width:900px}.tutorial-filters label{display:flex;flex-direction:column;gap:8px;color:#767b8d;font-weight:600}.tutorial-filters input,.tutorial-filters select{border:1px solid #dfe4ed;border-radius:8px;padding:12px;background:#fff}.tutorial-filters>div{grid-column:1/-1;display:flex;gap:10px}.tutorial-filters button{border:0;border-radius:7px;background:#47c98a;color:#fff;padding:11px 22px;font-weight:700}.tutorial-filters button:last-child{background:#f33d69}.tutorial-result{margin:18px 0;color:#8a8fa0}.tutorial-table{overflow:auto;border:1px solid #d7e1f1}.tutorial-table table{border-collapse:collapse;width:100%;min-width:620px}.tutorial-table th,.tutorial-table td{padding:12px;border-right:1px solid #d7e1f1;border-bottom:1px solid #d7e1f1;text-align:left;vertical-align:middle}.tutorial-resource{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#349af3}.tutorial-resource.drive svg{color:#42c982;fill:#42c982}.tutorial-resource.youtube svg{color:#fa6c91;fill:#fa6c91}
 @media(max-width:700px){.tutorial-card{padding:18px}.tutorial-filters{grid-template-columns:1fr}.tutorial-page h1{font-size:20px}.tutorial-table table{min-width:620px}}
+
+/* Global search dropdown: self-contained colours (the --card/--border/--text variables are only defined inside modals). */
+.global-search { position: relative; }
+.global-search:focus-within { border-color: #007aff; }
+.global-search input:focus, .global-search input:focus-visible { outline: none; box-shadow: none; }
+.global-search .search-results {
+  position: absolute; top: calc(100% + 6px); left: 0; right: auto; width: max(100%, 380px); max-width: min(520px, 92vw); max-height: 360px; overflow-y: auto;
+  background: #fff; border: 1px solid #e5e5ea; border-radius: 12px; z-index: 200; padding: 4px; box-sizing: border-box;
+}
+.global-search .search-results a {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border: 0; border-radius: 8px; text-decoration: none; color: #1d1d1f; background: transparent;
+}
+.global-search .search-results a:hover, .global-search .search-results a:focus-visible { background: #f5f5f7; outline: none; }
+.global-search .search-results b { display: block; font-size: 13px; font-weight: 600; color: #1d1d1f; line-height: 1.35; overflow-wrap: anywhere; }
+.global-search .search-results small { display: block; font-size: 11.5px; color: #6e6e73; line-height: 1.35; }
+@media (max-width: 760px) { .global-search .search-results { width: 100%; max-width: 100%; } }

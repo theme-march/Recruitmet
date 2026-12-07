@@ -22,4 +22,5 @@ export function hydrateStageRecordForm(root: HTMLElement, record: StageRecord | 
       Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, text);
     }
   }
+  root.querySelectorAll("form").forEach(form => form.dispatchEvent(new Event("workflow-fields-filled")));
 }

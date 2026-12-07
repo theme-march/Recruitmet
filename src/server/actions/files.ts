@@ -2,7 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { requireFilePermission, requirePermission, assertCanModifyRecord } from "@/lib/authorization";
+import { requireFilePermission, requirePermission, assertCanModifyRecord, officeScope, processingFileDeskScope } from "@/lib/authorization";
+import { getWorkflow } from "@/features/workflow/service";
+import { HOLD_STATUS_ACTIVE, HOLD_STATUS_RELEASED, HOLD_TYPE, HOLD_TYPE_VARIANTS, ACTIVE_HOLD_STATUS_VARIANTS } from "@/features/exceptions/constants";
+import { safeActionError } from "./safe-error";
 import { getSession } from "@/lib/session";
 import { RecordStatus } from "@prisma/client";
 import { claimFile, transferFile } from "@/features/files/service";
@@ -10,6 +13,13 @@ import { claimFile, transferFile } from "@/features/files/service";
 export type ServerActionResult<T = unknown> =
   | { success: true; data: T; message?: string }
   | { success: false; error: string };
+
+/** Loads a file only if it is inside the caller's office / desk scope. */
+async function findScopedFile(session: NonNullable<Awaited<ReturnType<typeof getSession>>>, fileId: string) {
+  return prisma.processingFile.findFirst({
+    where: { AND: [{ id: fileId }, officeScope(session), processingFileDeskScope(session)] },
+  });
+}
 
 /**
  * Server Action: Update processing stage for a candidate file.
@@ -26,15 +36,24 @@ export async function updateFileStageAction(
       return { success: false, error: "Unauthorized. Please sign in." };
     }
 
-    const file = await prisma.processingFile.findUnique({
-      where: { id: fileId },
-    });
+    const file = await findScopedFile(session, fileId);
 
     if (!file) {
       return { success: false, error: "Candidate file record not found." };
     }
     await requireFilePermission(session, file, "edit");
     assertCanModifyRecord(session, file, "candidate file");
+
+    newStage = (newStage ?? "").trim();
+    if (!newStage) {
+      return { success: false, error: "A target stage is required." };
+    }
+    if (newStage !== file.currentStage) {
+      const workflow = await getWorkflow(file.country);
+      if (!workflow.workflow.some((stage) => stage.name === newStage)) {
+        return { success: false, error: "The selected stage is not part of this country's workflow." };
+      }
+    }
 
     const previousStage = file.currentStage;
     const currentStatus = file.status as RecordStatus;
@@ -69,8 +88,7 @@ export async function updateFileStageAction(
       message: `File stage successfully updated to "${newStage}".`,
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update file stage";
-    return { success: false, error: message };
+    return { success: false, error: safeActionError(err, "Failed to update file stage") };
   }
 }
 
@@ -89,28 +107,37 @@ export async function holdFileAction(
       return { success: false, error: "Unauthorized. Please sign in." };
     }
 
-    const file = await prisma.processingFile.findUnique({ where: { id: fileId } });
+    const file = await findScopedFile(session, fileId);
     if (!file) {
       return { success: false, error: "Candidate file not found." };
     }
     await requireFilePermission(session, file, "edit");
+    assertCanModifyRecord(session, file, "candidate file");
 
     await requirePermission(session, "exceptions", "hold");
-    await prisma.holdReturn.create({
-      data: {
-        fileId,
-        type: "HOLD",
-        previousStage: file.currentStage || "Passport Entry",
-        reason,
-        note: note || "Candidate file placed on hold",
-        status: "ACTIVE",
-        expectedRelease: expectedRelease ? new Date(expectedRelease) : undefined,
-      },
-    });
-
-    await prisma.processingFile.update({
-      where: { id: fileId },
-      data: { status: "HOLD" },
+    if (file.status === "HOLD") {
+      return { success: false, error: "This file is already on hold." };
+    }
+    if (["RETURNED", "EXPIRED", "CANCELLED", "ARCHIVED"].includes(file.status)) {
+      return { success: false, error: "This file cannot be placed on hold in its current status." };
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.holdReturn.create({
+        data: {
+          fileId,
+          type: HOLD_TYPE,
+          previousStage: file.currentStage || "Passport Entry",
+          reason,
+          note: note || "Candidate file placed on hold",
+          status: HOLD_STATUS_ACTIVE,
+          owner: session.userId,
+          expectedRelease: expectedRelease ? new Date(expectedRelease) : undefined,
+        },
+      });
+      await tx.processingFile.update({
+        where: { id: fileId },
+        data: { status: "HOLD" },
+      });
     });
 
     revalidatePath(`/file/${fileId}`);
@@ -122,8 +149,7 @@ export async function holdFileAction(
       message: "Candidate file placed on HOLD successfully.",
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to place file on hold";
-    return { success: false, error: message };
+    return { success: false, error: safeActionError(err, "Failed to place file on hold") };
   }
 }
 
@@ -140,21 +166,26 @@ export async function releaseHoldAction(
       return { success: false, error: "Unauthorized. Please sign in." };
     }
 
-    const file = await prisma.processingFile.findUnique({ where: { id: fileId } });
+    const file = await findScopedFile(session, fileId);
     if (!file) {
       return { success: false, error: "Candidate file not found." };
     }
     await requireFilePermission(session, file, "edit");
+    assertCanModifyRecord(session, file, "candidate file");
 
     await requirePermission(session, "exceptions", "reprocess");
-    await prisma.holdReturn.updateMany({
-      where: { fileId, type: "HOLD", status: "ACTIVE" },
-      data: { status: "RELEASED", releasedAt: new Date() },
-    });
-
-    await prisma.processingFile.update({
-      where: { id: fileId },
-      data: { status: "ACTIVE" },
+    await prisma.$transaction(async (tx) => {
+      await tx.holdReturn.updateMany({
+        where: { fileId, type: { in: HOLD_TYPE_VARIANTS }, status: { in: ACTIVE_HOLD_STATUS_VARIANTS } },
+        data: { status: HOLD_STATUS_RELEASED },
+      });
+      // Only restore files that are actually on hold; never touch COMPLETED/RETURNED/etc.
+      if (file.status === "HOLD") {
+        await tx.processingFile.update({
+          where: { id: fileId },
+          data: { status: "ACTIVE" },
+        });
+      }
     });
 
     revalidatePath(`/file/${fileId}`);
@@ -167,8 +198,7 @@ export async function releaseHoldAction(
       message: "Candidate file released from HOLD successfully.",
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to release file from hold";
-    return { success: false, error: message };
+    return { success: false, error: safeActionError(err, "Failed to release file from hold") };
   }
 }
 

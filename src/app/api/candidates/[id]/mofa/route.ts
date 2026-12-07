@@ -4,7 +4,9 @@ export const POST = withApiAccess("candidates/[id]/mofa", POSTHandler);
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { candidateAccessScope } from "@/lib/authorization";
 import { getSession } from "@/lib/session";
+import { toAppRole } from "@/lib/roles";
 import { AppError, errorResponse } from "@/lib/errors";
 
 async function GETHandler(
@@ -14,10 +16,11 @@ async function GETHandler(
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    if (toAppRole(session.user.role?.name || "") === "CALL_CENTER") throw new AppError("FORBIDDEN", "CV and MOFA documents are not available to Office Operations.", 403);
 
     const { id } = await params;
     const candidate = await prisma.candidate.findFirst({
-      where: { OR: [{ id }, { candidateNo: id }] },
+      where: { AND: [{ OR: [{ id }, { candidateNo: id }] }, candidateAccessScope(session)] },
       include: {
         files: {
           orderBy: { updatedAt: "desc" },
@@ -45,12 +48,13 @@ async function POSTHandler(
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
+    if (toAppRole(session.user.role?.name || "") === "CALL_CENTER") throw new AppError("FORBIDDEN", "CV and MOFA documents are not available to Office Operations.", 403);
 
     const { id } = await params;
     const body = await request.json();
 
     const candidate = await prisma.candidate.findFirst({
-      where: { OR: [{ id }, { candidateNo: id }] },
+      where: { AND: [{ OR: [{ id }, { candidateNo: id }] }, candidateAccessScope(session)] },
       include: {
         files: {
           orderBy: { updatedAt: "desc" },

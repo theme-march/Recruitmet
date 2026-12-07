@@ -34,8 +34,6 @@ export type WorkCallRow = {
   maritalStatus?: string;
   education?: string;
   passingYear?: string;
-  bankLoan?: string;
-  xBidesh?: string;
   email?: string;
   interviewOption?: string;
   interviewStatus: string;
@@ -97,35 +95,35 @@ export function WorkCallListPage() {
 
   const schedules = useQuery({
     queryKey: ["interview-schedules-for-calls"],
-    queryFn: async () => {
-      const response = await fetch("/api/interviews?pageSize=100");
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/interviews?pageSize=100", { signal });
       return response.ok ? ((await response.json()).data as Schedule[]) : [];
     },
   });
 
   const countriesQuery = useQuery({
     queryKey: ["active-countries-for-calls"],
-    queryFn: async () => {
-      const response = await fetch("/api/countries");
-      if (!response.ok) return ["Saudi Arabia", "Dubai", "Other Country"];
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/countries", { signal });
+      if (!response.ok) return [] as string[];
       const json = await response.json();
       const list = ((json.data ?? json ?? []) as Array<{ name: string; active?: boolean }>)
         .filter((c) => c.active !== false)
         .map((c) => c.name);
-      return list.length ? [...list, "Other Country"] : ["Saudi Arabia", "Dubai", "Other Country"];
+      return list;
     },
   });
 
   const query = useQuery({
     queryKey: ["work-call-list", applied, summary, search, page, pageSize],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (summary !== "All") params.set("summary", summary);
       if (search) params.set("q", search);
       Object.entries(applied).forEach(([key, value]) => {
         if (value) params.set(key, value);
       });
-      const response = await fetch(`/api/work-calls?${params}`);
+      const response = await fetch(`/api/work-calls?${params}`, { signal });
       if (!response.ok) throw new Error("Could not load work calls");
       return response.json() as Promise<WorkCallPage>;
     },
@@ -222,8 +220,6 @@ export function WorkCallListPage() {
             maritalStatus: "",
             education: "",
             passingYear: "",
-            bankLoan: "",
-            xBidesh: "",
             email: "",
             proposedRate: "",
             priority: row.priority || "3",
@@ -409,7 +405,7 @@ export function WorkCallListPage() {
           <FilterSelect
             label="Target Country"
             value={filters.country}
-            options={countriesQuery.data ?? ["Saudi Arabia", "Dubai", "Other Country"]}
+            options={countriesQuery.data ?? []}
             onChange={(value) => setFilters({ ...filters, country: value })}
           />
           <FilterSelect
@@ -912,8 +908,6 @@ function LeadDetailsModal({ lead, schedules, onUpdate, onClose }: { lead: WorkCa
               <div><span>Marital Status:</span><b>{lead.maritalStatus || "—"}</b></div>
               <div><span>Last Education:</span><b>{lead.education || "—"}</b></div>
               <div><span>Passing Year:</span><b>{lead.passingYear || "—"}</b></div>
-              <div><span>Bank Loan:</span><b>{lead.bankLoan || "—"}</b></div>
-              <div><span>X-Bidesh:</span><b>{lead.xBidesh || "—"}</b></div>
               <div><span>Email Address:</span><b>{lead.email || "—"}</b></div>
             </div>
           </div>

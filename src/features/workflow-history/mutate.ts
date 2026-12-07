@@ -127,7 +127,7 @@ export async function mutateWorkflowHistory(input: {
         }
       } else await docState(documentId, action === "trash-stage-document" ? "TRASH" : "RESTORE");
       await audit(documentId, action === "trash-stage-document" ? "DOCUMENT_TRASHED" : action === "restore-stage-document" ? "DOCUMENT_RESTORED" : "DOCUMENT_PURGE_CONFIRMED");
-      return { ok: true, message: "Document history updated." };
+      return { ok: true, message: action === "trash-stage-document" ? "File moved to Trash." : action === "restore-stage-document" ? "File restored successfully." : "File permanently deleted." };
     }
 
     if (historyActions.has(action)) {
@@ -193,7 +193,7 @@ export async function mutateWorkflowHistory(input: {
       }
       target.revision++; target.updatedAt = now; target.actorName = session.user.name;
       await persist(target); await audit(target.id, action, before);
-      return { ok: true, message: action === "restore-stage-record" ? "Record restored to History. You can make it current when ready." : "Record history updated." };
+      return { ok: true, message: action === "restore-stage-record" ? "Record restored to History. You can make it current when ready." : action === "set-current-stage-record" ? "Record set as current." : "Record moved to Trash." };
     }
 
     const stageKey = stageKeyFor(action, body);

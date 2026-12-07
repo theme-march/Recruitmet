@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 
 export default function robots(): MetadataRoute.Robots {
+  const baseUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://recruitment.orbitoverseas.com").replace(/\/$/, "");
   return {
     rules: [
       {
@@ -18,6 +19,6 @@ export default function robots(): MetadataRoute.Robots {
         ],
       },
     ],
-    sitemap: "https://recruitment.orbitoverseas.com/sitemap.xml",
+    sitemap: `${baseUrl}/sitemap.xml`,
   };
 }

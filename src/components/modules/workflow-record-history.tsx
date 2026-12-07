@@ -1,10 +1,14 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Download, FileText, Plus, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Download, FileText, Plus, Printer, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { readableRecordData } from "@/lib/record-detail-data";
+import { printDocument } from "@/lib/print-document";
+import { historyDeleteTarget, type HistoryDeleteTarget } from "@/lib/workflow-history-delete";
 import { recordStatus, type StageRecord, type StageDocument, type WorkflowHistory } from "@/lib/workflow-history";
 import { workflowDocumentCategories } from "@/lib/workflow-document-category";
 import { WorkflowFileHistoryTable, type HistoryField, type HistoryRow } from "./workflow-file-history-table";
 import { ScanImagePreview } from "../modals/scan-image-preview";
+import { ScanViewerDialog } from "../modals/scan-viewer-dialog";
 import "./workflow-record-history.css";
 
 type Props = {
@@ -15,11 +19,12 @@ type Props = {
   hideNewRecordButton?: boolean;
 };
 const date = (value: string) => new Date(value).toLocaleString("en-GB");
-const label = (key: string) => key.replace(/^field_/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ");
+const FIELD_LABELS: Record<string, string> = { dob: "Date of Birth", nid: "National ID", fullName: "Full Name", fatherName: "Father’s Name", motherName: "Mother’s Name" };
+const label = (key: string) => FIELD_LABELS[key] || key.replace(/^field_/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ");
 const HIDDEN_KEYS = new Set([
   "id", "fileId", "metadata", "action", "createdAt", "updatedAt",
   "trashedAt", "stageKey", "saveAction", "documentIds", "isCurrent",
-  "revision", "actorName",
+  "revision", "actorName", "documentId",
 ]);
 
 function formatFieldValue(value: unknown): ReactNode {
@@ -41,7 +46,7 @@ function formatFieldValue(value: unknown): ReactNode {
 function RecordDetails({ data }: { data: Record<string, unknown> }) {
   return (
     <dl className="history-values">
-      {Object.entries(data)
+      {Object.entries(readableRecordData(data))
         .filter(([key, value]) => !key.startsWith("_") && !HIDDEN_KEYS.has(key) && value !== null && value !== "")
         .map(([key, value]) => (
           <div key={key}>
@@ -86,6 +91,8 @@ function StageDialog({ title, onClose, busy, children, preview }: {
             onClick={() => { setZoom(1); setRotation(0); }}>{Math.round(zoom * 100)}%</button>
           {image && <button type="button" className="ctrl-btn" title="Rotate 90°" aria-label="Rotate 90 degrees"
             onClick={() => setRotation(value => (value + 90) % 360)}><RotateCw size={16} /></button>}
+          {row.url && <button type="button" className="ctrl-btn" title="Print" aria-label="Print"
+            onClick={() => printDocument(row.url!, { title: row.name, rotation, pdf: preview.pdf })}><Printer size={16} /></button>}
           {row.url && <a className="ctrl-btn" title="Download" aria-label="Download" href={row.url.replace(/\?inline=1$/, "")} download={row.name}><Download size={16} /></a>}
           {closeButton}
         </div>
@@ -109,13 +116,15 @@ const categories: Record<string, string[]> = {
   MOFA: ["mofa"], VISA_STAMPING: ["visa", "evisa"], LABOR_APPROVAL: ["approval"], MANPOWER: ["manpower"],
   FLIGHT: ["flight"], PAYMENT: ["payment"],
 };
-type DeleteTarget = { document: StageDocument; record?: undefined } | { record: StageRecord; document?: undefined };
+type DeleteTarget = HistoryDeleteTarget;
 
 export function WorkflowRecordHistory({ history, fields, stageKey, stageName, selectedId, isNew, canEdit, canDelete, busy, onSelect, onMutate, hideNewRecordButton }: Props) {
   const [view, setView] = useState<HistoryRow | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [replacementId, setReplacementId] = useState("");
   const [error, setError] = useState("");
+  const mutationInFlight = useRef(false);
+  const [mutating, setMutating] = useState(false);
   const records = history.records.filter(r => r.stageKey === stageKey && !r.trashedAt);
   const current = records.find(r => r.isCurrent);
   const recordIds = new Set(records.map(record => record.id));
@@ -141,13 +150,16 @@ export function WorkflowRecordHistory({ history, fields, stageKey, stageName, se
     setDeleting(target);
   }
   async function mutate(payload: Record<string, unknown>) {
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setMutating(true);
     setError("");
     try {
       await onMutate(payload);
       close();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not update this record.");
-    }
+    } finally { mutationInFlight.current = false; setMutating(false); }
   }
   const pdf = view?.mimeType ? view.mimeType === "application/pdf" : /\.pdf(?:$|[?#])/i.test(view?.name || "") || /\.pdf(?:$|[?#])/i.test(view?.url || "");
 
@@ -159,16 +171,25 @@ export function WorkflowRecordHistory({ history, fields, stageKey, stageName, se
           {records.length} {records.length === 1 ? "Record" : "Records"}
         </span>
       </div>
-      {!hideNewRecordButton && canEdit && stageKey !== "PAYMENT" && <button type="button" className="history-new" disabled={busy} onClick={() => onSelect(null, true)}><Plus size={16} /> New Record</button>}
+      {!hideNewRecordButton && canEdit && stageKey !== "PAYMENT" && <button type="button" className="history-new" disabled={busy || mutating} onClick={() => onSelect(null, true)}><Plus size={16} /> New Record</button>}
     </div>
-    {isNew && <p className="history-notice">Enter the new record in the form below.</p>}
-    {!isNew && selectedId && selectedId !== current?.id && <p className="history-notice">Editing a previous record.</p>}
+    {isNew && <p className="history-notice">Enter the new record in the form above.</p>}
+    {!isNew && selectedId && (
+      <p className="history-notice history-editing-notice">
+        <span>Editing this record in the form above. Save to update it; the form clears afterwards.</span>
+        <button type="button" disabled={busy || mutating} onClick={() => onSelect(null, false)}>Cancel edit</button>
+      </p>
+    )}
     <WorkflowFileHistoryTable stageName={stageName} stageKey={stageKey} fields={fields}
-      documents={documents} records={records} snapshots={snapshots} canDelete={canDelete} busy={busy}
+      documents={documents} records={records} snapshots={snapshots} canDelete={canDelete} busy={busy || mutating}
+      canEdit={canEdit && stageKey !== "PAYMENT"} editingId={selectedId}
       onView={row => { setError(""); setView(row); }}
-      onDelete={row => { if (row.doc) confirmDelete({ document: row.doc }); else if (row.record) confirmDelete({ record: row.record }); }} />
+      onEdit={record => onSelect(record)}
+      onEditDocument={() => { onSelect(null, true); window.setTimeout(() => document.querySelector(".stage-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }}
+      onDelete={row => { const target = historyDeleteTarget(row, records); if (target) confirmDelete(target); }} />
 
-    {view && <StageDialog key={view.key} title={view.url ? `Scanned ${stageName} Copy` : `${stageName} record`} preview={{ row: view, pdf }} onClose={close} busy={busy}>
+    {view && (() => {
+      const content = <>
       {view.doc && <dl className="history-values">
         <div><dt>Document type</dt><dd>{view.doc.type}</dd></div>
         {view.at && <div><dt>Uploaded</dt><dd>{date(view.at)}</dd></div>}
@@ -182,12 +203,17 @@ export function WorkflowRecordHistory({ history, fields, stageKey, stageName, se
       </>}
       {error && <p role="alert" className="history-error">{error}</p>}
       {editable && <div className="history-actions">
-        {canEdit && <button type="button" disabled={busy} onClick={() => { onSelect(editable); close(); }}>Edit record</button>}
-        {canDelete && <button type="button" className="history-danger" disabled={busy} onClick={() => confirmDelete({ record: editable })}>Delete record</button>}
+        {canEdit && <button type="button" disabled={busy || mutating} onClick={() => { onSelect(editable); close(); }}>Edit record</button>}
+        {canDelete && <button type="button" className="history-danger" disabled={busy || mutating} onClick={() => confirmDelete({ record: editable })}>Delete record</button>}
       </div>}
-    </StageDialog>}
+      </>;
+      const title = view.url ? `Scanned ${stageName} Copy` : `${stageName} record`;
+      return view.url
+        ? <ScanViewerDialog key={view.key} title={title} subtitle={view.name} url={view.url} pdf={pdf} fileName={view.name} onClose={close}>{content}</ScanViewerDialog>
+        : <StageDialog key={view.key} title={title} preview={{ row: view, pdf }} onClose={close} busy={busy || mutating}>{content}</StageDialog>;
+    })()}
 
-    {deleting && <StageDialog title={deleting.document ? "Delete file?" : "Delete record?"} onClose={close} busy={busy}>
+    {deleting && <StageDialog title={deleting.document ? "Delete file?" : "Delete record?"} onClose={close} busy={busy || mutating}>
       {deleting.document ? <p>Remove {deleting.document.fileName} and all its versions from every record that uses this file?</p> :
         <p>Remove the {stageName} record from {date(deleting.record.createdAt)} and the files used only by this record?</p>}
       {replacements.length > 0 && <label>Replacement current record
@@ -199,8 +225,8 @@ export function WorkflowRecordHistory({ history, fields, stageKey, stageName, se
       {deleting.record?.isCurrent && !replacements.length && <p>This step will need review.</p>}
       {error && <p role="alert" className="history-error">{error}</p>}
       <div className="history-actions">
-        <button type="button" disabled={busy} onClick={close}>Cancel</button>
-        <button type="button" className="history-danger" disabled={busy || (replacements.length > 0 && !replacementId)}
+        <button type="button" disabled={busy || mutating} onClick={close}>Cancel</button>
+        <button type="button" className="history-danger" disabled={busy || mutating || (replacements.length > 0 && !replacementId)}
           onClick={() => void mutate(deleting.document ? { action: "trash-stage-document", documentId: deleting.document.id } :
             { action: "trash-stage-record", recordId: deleting.record.id, recordVersion: deleting.record.revision, replacementId })}>Delete</button>
       </div>

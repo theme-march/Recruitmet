@@ -14,14 +14,17 @@ import {
   Upload,
   Users,
   X,
+  Trash2,
 } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { RemoteScanViewer } from "@/components/modals/scan-viewer-dialog";
 import { ALL_WORLD_COUNTRIES, resolveCountryFlagEmoji } from "@/lib/country-data";
 
 type Office = { id: string; code: string; name: string; country: string | null };
 type Company = { id: string; code: string; name: string; country: string; officeId: string | null };
+type DemandDoc = { id: string; name: string; mimeType: string; size: number };
 type Requirements = {
   officeId?: string;
   workHour?: string;
@@ -30,6 +33,7 @@ type Requirements = {
   note?: string;
   fileOneId?: string | null;
   fileTwoId?: string | null;
+  documents?: DemandDoc[];
 };
 type Row = {
   id: string;
@@ -44,7 +48,6 @@ type Row = {
   saleVisaQuantity?: number;
   remainingQuantity?: number;
   visaRate: number;
-  commissionPerFile: number;
   deadline: string | null;
   status: string;
   company: Company & { office: Office | null };
@@ -133,19 +136,36 @@ export function WorksDemandsPage() {
   const rows = result.data?.data ?? [],
     meta = result.data?.meta ?? { page, pageSize, total: 0, totalPages: 1 };
 
-  const totalVisas = useMemo(() => rows.reduce((acc, r) => acc + (r.visaQuantity ?? r.quantity ?? 0), 0), [rows]);
-  const totalSales = useMemo(() => rows.reduce((acc, r) => acc + (r.saleVisaQuantity ?? r.requirements?.saleVisaQuantity ?? 0), 0), [rows]);
+  const activeCount = useMemo(() => rows.filter((r) => r.status === "Active").length, [rows]);
+  const completedCount = useMemo(() => rows.filter((r) => r.status === "Completed").length, [rows]);
 
   const money = (value: number, currency: string | null = "BDT") => {
     if (!value) return "0.00";
     return `${Number(value).toLocaleString("en-US")} ${currency || "BDT"}`;
   };
 
-  const getStatusBadge = (status: string, saleQty: number, visaQty: number) => {
-    const isFull = visaQty > 0 && saleQty >= visaQty;
+  async function deleteRow(row: Row) {
+    if (!window.confirm(`Delete "${row.profession}" (${row.demandNo}) for ${row.company.name}? This cannot be undone.`)) return;
+    try {
+      const res = await fetch(`/api/demands/${row.id}`, { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.message ?? "Could not delete work category");
+      toast.success("Work & Category deleted.");
+      await Promise.all([
+              client.invalidateQueries({ queryKey: ["works-demands"] }),
+              client.invalidateQueries({ queryKey: ["work-categories"] }),
+              client.invalidateQueries({ queryKey: ["work-category-summary"] }),
+            ]);
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Could not delete work category");
+    }
+  }
+
+  const getStatusBadge = (status: string) => {
+    const done = status === "Completed";
     return (
-      <span className={`country-design-status works-design-status ${isFull ? "full" : "active"}`}>
-        {isFull ? "Full Quota" : "Active"} ({saleQty}/{visaQty})
+      <span className={`country-design-status works-design-status ${done ? "full" : "active"}`}>
+        {status || "Active"}
       </span>
     );
   };
@@ -162,16 +182,16 @@ export function WorksDemandsPage() {
 
   return (
     <div className="country-design-page works-design-page">
-      <div className="country-design-breadcrumb">Dashboard / Works &amp; Demands</div>
+      <div className="country-design-breadcrumb">Dashboard / Works &amp; Categories</div>
       <div className="country-design-heading">
         <div>
-          <h1>Works &amp; Demands</h1>
-          <p>Live foreign company recruitment quotas, candidate sales, and visa demand management.</p>
+          <h1>Works &amp; Categories</h1>
+          <p>Work categories per country with company and work details.</p>
         </div>
         {canManage && (
           <div className="country-design-actions">
             <button data-action-ui="primary" data-action-size="normal" className="works-design-create" type="button" onClick={() => setOpen(true)}>
-              + Create Work &amp; Demand
+              + Create Work &amp; Category
             </button>
           </div>
         )}
@@ -179,20 +199,16 @@ export function WorksDemandsPage() {
 
       <div className="country-design-metrics works-design-metrics">
         <div className="country-design-metric">
-          <div><span>Total Demands</span><CountryDesignIcon name="Folder" /></div>
-          <b>{meta.total}</b><p>Registered demands</p>
+          <div><span>Total Work Categories</span><CountryDesignIcon name="Folder" /></div>
+          <b>{meta.total}</b><p>Registered work categories</p>
         </div>
         <div className="country-design-metric">
-          <div><span>Total Visa Quotas</span><CountryDesignIcon name="Visa" /></div>
-          <b>{totalVisas}</b><p>Visa allocations</p>
+          <div><span>Active</span><CountryDesignIcon name="Visa" /></div>
+          <b>{activeCount}</b><p>Active work categories</p>
         </div>
         <div className="country-design-metric">
-          <div><span>Candidates Sold</span><Users size={16} color="#34c759" /></div>
-          <b>{totalSales}</b><p>Allocated candidates</p>
-        </div>
-        <div className="country-design-metric">
-          <div><span>Remaining Quotas</span><CountryDesignIcon name="Manpower" /></div>
-          <b>{Math.max(0, totalVisas - totalSales)}</b><p>Available visa quotas</p>
+          <div><span>Completed</span><Users size={16} color="#34c759" /></div>
+          <b>{completedCount}</b><p>Completed work categories</p>
         </div>
       </div>
 
@@ -203,7 +219,7 @@ export function WorksDemandsPage() {
           }}>
             <label className="country-design-search works-design-search">
               <CountryDesignIcon name="Search" />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search works and demands" placeholder="Search by demand no, company, profession, country, or location..." />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search works and categories" placeholder="Search by demand no, company, work category, country, or location..." />
               {query && (
                 <button data-action-ui="ghost" data-action-size="icon" type="button" aria-label="Clear demand search" onClick={() => { setQuery(""); setSearch(""); setPage(1); }}><X size={14} /></button>
               )}
@@ -223,48 +239,36 @@ export function WorksDemandsPage() {
         {result.isFetching && <div className="works-design-loading" role="status" aria-label="Loading works and demands"><div /></div>}
         {result.isError && <div className="works-design-error" role="alert">Works and demands could not be loaded. Please refresh the page.</div>}
         <div className="country-design-count">
-          Showing {meta.total ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, meta.total)} of {meta.total} Total Works &amp; Demands
+          Showing {meta.total ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, meta.total)} of {meta.total} Total Works &amp; Categories
         </div>
 
         <div className="desktop-demands-table country-design-table works-design-table">
           <table>
-            <colgroup>{[44, 75, 134, 116, 138, 120, 89, 76, 129, 107, 67, 102, 143].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
+            <colgroup>{[44, 75, 134, 116, 138, 160, 90, 120].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
             <thead>
-              <tr>{["SL", "Actions", "Demand", "Country", "Company", "Work Position", "Salary", "Visa Quota", "Sale Qty.", "Visa Rate", "Files", "Deadline", "Status"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr>
+              <tr>{["SL", "Actions", "Demand", "Country", "Company", "Work Category", "Files", "Status"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr>
             </thead>
             <tbody>
               {rows.map((row, index) => {
-                const totalV = row.visaQuantity ?? row.quantity ?? 0;
-                const saleV = row.saleVisaQuantity ?? (row.requirements?.saleVisaQuantity ?? 0);
-                const remaining = Math.max(0, totalV - saleV);
-                const percent = totalV > 0 ? Math.min(100, Math.round((saleV / totalV) * 100)) : 0;
                 return (
                   <tr key={row.id}>
                     <td className="country-design-serial">{(page - 1) * pageSize + index + 1}</td>
-                    <td>{canManage ? <button data-action-ui="secondary" data-action-size="compact" type="button" className="country-design-dossier works-design-edit" onClick={() => setEditRow(row)}>Edit →</button> : <span className="works-design-read-only">Read-Only</span>}</td>
+                    <td>{isSuperAdmin ? <div style={{ display: "flex", gap: "6px", alignItems: "center" }}><button data-action-ui="secondary" data-action-size="compact" type="button" className="country-design-dossier works-design-edit" onClick={() => setEditRow(row)}>Edit →</button><button data-action-ui="secondary" data-action-size="compact" type="button" aria-label={`Delete ${row.demandNo}`} title="Delete" className="country-design-dossier works-design-edit" onClick={() => void deleteRow(row)} style={{ color: "#dc2626" }}><Trash2 size={13} /></button></div> : <span className="works-design-read-only">Read-Only</span>}</td>
                     <td><div className="country-design-cell works-design-demand"><span className="country-design-candidate-id">{row.demandNo}</span>{row.title && <small>{row.title}</small>}</div></td>
                     <td>{getCountryBadge(row.country)}</td>
                     <td><div className="country-design-cell client"><b>{row.company.name}</b>{row.company.office && <small>{row.company.office.name}</small>}</div></td>
-                    <td><div className="country-design-cell"><b>{row.profession}</b>{row.requirements?.workLocation && <small>📍 {row.requirements.workLocation}</small>}</div></td>
-                    <td><div className="country-design-cell"><b>{money(row.salary, row.currency)}</b>{row.requirements?.workHour && <small>⏱️ {row.requirements.workHour}</small>}</div></td>
-                    <td><b className="works-design-quota">{totalV}</b></td>
-                    <td>
-                      <div className="works-design-sales">
-                        <div><b className={saleV > 0 ? "sold" : ""}>{saleV} sold</b><small className={remaining === 0 ? "full" : ""}>{remaining} left</small></div>
-                        <div className="works-design-progress" role="progressbar" aria-label={`Allocated quota for ${row.demandNo}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><div className={percent >= 100 ? "full" : ""} style={{ width: `${percent}%` }} /></div>
-                      </div>
-                    </td>
-                    <td><div className="country-design-cell"><b>{money(row.visaRate, row.currency)}</b>{row.commissionPerFile > 0 && <small className="works-design-commission">Com: {money(row.commissionPerFile, row.currency)}</small>}</div></td>
+                    <td><div className="country-design-cell"><b>{row.profession}</b>{row.requirements?.workLocation && <small>📍 {row.requirements.workLocation}</small>}{row.requirements?.workHour && <small>⏱️ {row.requirements.workHour}</small>}</div></td>
                     <td><div className="works-design-files">
-                      {row.requirements?.fileOneId ? <FilePill label="File 1" onPreview={() => setPreviewFileId(row.requirements.fileOneId!)} /> : <span className="works-design-read-only">-</span>}
-                      {row.requirements?.fileTwoId && <FilePill label="File 2" onPreview={() => setPreviewFileId(row.requirements.fileTwoId!)} />}
+                      {(() => {
+                        const docs = allDocs(row.requirements);
+                        return docs.length ? docs.map((d) => <FilePill key={d.id} label={d.name} onPreview={() => setPreviewFileId(d.id)} />) : <span className="works-design-read-only">-</span>;
+                      })()}
                     </div></td>
-                    <td>{row.deadline ? <span className={`works-design-deadline ${new Date(row.deadline) < new Date() ? "overdue" : ""}`}>{new Date(row.deadline).toLocaleDateString("en-GB")}</span> : <span className="works-design-read-only">N/A</span>}</td>
-                    <td>{getStatusBadge(row.status, saleV, totalV)}</td>
+                    <td>{getStatusBadge(row.status)}</td>
                   </tr>
                 );
               })}
-              {!rows.length && !result.isFetching && <tr><td colSpan={13} className="country-design-empty">No works and demands available.</td></tr>}
+              {!rows.length && !result.isFetching && <tr><td colSpan={8} className="country-design-empty">No works and categories available.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -272,11 +276,6 @@ export function WorksDemandsPage() {
         {/* Mobile Demands Feed (Stitch Screen 7f7d18060a604f1db01d912aa10ab430) */}
         <div className="mobile-demands-stream">
           {rows.map((row) => {
-            const totalV = row.visaQuantity ?? row.quantity ?? 0;
-            const saleV = row.saleVisaQuantity ?? (row.requirements?.saleVisaQuantity ?? 0);
-            const remaining = Math.max(0, totalV - saleV);
-            const percent = totalV > 0 ? Math.min(100, Math.round((saleV / totalV) * 100)) : 0;
-
             return (
               <article key={row.id} className="demand-mobile-card">
                 {/* Header: Demand No & Status */}
@@ -284,7 +283,7 @@ export function WorksDemandsPage() {
                   <span style={{ fontFamily: "monospace", fontSize: "11px", fontWeight: 800, background: "#f0edff", color: "#4f46e5", padding: "3px 8px", borderRadius: "6px", border: "1px solid #e0e7ff" }}>
                     {row.demandNo}
                   </span>
-                  {getStatusBadge(row.status, saleV, totalV)}
+                  {getStatusBadge(row.status)}
                 </div>
 
                 {/* Body: Title & Meta */}
@@ -311,65 +310,37 @@ export function WorksDemandsPage() {
                       )}
                     </span>
                   </div>
-                  <div>
-                    <span style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700, color: "var(--muted)", display: "block" }}>Salary</span>
-                    <span style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)", display: "flex", alignItems: "center", gap: "4px", marginTop: "2px" }}>
-                      {money(row.salary, row.currency)}
-                      {row.requirements?.workHour && (
-                        <span style={{ fontSize: "10px", color: "var(--muted)", fontWeight: 500 }}>⏱ {row.requirements.workHour}</span>
-                      )}
-                    </span>
-                  </div>
-                  <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "6px" }}>
-                    <span style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700, color: "var(--muted)", display: "block" }}>Visa Rate</span>
-                    <span style={{ fontSize: "12px", fontWeight: 800, color: "var(--ink)" }}>{money(row.visaRate, row.currency)}</span>
-                    {row.commissionPerFile > 0 && (
-                      <span style={{ display: "block", fontSize: "10px", color: "#059669", fontWeight: 600 }}>Com: {money(row.commissionPerFile, row.currency)}</span>
-                    )}
-                  </div>
-                  <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "6px" }}>
-                    <span style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700, color: "var(--muted)", display: "block" }}>Deadline</span>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: row.deadline && new Date(row.deadline) < new Date() ? "#dc2626" : "var(--ink)" }}>
-                      {row.deadline ? new Date(row.deadline).toLocaleDateString("en-GB") : "Open"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Sales Allocation Meter */}
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", marginBottom: "6px" }}>
-                    <span style={{ fontWeight: 700, color: "var(--ink)" }}>
-                      Sale Qty: <strong style={{ color: "#059669" }}>{saleV} sold</strong>
-                    </span>
-                    <span style={{ color: "var(--muted)" }}>
-                      <strong style={{ color: remaining === 0 ? "#ef4444" : "#d97706" }}>{remaining} left</strong> / <strong style={{ color: "#4f46e5" }}>{totalV} quota</strong>
-                    </span>
-                  </div>
-                  <div className="demand-mobile-progress-track">
-                    <div style={{ width: `${percent}%`, height: "100%", background: percent >= 100 ? "#ef4444" : "#4f46e5", borderRadius: "9999px", transition: "width 0.3s ease" }} />
-                  </div>
                 </div>
 
                 {/* Actions */}
                 <div className="demand-mobile-actions">
-                  {canManage ? (
-                    <button data-action-ui="secondary" data-action-size="normal"
-                      type="button"
-                      onClick={() => setEditRow(row)}
-                      style={{ background: "#f0edff", color: "#4f46e5", border: "1px solid #dcd5fb", cursor: "pointer" }}
-                    >
-                      <Edit3 size={13} /> Edit Demand
-                    </button>
+                  {isSuperAdmin ? (
+                    <div className="demand-mobile-edit-actions">
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        onClick={() => setEditRow(row)}
+                        style={{ background: "#f0edff", color: "#4f46e5", border: "1px solid #dcd5fb", cursor: "pointer" }}
+                      >
+                        <Edit3 size={13} /> Edit Category
+                      </button>
+                      <button data-action-ui="secondary" data-action-size="normal"
+                        type="button"
+                        onClick={() => void deleteRow(row)}
+                        style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", cursor: "pointer" }}
+                      >
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    </div>
                   ) : (
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--muted)", fontWeight: 600 }}>
                       Read-Only
                     </div>
                   )}
 
-                  {row.requirements?.fileOneId || row.requirements?.fileTwoId ? (
+                  {allDocs(row.requirements).length ? (
                     <button data-action-ui="secondary" data-action-size="normal"
                       type="button"
-                      onClick={() => setPreviewFileId(row.requirements?.fileOneId || row.requirements?.fileTwoId || null)}
+                      onClick={() => setPreviewFileId(allDocs(row.requirements)[0]?.id ?? null)}
                       style={{ background: "#ffffff", color: "var(--ink)", border: "1px solid var(--line)", cursor: "pointer" }}
                     >
                       <FileCheck size={13} /> Attached Files
@@ -386,13 +357,13 @@ export function WorksDemandsPage() {
 
           {!rows.length && !result.isFetching && (
             <div style={{ background: "#ffffff", border: "1px solid var(--line)", borderRadius: "16px", padding: "30px 16px", textAlign: "center", color: "var(--muted)", fontSize: "13px" }}>
-              No works and demands available.
+              No works and categories available.
             </div>
           )}
         </div>
 
         <div className="country-design-pagination">
-          <span>{meta.total} Total Works &amp; Demands</span>
+          <span>{meta.total} Total Works &amp; Categories</span>
           <div>
             <button data-action-ui="neutral" data-action-size="normal" type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>← Previous</button>
             <span className="country-design-page-indicator">Page {page} of {Math.max(1, meta.totalPages)}</span>
@@ -411,8 +382,12 @@ export function WorksDemandsPage() {
           onClose={() => setOpen(false)}
           onSaved={async () => {
             setOpen(false);
-            toast.success("Work & Demand created successfully!");
-            await client.invalidateQueries({ queryKey: ["works-demands"] });
+            toast.success("Work & Category created successfully!");
+            await Promise.all([
+              client.invalidateQueries({ queryKey: ["works-demands"] }),
+              client.invalidateQueries({ queryKey: ["work-categories"] }),
+              client.invalidateQueries({ queryKey: ["work-category-summary"] }),
+            ]);
           }}
         />
       )}
@@ -423,91 +398,104 @@ export function WorksDemandsPage() {
           row={editRow}
           countries={result.data?.filters.countries ?? []}
           onClose={() => setEditRow(null)}
+          onDocsChanged={() => { void client.invalidateQueries({ queryKey: ["works-demands"] }); }}
+          onPreview={(id) => setPreviewFileId(id)}
           onSaved={async () => {
             setEditRow(null);
-            toast.success("Work & Demand updated successfully!");
-            await client.invalidateQueries({ queryKey: ["works-demands"] });
+            toast.success("Work & Category updated successfully!");
+            await Promise.all([
+              client.invalidateQueries({ queryKey: ["works-demands"] }),
+              client.invalidateQueries({ queryKey: ["work-categories"] }),
+              client.invalidateQueries({ queryKey: ["work-category-summary"] }),
+            ]);
           }}
         />
       )}
 
       {/* FILE PREVIEW MODAL */}
-      {previewFileId && (
-        <div role="dialog" aria-modal="true" aria-label="Dialog" className="master-modal-overlay"
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.6)",
-            backdropFilter: "blur(4px)",
-            display: "grid",
-            placeItems: "center",
-            zIndex: 1000,
-            padding: "20px",
-          }}
-          onClick={() => setPreviewFileId(null)}
-        >
-          <div className="master-modal-card master-modal-inline-card master-modal-panel"
-            style={{
-              background: "#fff",
-              borderRadius: "16px",
-              padding: "24px",
-              maxWidth: "800px",
-              width: "100%",
-              boxShadow: "0 20px 40px rgba(0,0,0,0.2)",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-              <b style={{ fontSize: "16px", color: "var(--ink)" }}>Attached Document Preview</b>
-              <button data-action-ui="neutral" data-action-size="icon" aria-label="Close dialog" className="master-modal-close"
-                type="button"
-                onClick={() => setPreviewFileId(null)}
-                style={{ border: "none", background: "#f1f5f9", borderRadius: "8px", padding: "6px", cursor: "pointer" }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="master-modal-panel" style={{ border: "1px solid var(--line)", borderRadius: "12px", overflow: "hidden", minHeight: "350px", display: "grid", placeItems: "center", background: "#f8fafc" }}>
-              <Image
-                src={`/api/files/${previewFileId}`}
-                alt="Demand Attachment"
-                width={800}
-                height={500}
-                unoptimized
-                style={{ maxWidth: "100%", maxHeight: "500px", height: "auto", objectFit: "contain" }}
-                onError={(e) => {
-                  (e.currentTarget as HTMLElement).style.display = "none";
-                }}
-              />
-              <div style={{ textAlign: "center", padding: "20px" }}>
-                <FileText size={40} color="#7258e8" style={{ margin: "0 auto 8px" }} />
-                <p style={{ fontSize: "13px", color: "var(--ink)", fontWeight: 600, margin: "0 0 8px" }}>
-                  Document attachment
-                </p>
-                <a data-action-ui="primary" data-action-size="normal"
-                  href={`/api/files/${previewFileId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    padding: "8px 16px",
-                    borderRadius: "8px",
-                    background: "#7258e8",
-                    color: "#fff",
-                    fontSize: "12px",
-                    fontWeight: 700,
-                    textDecoration: "none",
-                  }}
-                >
-                  <ExternalLink size={14} /> Open in New Tab
-                </a>
-              </div>
-            </div>
-          </div>
+      {previewFileId && (() => {
+        const doc = rows.flatMap((row) => allDocs(row.requirements)).find((d) => d.id === previewFileId);
+        return (
+          <RemoteScanViewer
+            url={`/api/demands/files/${previewFileId}`}
+            title="Scanned Document Copy"
+            name={doc?.name}
+            mimeType={doc?.mimeType || undefined}
+            onClose={() => setPreviewFileId(null)}
+          />
+        );
+      })()}
+    </div>
+  );
+}
+
+function allDocs(req?: Requirements): DemandDoc[] {
+  if (!req) return [];
+  const docs = [...(req.documents ?? [])];
+  if (req.fileOneId) docs.push({ id: req.fileOneId, name: "File 1", mimeType: "", size: 0 });
+  if (req.fileTwoId) docs.push({ id: req.fileTwoId, name: "File 2", mimeType: "", size: 0 });
+  return docs;
+}
+
+function DocumentPicker({
+  files,
+  onAdd,
+  onRemove,
+  existing = [],
+  onRemoveExisting,
+  onPreview,
+  busy,
+}: {
+  files: File[];
+  onAdd: (files: File[]) => void;
+  onRemove: (index: number) => void;
+  existing?: DemandDoc[];
+  onRemoveExisting?: (id: string) => void;
+  onPreview?: (id: string) => void;
+  busy?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const chip: React.CSSProperties = { display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc", fontSize: "12px", fontWeight: 600, color: "#1e293b" };
+  return (
+    <div style={{ display: "grid", gap: "8px" }}>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          if (picked.length) onAdd(picked);
+          e.target.value = "";
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => inputRef.current?.click()}
+        disabled={busy}
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", padding: "14px", border: "1.5px dashed #cbd5e1", borderRadius: "10px", background: "#fff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+      >
+        <FileText size={16} /> {busy ? "Uploading..." : "Click to attach documents (PDF, Word, Excel, images - max 10 MB each)"}
+      </button>
+      {existing.map((d) => (
+        <div key={d.id} style={chip}>
+          <FileText size={14} color="#7258e8" />
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.name}</span>
+          {d.size > 0 && <span style={{ color: "#64748b", fontWeight: 500 }}>{size(d.size)}</span>}
+          {onPreview && <button type="button" onClick={() => onPreview(d.id)} style={{ border: "none", background: "transparent", color: "#4f46e5", fontWeight: 700, cursor: "pointer", fontSize: "12px" }}>View</button>}
+          {onRemoveExisting && <button type="button" aria-label={`Remove ${d.name}`} onClick={() => onRemoveExisting(d.id)} style={{ border: "none", background: "transparent", color: "#dc2626", cursor: "pointer", display: "flex" }}><X size={14} /></button>}
         </div>
-      )}
+      ))}
+      {files.map((f, i) => (
+        <div key={`${f.name}-${i}`} style={chip}>
+          <FileText size={14} color="#64748b" />
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
+          <span style={{ color: "#64748b", fontWeight: 500 }}>{size(f.size)}</span>
+          <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onRemove(i)} style={{ border: "none", background: "transparent", color: "#dc2626", cursor: "pointer", display: "flex" }}><X size={14} /></button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -542,13 +530,24 @@ function SearchableCountryField({
   onChange,
   name,
   required = true,
+  allowed,
 }: {
   value: string;
   onChange: (val: string) => void;
   name?: string;
   listId?: string;
   required?: boolean;
+  /** Only these (active) country names can be chosen. */
+  allowed: string[];
 }) {
+  const options = useMemo(
+    () =>
+      allowed.map((n) => {
+        const hit = ALL_WORLD_COUNTRIES.find((c) => c.name.toLowerCase() === n.toLowerCase());
+        return hit ?? { name: n, code: "", flag: resolveCountryFlagEmoji(undefined, n) || "🌐" };
+      }),
+    [allowed],
+  );
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -576,19 +575,20 @@ function SearchableCountryField({
   const filteredCountries = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q || q === (value || "").toLowerCase()) {
-      return ALL_WORLD_COUNTRIES;
+      return options;
     }
-    return ALL_WORLD_COUNTRIES.filter(
+    return options.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.code.toLowerCase().includes(q)
     );
-  }, [search, value]);
+  }, [search, value, options]);
 
   const selectCountry = (countryName: string) => {
     onChange(countryName);
     setSearch(countryName);
     setIsOpen(false);
+    (document.activeElement as HTMLElement | null)?.blur?.();
   };
 
   return (
@@ -598,7 +598,8 @@ function SearchableCountryField({
       <div style={{ display: "flex", gap: "8px", alignItems: "center", width: "100%" }}>
         {/* Flag Icon Box */}
         <div
-          onClick={() => {
+          onClick={(e) => {
+            e.preventDefault();
             setIsOpen((prev) => !prev);
             if (!isOpen) setSearch(value || "");
           }}
@@ -636,7 +637,7 @@ function SearchableCountryField({
               setSearch(e.target.value);
               if (!isOpen) setIsOpen(true);
             }}
-            placeholder="e.g. Russia, Kuwait, Japan, Croatia"
+            placeholder="Select an active country"
             style={{
               ...inputStyle,
               paddingRight: "36px",
@@ -644,26 +645,29 @@ function SearchableCountryField({
             }}
             autoComplete="off"
           />
-          <button
-            type="button"
+          <span
+            role="button"
+            aria-label="Toggle country list"
             tabIndex={-1}
-            onClick={() => {
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.preventDefault();
               setIsOpen((prev) => !prev);
               if (!isOpen) setSearch(value || "");
             }}
             style={{
               position: "absolute",
-              right: "8px",
+              right: "10px",
               top: "50%",
               transform: "translateY(-50%)",
-              background: "transparent",
-              border: "none",
-              padding: "4px",
-              cursor: "pointer",
+              width: "20px",
+              height: "20px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
+              cursor: "pointer",
               color: "#64748b",
+              lineHeight: 0,
             }}
           >
             <ChevronDown
@@ -673,7 +677,7 @@ function SearchableCountryField({
                 transition: "transform 0.15s ease",
               }}
             />
-          </button>
+          </span>
         </div>
       </div>
 
@@ -702,7 +706,13 @@ function SearchableCountryField({
               return (
                 <div
                   key={c.code + "-" + c.name}
-                  onClick={() => selectCountry(c.name)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    // The field sits inside a <label>: stop the click from re-focusing the input (which reopens the list).
+                    e.preventDefault();
+                    e.stopPropagation();
+                    selectCountry(c.name);
+                  }}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -731,33 +741,17 @@ function SearchableCountryField({
                   >
                     {c.name}
                   </span>
-                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 700 }}>
-                    ({c.code})
-                  </span>
+                  {c.code && (
+                    <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 700 }}>
+                      ({c.code})
+                    </span>
+                  )}
                 </div>
               );
             })
           ) : (
             <div style={{ padding: "12px", textAlign: "center", fontSize: "12px", color: "#64748b" }}>
-              <p style={{ margin: "0 0 6px" }}>No matching country found.</p>
-              {search.trim() && (
-                <button
-                  type="button"
-                  onClick={() => selectCountry(search.trim())}
-                  style={{
-                    background: "#7258e8",
-                    color: "#fff",
-                    border: "none",
-                    borderRadius: "6px",
-                    padding: "6px 12px",
-                    fontSize: "11px",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  Use &quot;{search.trim()}&quot;
-                </button>
-              )}
+              <p style={{ margin: 0 }}>No matching active country. Add it in Country Setup first.</p>
             </div>
           )}
         </div>
@@ -781,11 +775,25 @@ function CreateDemandDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const [country, setCountry] = useState("Saudi Arabia");
+  const [country, setCountry] = useState(
+    () => (_propCountries ?? []).find((c) => /saudi/i.test(c)) ?? _propCountries?.[0] ?? "",
+  );
   const [companyName, setCompanyName] = useState("");
   const [status, setStatus] = useState("Active");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [existingCategories, setExistingCategories] = useState<string[]>([]);
+  const [docFiles, setDocFiles] = useState<File[]>([]);
+
+  // Suggest work categories already defined for the selected country.
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`/api/work-categories?country=${encodeURIComponent(country)}`)
+      .then((res) => (res.ok ? res.json() : { data: [] }))
+      .then((body) => { if (!cancelled) setExistingCategories(Array.isArray(body?.data) ? body.data : []); })
+      .catch(() => { if (!cancelled) setExistingCategories([]); });
+    return () => { cancelled = true; };
+  }, [country]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -812,6 +820,8 @@ function CreateDemandDialog({
       body.set("companyName", companyName.trim());
       body.set("country", country.trim());
       body.set("status", status);
+      body.delete("documents");
+      docFiles.forEach((f) => body.append("documents", f));
 
       const response = await fetch("/api/demands", { method: "POST", body });
       const result = await response.json();
@@ -824,7 +834,7 @@ function CreateDemandDialog({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Create Work & Demand" className="master-modal-overlay"
+    <div role="dialog" aria-modal="true" aria-label="Create Work & Category" className="master-modal-overlay"
       style={{
         position: "fixed",
         inset: 0,
@@ -856,10 +866,10 @@ function CreateDemandDialog({
         <div className="master-modal-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", paddingBottom: "14px", borderBottom: "1px solid var(--line)" }}>
           <div>
             <h2 style={{ fontSize: "19px", fontWeight: 800, color: "var(--ink)", margin: "0 0 3px" }}>
-              Create Work &amp; Demand
+              Create Work &amp; Category
             </h2>
             <p style={{ fontSize: "12px", color: "var(--muted)", margin: 0 }}>
-              Add a new foreign company demand and visa quota allocation.
+              Add a work category for a country with its company and work details.
             </p>
           </div>
           <button data-action-ui="neutral" data-action-size="icon" aria-label="Close dialog" className="master-modal-close"
@@ -897,6 +907,7 @@ function CreateDemandDialog({
                 value={country}
                 onChange={setCountry}
                 name="country"
+                allowed={_propCountries ?? []}
               />
             </OrbitField>
           </div>
@@ -918,48 +929,34 @@ function CreateDemandDialog({
           </div>
 
           {/* Row 2: Work Position, Work Hours, Salary */}
-          <OrbitField label="Work Position" required>
-            <input name="profession" defaultValue="Electrician" placeholder="e.g. Electrician, Driver, Plumber" style={inputStyle} />
+          <OrbitField label="Work Category" required>
+            <input name="profession" list="create-demand-categories" defaultValue="Electrician" placeholder="e.g. Fitting, Cleaning, Housekeeping Worker" style={inputStyle} />
+            <datalist id="create-demand-categories">
+              {existingCategories.map((c) => <option key={c} value={c} />)}
+            </datalist>
           </OrbitField>
 
           <OrbitField label="Work Hours">
             <input name="workHour" placeholder="e.g. 8 Hours / 10 Hours" style={inputStyle} />
           </OrbitField>
 
-          <OrbitField label="Salary (Monthly)" required>
-            <input name="salary" type="number" min="0" step="0.01" defaultValue="1800" placeholder="e.g. 1800" style={inputStyle} />
-          </OrbitField>
-
-          {/* Row 3: Work Location, Visa Quantity, Sale Visa Quantity */}
           <OrbitField label="Work Location">
             <input name="workLocation" placeholder="e.g. Riyadh, Dubai, Dammam" style={inputStyle} />
           </OrbitField>
 
-          <OrbitField label="Visa Quantity" required>
-            <input name="visaQuantity" type="number" min="1" defaultValue="50" placeholder="Total visa quota" style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Sale Visa Quantity">
-            <input name="saleVisaQuantity" type="number" min="0" defaultValue="0" placeholder="Initial sold visas" style={inputStyle} />
-          </OrbitField>
-
-          {/* Row 4: Visa Rate, Deadline, Commission Per File */}
-          <OrbitField label="Visa Rate (Cost)">
-            <input name="visaRate" type="number" min="0" step="0.01" placeholder="e.g. 450000" style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Deadline">
-            <input name="deadline" type="date" style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Commission Per File">
-            <input name="commissionPerFile" type="number" min="0" step="0.01" placeholder="e.g. 20000" style={inputStyle} />
-          </OrbitField>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Documents (optional)</div>
+            <DocumentPicker
+              files={docFiles}
+              onAdd={(picked) => setDocFiles((prev) => [...prev, ...picked].slice(0, 10))}
+              onRemove={(i) => setDocFiles((prev) => prev.filter((_, idx) => idx !== i))}
+            />
+          </div>
 
           {/* Row 5: Requirements / Note */}
           <div style={{ gridColumn: "1 / -1" }}>
             <OrbitField label="Requirements / Note">
-              <textarea name="note" rows={3} placeholder="Additional job details or quota notes..." style={textareaStyle} />
+              <textarea name="note" rows={3} placeholder="Additional work category details or notes..." style={textareaStyle} />
             </OrbitField>
           </div>
         </div>
@@ -996,7 +993,7 @@ function CreateDemandDialog({
               boxShadow: "0 2px 8px rgba(114,88,232,0.3)",
             }}
           >
-            {saving ? "Creating Demand..." : "Save Work & Demand"}
+            {saving ? "Creating..." : "Save Work & Category"}
           </button>
         </div>
       </form>
@@ -1009,23 +1006,55 @@ function EditDemandDialog({
   countries: _propCountries,
   onClose,
   onSaved,
+  onDocsChanged,
+  onPreview,
 }: {
   row: Row;
   countries?: string[];
   onClose: () => void;
   onSaved: () => Promise<void>;
+  onDocsChanged?: () => void;
+  onPreview?: (id: string) => void;
 }) {
+  const [docs, setDocs] = useState<DemandDoc[]>(row.requirements?.documents ?? []);
+  const [docBusy, setDocBusy] = useState(false);
+
+  async function uploadDocs(picked: File[]) {
+    setDocBusy(true);
+    setError("");
+    try {
+      const body = new FormData();
+      picked.forEach((f) => body.append("documents", f));
+      const res = await fetch(`/api/demands/${row.id}/documents`, { method: "POST", body });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message ?? "Could not upload documents");
+      setDocs(json.data);
+      onDocsChanged?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not upload documents");
+    } finally {
+      setDocBusy(false);
+    }
+  }
+
+  async function removeDoc(fileId: string) {
+    setError("");
+    try {
+      const res = await fetch(`/api/demands/${row.id}/documents?fileId=${encodeURIComponent(fileId)}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message ?? "Could not remove document");
+      setDocs(json.data);
+      onDocsChanged?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not remove document");
+    }
+  }
+
   const [country, setCountry] = useState(row.country || "Saudi Arabia");
   const [companyName, setCompanyName] = useState(row.company?.name || "");
   const [profession, setProfession] = useState(row.profession);
-  const [salary, setSalary] = useState(String(row.salary));
   const [workHour, setWorkHour] = useState(row.requirements?.workHour || "");
   const [workLocation, setWorkLocation] = useState(row.requirements?.workLocation || "");
-  const [visaQuantity, setVisaQuantity] = useState(String(row.visaQuantity ?? row.quantity ?? 50));
-  const [saleVisaQuantity, setSaleVisaQuantity] = useState(String(row.saleVisaQuantity ?? row.requirements?.saleVisaQuantity ?? 0));
-  const [visaRate, setVisaRate] = useState(String(row.visaRate || ""));
-  const [commissionPerFile, setCommissionPerFile] = useState(String(row.commissionPerFile || ""));
-  const [deadline, setDeadline] = useState(row.deadline ? new Date(row.deadline).toISOString().split("T")[0] : "");
   const [note, setNote] = useState(row.requirements?.note || "");
   const [status, setStatus] = useState(row.status || "Active");
   const [saving, setSaving] = useState(false);
@@ -1051,14 +1080,8 @@ function EditDemandDialog({
           companyName: companyName.trim(),
           country: country.trim(),
           profession,
-          salary: Number(salary),
           workHour,
           workLocation,
-          visaQuantity: Number(visaQuantity),
-          saleVisaQuantity: Number(saleVisaQuantity),
-          visaRate: Number(visaRate),
-          commissionPerFile: Number(commissionPerFile),
-          deadline: deadline || null,
           note,
           status,
         }),
@@ -1073,7 +1096,7 @@ function EditDemandDialog({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Edit Work & Demand:" className="master-modal-overlay"
+    <div role="dialog" aria-modal="true" aria-label="Edit Work & Category:" className="master-modal-overlay"
       style={{
         position: "fixed",
         inset: 0,
@@ -1104,7 +1127,7 @@ function EditDemandDialog({
         <div className="master-modal-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", paddingBottom: "14px", borderBottom: "1px solid var(--line)" }}>
           <div>
             <h2 style={{ fontSize: "19px", fontWeight: 800, color: "var(--ink)", margin: "0 0 3px" }}>
-              Edit Work &amp; Demand: <span className="master-modal-accent" style={{ color: "#7258e8" }}>{row.demandNo}</span>
+              Edit Work &amp; Category: <span className="master-modal-accent" style={{ color: "#7258e8" }}>{row.demandNo}</span>
             </h2>
             <p style={{ fontSize: "12px", color: "var(--muted)", margin: 0 }}>
               {companyName || "Corporate Employer"} — <b>{country}</b>
@@ -1143,6 +1166,7 @@ function EditDemandDialog({
               onChange={setCountry}
               name="country"
               listId="edit-demand-country-presets"
+              allowed={Array.from(new Set([...(_propCountries ?? []), ...(row.country ? [row.country] : [])]))}
             />
           </OrbitField>
 
@@ -1155,7 +1179,7 @@ function EditDemandDialog({
           </OrbitField>
 
           {/* Row 2: Work Position, Work Hours, Salary */}
-          <OrbitField label="Work Position" required>
+          <OrbitField label="Work Category" required>
             <input value={profession} onChange={(e) => setProfession(e.target.value)} required style={inputStyle} />
           </OrbitField>
 
@@ -1163,40 +1187,28 @@ function EditDemandDialog({
             <input value={workHour} onChange={(e) => setWorkHour(e.target.value)} placeholder="e.g. 8 Hours / 10 Hours" style={inputStyle} />
           </OrbitField>
 
-          <OrbitField label="Salary (Monthly)" required>
-            <input type="number" min="0" step="0.01" value={salary} onChange={(e) => setSalary(e.target.value)} required style={inputStyle} />
-          </OrbitField>
-
           {/* Row 3: Work Location, Visa Quantity, Sale Visa Quantity */}
           <OrbitField label="Work Location">
             <input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} placeholder="e.g. Riyadh, Dubai, Dammam" style={inputStyle} />
           </OrbitField>
 
-          <OrbitField label="Visa Quantity" required>
-            <input type="number" min="1" value={visaQuantity} onChange={(e) => setVisaQuantity(e.target.value)} required style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Sale Visa Quantity">
-            <input type="number" min="0" value={saleVisaQuantity} onChange={(e) => setSaleVisaQuantity(e.target.value)} style={inputStyle} />
-          </OrbitField>
-
-          {/* Row 4: Visa Rate (Cost), Deadline, Commission Per File */}
-          <OrbitField label="Visa Rate (Cost)">
-            <input type="number" min="0" step="0.01" value={visaRate} onChange={(e) => setVisaRate(e.target.value)} placeholder="e.g. 450000" style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Deadline">
-            <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} style={inputStyle} />
-          </OrbitField>
-
-          <OrbitField label="Commission Per File">
-            <input type="number" min="0" step="0.01" value={commissionPerFile} onChange={(e) => setCommissionPerFile(e.target.value)} placeholder="e.g. 20000" style={inputStyle} />
-          </OrbitField>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Documents (optional)</div>
+            <DocumentPicker
+              files={[]}
+              onAdd={uploadDocs}
+              onRemove={() => {}}
+              existing={docs}
+              onRemoveExisting={removeDoc}
+              onPreview={onPreview}
+              busy={docBusy}
+            />
+          </div>
 
           {/* Row 5: Requirements / Note */}
           <div style={{ gridColumn: "1 / -1" }}>
             <OrbitField label="Requirements / Note">
-              <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Additional job details or quota notes..." style={textareaStyle} />
+              <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Additional work category details or notes..." style={textareaStyle} />
             </OrbitField>
           </div>
         </div>

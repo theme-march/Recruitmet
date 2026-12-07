@@ -1,3 +1,4 @@
+import { clientSafeMessage } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { withApiAccess } from "@/lib/api-access";
@@ -24,7 +25,7 @@ async function GETHandler(request: NextRequest) {
   } catch (error: any) {
     console.error("Passport search error:", error);
     return NextResponse.json(
-      { error: error?.message || "Search failed", candidates: [] },
+      { error: clientSafeMessage(error, "Search failed"), candidates: [] },
       { status: 500 }
     );
   }

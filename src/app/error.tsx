@@ -13,7 +13,11 @@ export default function Error({
 }) {
   useEffect(() => {
     // Log the error to an error reporting service or console
-    console.error("Next.js Error Boundary caught an error:", error);
+    // Hook point: a monitoring SDK can listen for this event (window "app:error"). Production logs only non-sensitive context.
+    const detail = { scope: "app", digest: error.digest, name: error.name, message: error.message };
+    window.dispatchEvent(new CustomEvent("app:error", { detail }));
+    if (process.env.NODE_ENV === "production") console.error("[app-error]", detail.scope, error.digest ?? "no-digest");
+    else console.error("[app-error]", detail.scope, error);
   }, [error]);
 
   return (

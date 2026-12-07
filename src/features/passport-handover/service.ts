@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { AppError } from "@/lib/errors";
 import type { HandoverType, HandoverMode, HandoverStatus, HandoverItemStatus } from "@prisma/client";
 
 export type CreateHandoverItemInput = {
@@ -380,53 +382,95 @@ export async function createPassportHandover(
     );
 
     if (candidateIds.length !== input.items.length) {
-      throw new Error(
-        "Access Denied: Every passport must be linked to a candidate assigned to your desk."
+      throw new AppError(
+        "FORBIDDEN",
+        "Access Denied: Every passport must be linked to a candidate assigned to your desk.",
+        403
       );
     }
 
-    if (candidateIds.length > 0) {
-      const allowedCount = await prisma.candidate.count({
-        where: {
-          id: { in: candidateIds },
-          OR: [
-            { assignedToId: officerId },
-            { files: { some: { assignedToId: officerId } } },
-          ],
-        },
-      });
+    const allowedCount = await prisma.candidate.count({
+      where: {
+        id: { in: candidateIds },
+        OR: [
+          { assignedToId: officerId },
+          { files: { some: { assignedToId: officerId } } },
+        ],
+      },
+    });
 
-      if (allowedCount !== candidateIds.length) {
-        throw new Error(
-          "Access Denied: You can only create passport handover for candidates assigned to your desk."
-        );
-      }
+    if (allowedCount !== candidateIds.length) {
+      throw new AppError(
+        "FORBIDDEN",
+        "Access Denied: You can only create passport handover for candidates assigned to your desk.",
+        403
+      );
     }
   }
 
-  // Safety Check: Check for active PENDING handovers
-  const passportNumbers = input.items.map((i) => i.passportNumber.trim()).filter(Boolean);
-  const activeItems = await prisma.passportHandoverItem.findMany({
-    where: {
-      passportNumber: { in: passportNumbers },
-      status: "PENDING",
-    },
-    include: {
-      handover: {
-        select: { id: true, handoverNo: true, takerName: true, status: true, handoverMode: true },
-      },
-    },
+  // Never trust the client-supplied passport number: derive it from the candidate record.
+  const dbCandidates = await prisma.candidate.findMany({
+    where: { id: { in: input.items.map((i) => i.candidateId).filter(Boolean) } },
+    select: { id: true, passportNo: true },
   });
+  const candidatePassport = new Map(dbCandidates.map((c) => [c.id, c.passportNo]));
+  input = {
+    ...input,
+    items: input.items.map((item) => {
+      if (!candidatePassport.has(item.candidateId)) {
+        throw new AppError("NOT_FOUND", "Candidate not found.", 404);
+      }
+      const onRecord = candidatePassport.get(item.candidateId)?.trim();
+      return { ...item, passportNumber: onRecord || item.passportNumber };
+    }),
+  };
 
-  if (activeItems.length > 0 && !input.allowTransfer) {
-    const first = activeItems[0];
-    throw new Error(
-      `Passport "${first.passportNumber}" is already handed out under ${first.handover.handoverNo} to "${first.handover.takerName}". Please collect it or enable Chain Transfer to re-assign custody.`
-    );
+  const passportNumbers = input.items.map((i) => (i.passportNumber ?? "").trim()).filter(Boolean);
+  if (passportNumbers.length !== input.items.length) {
+    throw new AppError("VALIDATION_ERROR", "Every item needs a passport number.", 422);
   }
 
   // Execute in an atomic transaction to ensure safe concurrency and avoid double-dispatch
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await createHandoverTx(input, passportNumbers, createdById, officerId);
+    } catch (e) {
+      if (attempt < 4 && (e as { code?: string })?.code === "P2002") continue;
+      throw e;
+    }
+  }
+}
+
+async function createHandoverTx(
+  input: CreateHandoverInput,
+  passportNumbers: string[],
+  createdById?: string,
+  officerId?: string
+) {
   return await prisma.$transaction(async (tx) => {
+    // Safety check inside the transaction: only PENDING items, scoped to the same desk as the caller.
+    const activeItems = await tx.passportHandoverItem.findMany({
+      where: {
+        passportNumber: { in: passportNumbers },
+        status: "PENDING",
+        ...(officerId ? { candidate: candidateDeskWhere(officerId)! } : {}),
+      },
+      include: {
+        handover: {
+          select: { id: true, handoverNo: true, takerName: true, status: true, handoverMode: true },
+        },
+      },
+    });
+
+    if (activeItems.length > 0 && !input.allowTransfer) {
+      const first = activeItems[0];
+      throw new AppError(
+        "CONFLICT",
+        `Passport "${first.passportNumber}" is already handed out under ${first.handover.handoverNo} to "${first.handover.takerName}". Please collect it or enable Chain Transfer to re-assign custody.`,
+        409
+      );
+    }
+
     const handoverNo = await generateHandoverNo(tx);
 
     const transferNotes: string[] = [];
@@ -568,24 +612,32 @@ export async function collectPassportItems(
     throw new Error("Handover record not found.");
   }
 
-  if (officerId) {
-    const isOwner = handover.items.every((it) => {
-      const c = it.candidate;
-      if (!c) return false;
-      return (
-        c.assignedToId === officerId ||
-        c.files.some((f) => f.assignedToId === officerId)
-      );
-    });
-
-    if (!isOwner) {
-      throw new Error(
-        "Access Denied: You cannot collect or update another officer's passport handover."
-      );
-    }
+  const isOwnItem = (it: (typeof handover.items)[number]) => {
+    const c = it.candidate;
+    return Boolean(c && (c.assignedToId === officerId || c.files.some((f) => f.assignedToId === officerId)));
+  };
+  if (officerId && !handover.items.some(isOwnItem)) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Access Denied: You cannot collect or update another officer's passport handover.",
+      403
+    );
   }
 
   const now = new Date();
+
+  // Every item must belong to THIS handover and still be pending; status must be a known value.
+  const ownItems = new Map(handover.items.map((it) => [it.id, it]));
+  const allowedStatuses = ["COLLECTED", "REJECTED_OR_LOST"];
+  for (const c of collections) {
+    const item = ownItems.get(c.itemId);
+    if (!item) throw new Error("Selected passport does not belong to this handover.");
+    if (officerId && !isOwnItem(item)) {
+      throw new AppError("FORBIDDEN", "Access Denied: You can only collect passports of your own assigned candidates.", 403);
+    }
+    if (item.status !== "PENDING") throw new Error("This passport has already been collected or closed.");
+    if (c.status && !allowedStatuses.includes(c.status as string)) throw new Error(`Invalid collection status "${c.status}".`);
+  }
 
   return await prisma.$transaction(async (tx) => {
     // Update specified items
@@ -637,7 +689,11 @@ export async function collectPassportItems(
 /**
  * Delete a handover
  */
-export async function deletePassportHandover(handoverId: string, officerId?: string) {
+export async function deletePassportHandover(
+  handoverId: string,
+  officerId?: string,
+  actor?: { userId?: string; role?: string }
+) {
   const handover = await prisma.passportHandover.findUnique({
     where: { id: handoverId },
     include: {
@@ -655,7 +711,7 @@ export async function deletePassportHandover(handoverId: string, officerId?: str
   });
 
   if (!handover) {
-    throw new Error("Handover record not found.");
+    throw new AppError("NOT_FOUND", "Handover record not found.", 404);
   }
 
   if (officerId) {
@@ -671,13 +727,41 @@ export async function deletePassportHandover(handoverId: string, officerId?: str
       });
 
     if (!isDeskOwner) {
-      throw new Error(
-        "Access Denied: You can only delete passport handovers for candidates assigned to your desk."
+      throw new AppError(
+        "FORBIDDEN",
+        "Access Denied: You can only delete passport handovers for candidates assigned to your desk.",
+        403
       );
     }
   }
 
-  return await prisma.passportHandover.delete({
-    where: { id: handoverId },
+  // officerId is undefined only for super admins.
+  if (officerId && handover.items.some((it) => it.status === "PENDING")) {
+    throw new AppError(
+      "CONFLICT",
+      "This handover still has passports out (pending). Collect them before deleting.",
+      409
+    );
+  }
+
+  return await prisma.$transaction(async (tx) => {
+    const deleted = await tx.passportHandover.delete({ where: { id: handoverId } });
+    await tx.auditLog.create({
+      data: {
+        userId: actor?.userId ?? null,
+        role: actor?.role ?? null,
+        module: "Passport Handover",
+        recordId: handoverId,
+        action: "DELETE",
+        oldValue: {
+          handoverNo: handover.handoverNo,
+          status: handover.status,
+          takerName: handover.takerName,
+          items: handover.items.map((i) => ({ passportNumber: i.passportNumber, status: i.status })),
+        },
+        correlationId: randomUUID(),
+      },
+    });
+    return deleted;
   });
 }

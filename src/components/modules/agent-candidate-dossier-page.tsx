@@ -1,4 +1,5 @@
 "use client";
+import { safeUrl } from "./safe-url";
 
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -567,18 +568,19 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
       {/* 2. CANDIDATE PROFILE HERO HEADER */}
       <section className="portal-hero" aria-label="Candidate profile">
         <div className="portal-identity">
-          <div className="portal-avatar">
-            {cand.photo ? (
+          <div className="portal-avatar" style={{ position: "relative", overflow: "hidden" }}>
+            {/* Initials stay underneath: if the photo is missing or fails to load, they show instead of a broken-image alt text. */}
+            <span style={{ display: "grid", placeItems: "center", width: "100%", height: "100%" }}>{(cand.fullName || "CA").slice(0, 2).toUpperCase()}</span>
+            {cand.photo && (
               <Image
                 src={cand.photo}
-                alt={cand.fullName || "Candidate"}
+                alt=""
                 width={60}
                 height={60}
                 unoptimized
-                style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "16px" }}
+                onError={(event) => { event.currentTarget.style.display = "none"; }}
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit" }}
               />
-            ) : (
-              (cand.fullName || "CA").slice(0, 2).toUpperCase()
             )}
           </div>
 
@@ -632,232 +634,6 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
         </div>
       </section>
 
-      {/* 3. STAGE PROCESSING PIPELINE (PROGRESS WORKFLOW - MATCHING REQUIREMENTS PANEL) */}
-      {(() => {
-        const matchedCountry = (countriesQuery.data as any[])?.find((c: any) => {
-          const cName = (c.name || "").toLowerCase();
-          const cCode = (c.code || "").toLowerCase();
-          const fName = (fileData.country || "").toLowerCase();
-          if (!fName) return false;
-          return cName === fName || cCode === fName || fName.includes(cName) || cName.includes(fName);
-        });
-
-        // Stage aliases for matching current file status to pipeline step
-        const getStageAliases = (code?: string, id?: string, label?: string): string[] => {
-          const list: string[] = [];
-          if (id) list.push(id.toLowerCase());
-          if (label) list.push(label.toLowerCase());
-          switch (code) {
-            case "PASSPORT":
-              list.push("passport", "passport entry", "pp", "passport scan", "passport validity");
-              break;
-            case "MEDICAL":
-              list.push("medical", "gamca", "fitness", "fit result", "medical fitness");
-              break;
-            case "FIT_CARD":
-              list.push("fit card", "medical fit card", "fitcard", "fit_card", "fit card status");
-              break;
-            case "PCC":
-              list.push("police", "pcc", "police clearance", "police pcc", "police verification");
-              break;
-            case "PAYMENT":
-              list.push("payment", "deposit", "first payment", "second payment", "pending 2nd payment", "pending second payment", "fee", "deposits & fee");
-              break;
-            case "TAKAMUL":
-              list.push("takamul", "svp", "skill test", "svp skill test");
-              break;
-            case "MOFA":
-              list.push("mofa", "enjaz", "embassy", "visa / mofa", "visa mofa", "embassy stamp");
-              break;
-            case "LABOR_APPROVAL":
-              list.push("approval application", "offer letter", "offer_letter", "labor approval", "mohre", "work permit");
-              break;
-            case "VISA_STAMPING":
-              list.push("visa", "visa stamping", "e-visa stamping", "e-visa", "evisa", "entry visa", "visa done");
-              break;
-            case "MANPOWER":
-              list.push("manpower", "bmet", "smart card", "bmet smart card");
-              break;
-            case "FLIGHT":
-              list.push("flight", "departure", "flight departure", "ticket", "ready to flight", "ready for flight", "ticket & depart");
-              break;
-            default:
-              break;
-          }
-          return [...new Set(list)];
-        };
-
-        let stagesList: { id: string; code?: string; label: string; subtitle?: string; aliases: string[] }[] = [];
-
-        if (matchedCountry?.workflow && Array.isArray(matchedCountry.workflow) && matchedCountry.workflow.length > 0) {
-          const activeWorkflow = matchedCountry.workflow
-            .filter((w: any) => w.active !== false)
-            .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-
-          if (activeWorkflow.length > 0) {
-            stagesList = activeWorkflow.map((w: any) => {
-              const masterDef = MASTER_STAGES.find((s) => s.code === w.code);
-              const stageId = masterDef ? masterDef.id : (w.name || w.code);
-              const stageLabel = w.name || masterDef?.label || "Stage";
-              return {
-                id: stageId,
-                code: w.code,
-                label: stageLabel,
-                subtitle: w.subtitle || masterDef?.subtitle || "",
-                aliases: getStageAliases(w.code, stageId, stageLabel),
-              };
-            });
-          }
-        }
-
-        if (stagesList.length === 0) {
-          const defStages = getDefaultStagesForCountry(fileData.country || "Oman", matchedCountry?.workflowType);
-          stagesList = defStages.map((s) => ({
-            id: s.id,
-            code: s.code,
-            label: s.label,
-            subtitle: s.subtitle,
-            aliases: getStageAliases(s.code, s.id, s.label),
-          }));
-        }
-
-        const currentStageRaw = fileData.currentStage || "Passport Entry";
-        const matchStage = (stageObj: { id: string; label: string; code?: string; aliases: string[] }, target: string) => {
-          if (!target) return false;
-          const norm = target.trim().toLowerCase().replace(/[_\s-]+/g, " ");
-          if (stageObj.id.toLowerCase().replace(/[_\s-]+/g, " ") === norm) return true;
-          if (stageObj.label.toLowerCase().replace(/[_\s-]+/g, " ") === norm) return true;
-          if (stageObj.code && stageObj.code.toLowerCase().replace(/[_\s-]+/g, " ") === norm) return true;
-          return stageObj.aliases.some((a) => {
-            const aNorm = a.toLowerCase().replace(/[_\s-]+/g, " ");
-            return aNorm === norm || norm.includes(aNorm) || aNorm.includes(norm);
-          });
-        };
-
-        const isStageDataComplete = (stageCode?: string, stageId?: string): boolean => {
-          const code = (stageCode || "").toUpperCase();
-          const idNorm = (stageId || "").toLowerCase();
-
-          if (code === "PASSPORT" || idNorm.includes("passport")) {
-            return Boolean(resolvedPassportNo || cand?.passportNo || passport?.passportNumber);
-          }
-          if (code === "MEDICAL" || idNorm.includes("medical")) {
-            return Boolean(medical?.fitnessStatus || medical?.centerName || (fileData?.medical && fileData.medical.length > 0));
-          }
-          if (code === "FIT_CARD" || idNorm.includes("fit card") || idNorm.includes("fitcard")) {
-            return Boolean(
-              (medical as any)?.fitCardStatus ||
-              (fileData?.medical && fileData.medical.some((m: any) => m.metadata?.fitCardStatus || /fit|received|updated/i.test(m.metadata?.fitCardStatus || m.result || ""))) ||
-              (fileData?.workflowEvents && fileData.workflowEvents.some((e: any) => e.stage === "FIT_CARD" && e.status !== "Rejected" && e.status !== "Pending"))
-            );
-          }
-          if (code === "PCC" || idNorm.includes("police")) {
-            return Boolean(police?.certificateNo || (fileData?.police && fileData.police.length > 0));
-          }
-          if (code === "PAYMENT" || idNorm.includes("payment")) {
-            return Boolean((fileData?.totalPaid || 0) > 0 || (payments && payments.length > 0));
-          }
-          if (code === "TAKAMUL" || idNorm.includes("takamul")) {
-            return Boolean(takamul?.certificateNo || (fileData?.takamul && fileData.takamul.length > 0));
-          }
-          if (code === "MOFA" || idNorm.includes("mofa")) {
-            return Boolean(mofa?.mofaNumber || (fileData?.mofa && fileData.mofa.length > 0) || (fileData?.visas && fileData.visas.length > 0));
-          }
-          if (code === "LABOR_APPROVAL" || idNorm.includes("approval") || idNorm.includes("offer")) {
-            return Boolean(visa?.visaNumber || (fileData?.visas && fileData.visas.length > 0));
-          }
-          if (code === "VISA_STAMPING" || idNorm.includes("visa")) {
-            return Boolean(visa?.visaNumber || (fileData?.visas && fileData.visas.some((v: any) => v.visaNumber && v.status !== "Rejected")));
-          }
-          if (code === "MANPOWER" || idNorm.includes("manpower")) {
-            return Boolean(manpower?.cardNo || (fileData?.manpower && fileData.manpower.length > 0));
-          }
-          if (code === "FLIGHT" || idNorm.includes("flight")) {
-            return Boolean(flight?.ticketNumber || (fileData?.flights && fileData.flights.length > 0) || fileData?.status === "COMPLETED");
-          }
-          return false;
-        };
-
-        const isFileCompleted = fileData?.status === "COMPLETED" || (currentStageRaw.toLowerCase().includes("flight") && (fileData?.flights?.length > 0 || flight?.ticketNumber));
-        const currentIdx = stagesList.findIndex((st) => matchStage(st, currentStageRaw));
-
-        const completedCount = stagesList.filter((st, idx) => {
-          if (isFileCompleted) return true;
-          if (currentIdx !== -1 && idx < currentIdx) return true;
-          return isStageDataComplete(st.code, st.id);
-        }).length;
-        const progressPercent = Math.min(100, Math.round((completedCount / stagesList.length) * 100));
-
-        return (
-          <div className="portal-section-card">
-            <div className="portal-card-header" style={{ borderBottom: "none", paddingBottom: 0 }}>
-              <div>
-                <h3 className="portal-card-title" style={{ fontSize: "14px" }}>
-                  Stage Processing Pipeline (Progress Workflow)
-                </h3>
-                <span style={{ fontSize: "12px", color: "#64748b" }}>
-                  Recruitment milestone progress for {fileData.country || "Overseas Deployment"} • Stage {currentIdx !== -1 ? currentIdx + 1 : 1} of {stagesList.length} (✓ {completedCount} of {stagesList.length} Milestones Done, {progressPercent}%)
-                </span>
-              </div>
-
-              <span className="portal-card-badge success" style={{ borderRadius: "9999px" }}>
-                Current Active Milestone: <b>{fileData.currentStage?.replace(/[_-]+/g, " ") || "Active"}</b>
-              </span>
-            </div>
-
-            <div className="portal-scroll" style={{ display: "flex", gap: "8px", overflowX: "auto", paddingBottom: "6px" }}>
-              {stagesList.map((st, idx) => {
-                const isMatch = matchStage(st, currentStageRaw);
-                const isPastStage = currentIdx !== -1 ? idx < currentIdx : false;
-                const hasData = isStageDataComplete(st.code, st.id);
-
-                let isDone = isFileCompleted || isPastStage || hasData;
-                let isCurrent = !isFileCompleted && (currentIdx !== -1 ? idx === currentIdx : isMatch);
-
-                if (isCurrent && !isFileCompleted && currentIdx !== stagesList.length - 1) {
-                  isDone = false;
-                }
-
-                return (
-                  <div
-                    className="portal-card portal-pipeline-step"
-                    key={st.id}
-                    style={{
-                      flex: "1 0 110px",
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      padding: "10px 8px",
-                      borderRadius: "12px",
-                      background: isCurrent ? "#007aff" : isDone ? "#f0fdf4" : "#f8fafc",
-                      border: isCurrent ? "1.5px solid #007aff" : isDone ? "1px solid #bbf7d0" : "1px solid #e2e8f0",
-                      color: isCurrent ? "#ffffff" : isDone ? "#166534" : "#64748b",
-                      textAlign: "center",
-                      position: "relative",
-                      transition: "all 0.15s ease",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>
-                      <span style={{ fontSize: "10px", fontWeight: 600, opacity: isCurrent ? 0.8 : 0.6 }}>Step {idx + 1}</span>
-                      {isDone ? (
-                        <CheckCircle2 size={13} color="#16a34a" />
-                      ) : isCurrent ? (
-                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#a5b4fc", display: "inline-block" }} />
-                      ) : (
-                        <Clock size={11} color="#94a3b8" />
-                      )}
-                    </div>
-                    <strong style={{ fontSize: "11.5px", fontWeight: 600, whiteSpace: "nowrap" }}>{st.label}</strong>
-                    <small style={{ fontSize: "10px", opacity: isCurrent ? 0.85 : 0.7, marginTop: "2px" }}>
-                      {isDone ? "✓ Completed" : isCurrent ? "● Active Stage" : "Pending"}
-                    </small>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
 
       {/* 4. FINANCIAL LEDGER STRIP CARDS (MATCHING REQUIREMENTS PANEL) */}
       <div className="portal-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "14px" }}>
@@ -1332,7 +1108,7 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
                               setPreviewDoc({
                                 name: item.file?.fileName || item.name,
                                 type: item.name,
-                                fileData: item.file?.url,
+                                fileData: safeUrl(item.file?.url, { allowData: true }),
                               })
                             }
                             className="portal-print-btn portal-print-btn-blue"
@@ -1340,7 +1116,7 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
                             <Eye size={12} /> View
                           </button>
                           <a
-                            href={item.file.url}
+                            href={safeUrl(item.file.url) ?? "#"}
                             download={item.file.fileName || `${item.name}.pdf`}
                             className="portal-toolbar-btn"
                             title="Download document"
@@ -2086,6 +1862,89 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
           </div>
         </div>
       )}
+
+      {/* PLAIN REPORT (visible only when printing) */}
+      <section className="print-report" aria-hidden="true">
+        <h1>Candidate Dossier Report</h1>
+        <div className="print-report-meta">
+          <span>File No: {fileData.fileNo}</span>
+          <span>Stage: {fileData.currentStage?.replace(/[_-]+/g, " ") || "-"}</span>
+          <span>Printed: {new Date().toLocaleString("en-GB")}</span>
+        </div>
+
+        <h2>Candidate Information</h2>
+        <table className="kv">
+          <tbody>
+            <tr><th>Full Name</th><td>{cand.fullName || "-"}</td><th>Phone</th><td>{cand.phone || "-"}</td></tr>
+            <tr><th>Father&apos;s Name</th><td>{cand.fatherName || passport.fatherName || "-"}</td><th>Mother&apos;s Name</th><td>{cand.motherName || passport.motherName || "-"}</td></tr>
+            <tr><th>Date of Birth</th><td>{formatDate(cand.dob || passport.dob)}</td><th>National ID</th><td>{cand.nationalId || passport.nid || "-"}</td></tr>
+            <tr><th>Passport No</th><td>{resolvedPassportNo || "-"}</td><th>Passport Expiry</th><td>{formatDate(passport.expiryDate)}</td></tr>
+            <tr><th>Destination</th><td>{fileData.country || "-"}</td><th>Profession</th><td>{fileData.profession || "-"}</td></tr>
+            <tr><th>Address</th><td colSpan={3}>{cand.address || passport.address || "-"}</td></tr>
+          </tbody>
+        </table>
+
+        <h2>Payment Summary</h2>
+        <table className="kv">
+          <tbody>
+            <tr>
+              <th>Contract Package</th><td>{Number(fileData.packageCost || 0).toLocaleString()} BDT</td>
+              <th>Total Paid</th><td>{Number(fileData.totalPaid || 0).toLocaleString()} BDT</td>
+              <th>Remaining Due</th><td>{Number(fileData.dueAmount || 0).toLocaleString()} BDT</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2>Payment Transactions</h2>
+        <table>
+          <thead>
+            <tr><th>SL</th><th>Date</th><th>Receipt / Ref</th><th>Type</th><th>Method</th><th className="num">Amount (BDT)</th></tr>
+          </thead>
+          <tbody>
+            {payments.length === 0 ? (
+              <tr><td colSpan={6}>No payment transactions recorded.</td></tr>
+            ) : (
+              payments.map((p: any, idx: number) => (
+                <tr key={p.id || idx}>
+                  <td>{idx + 1}</td>
+                  <td>{formatDate(p.collectedAt || p.createdAt)}</td>
+                  <td>{p.reference || p.paymentNo || `REC-${idx + 1}`}</td>
+                  <td>{p.type || "Candidate Deposit"}</td>
+                  <td>{p.method || "Cash at Office"}</td>
+                  <td className="num">{Number(p.amount || 0).toLocaleString()}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+
+        <h2>Document Checklist</h2>
+        <table>
+          <thead>
+            <tr><th>SL</th><th>Document</th><th>Category</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            {documentChecklist.map((item: any, idx: number) => (
+              <tr key={item.id}>
+                <td>{idx + 1}</td>
+                <td>{item.name}</td>
+                <td>{item.category}</td>
+                <td>
+                  {item.isUploaded
+                    ? "Uploaded"
+                    : item.isSystemVerified
+                    ? "Verified in system"
+                    : item.isExempt
+                    ? "Not required"
+                    : item.isPendingStage
+                    ? "Pending stage"
+                    : "Missing"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
 
       {/* 9. MONEY RECEIPT MODAL */}
       {activeReceipt && (

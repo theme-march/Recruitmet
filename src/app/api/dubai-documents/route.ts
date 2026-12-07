@@ -1,6 +1,9 @@
+import { buildDocumentChecklist, checklistSummary, parseRequirementMetadata, defaultDocumentRequirements } from "@/lib/document-requirements";
+import { getDefaultStagesForCountry } from "@/lib/country-pipeline";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("dubai-documents", GETHandler);
 export const POST = withApiAccess("dubai-documents", POSTHandler);
+import { documentTrashedAt } from "@/lib/workflow-history";
 import { uploadDocument } from "@/features/documents/service";
 import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
@@ -58,22 +61,31 @@ async function GETHandler(request: Request) {
             include: {
               educations: true,
               experiences: true,
+              documents: { orderBy: { updatedAt: "desc" }, include: { history: { where: { action: { in: ["TRASH", "RESTORE"] } }, orderBy: { createdAt: "desc" }, take: 1 }, versions: { orderBy: { version: "desc" }, take: 1, select: { id: true } } } },
             },
           },
+          workflowEvents: { orderBy: { createdAt: "desc" } },
           passport: true,
-          police: true,
-          medical: true,
+          police: { orderBy: { createdAt: "desc" } },
+          medical: { orderBy: { createdAt: "desc" } },
           mofa: true,
-          takamul: true,
+          takamul: { orderBy: { createdAt: "desc" } },
           biometrics: true,
           manpower: true,
-          visas: true,
+          flights: true,
+          visas: { orderBy: { createdAt: "desc" } },
           companyRecord: true,
           assignedTo: { select: { name: true } },
           office: { select: { name: true } },
           documents: {
             orderBy: { updatedAt: "desc" },
             include: {
+              history: {
+                where: { action: { in: ["TRASH", "RESTORE"] } },
+                orderBy: { createdAt: "desc" },
+                take: 1,
+                select: { action: true, createdAt: true },
+              },
               versions: {
                 orderBy: { version: "desc" },
                 take: 1,
@@ -85,71 +97,61 @@ async function GETHandler(request: Request) {
       }),
       prisma.country.findMany({
         where: { active: true },
+        include: { workflow: { orderBy: { sortOrder: "asc" } } },
         orderBy: { name: "asc" },
       }),
     ]);
 
-    const activeCountryNames = [
-      ...dbCountries.map((c) => c.name),
-      "Other",
-    ].filter((name, idx, arr) => arr.indexOf(name) === idx);
+    // Country filter options = active destinations from Country Setup only (no static / "Other" entry).
+    const activeCountryNames = dbCountries
+      .map((c) => c.name)
+      .filter((name, idx, arr) => arr.indexOf(name) === idx);
 
     const rows = files.map((file) => {
       const profession = (file.profession ?? file.candidate.profession ?? "").toLowerCase();
-      const docs = file.documents;
+      // Documents moved to Trash in the candidate pipeline must not count as collected.
+      const docs = file.documents.filter((d) => !documentTrashedAt(d.history));
       const rawCountry = (file.country || "").trim();
       const isDubaiCountry = /dubai|uae|emirates/i.test(rawCountry);
       const isSaudiCountry = /saudi|ksa/i.test(rawCountry);
       const isDriver = /driver|driving|heavy|light|operator|chauffeur/i.test(profession);
       const isUnskilled = /cleaner|labor|helper|domestic|packing/i.test(profession);
 
+      // A category is DONE only when a real uploaded/verified document exists for it
+      // (process records alone — medical/police/visa/etc. — no longer count without a file).
+      const uploaded = (pattern: RegExp) =>
+        docs.some((d) => pattern.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+
       // 1. Passport
       const hasPassport = Boolean(file.passport?.passportNumber || file.candidate?.passportNo);
       const passportStatus = hasPassport ? "DONE" : "PENDING";
 
       // 2. Medical
-      const hasMedical =
-        file.medical.length > 0 ||
-        docs.some((d) => /medical/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+      const hasMedical = uploaded(/medical/i);
       const medicalStatus = hasMedical ? "DONE" : "PENDING";
 
       // 3. Police Clearance
-      const hasPolice =
-        file.police.length > 0 ||
-        docs.some((d) => /police|pc document|pcc/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+      const hasPolice = uploaded(/police|pc document|pcc/i);
       const pcStatus = isDubaiCountry ? "NO NEED" : hasPolice ? "DONE" : "PENDING";
 
       // 4. Skill Certificate (Takamul SVP for Saudi / Trade Cert for Skilled)
-      const hasCert =
-        docs.some((d) => /certificate|cert|diploma|skill|takamul/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status)) ||
-        file.candidate.educations.length > 0 ||
-        file.takamul.some((t) => t.status === "PASSED" || Boolean(t.certificateNumber));
+      const hasCert = uploaded(/certificate|cert|diploma|skill|takamul/i);
       const certStatus = isSaudiCountry ? (hasCert ? "DONE" : "PENDING") : isUnskilled ? "NO NEED" : hasCert ? "DONE" : "PENDING";
 
       // 5. Driving Licence
-      const hasLicence =
-        docs.some((d) => /licen[cs]e/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status)) ||
-        file.candidate.experiences.some((e) => /driver|licen[cs]e/i.test(e.role));
+      const hasLicence = uploaded(/licen[cs]e/i);
       const licenceStatus = isDriver ? (hasLicence ? "DONE" : "PENDING") : "NO NEED";
 
       // 6. Visa Copy
-      const hasVisa =
-        file.visas.some((v) => Boolean(v.visaNumber) && v.status !== "Rejected") ||
-        file.mofa.some((m) => m.status === "Approved") ||
-        docs.some((d) => /visa|evisa/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+      const hasVisa = uploaded(/visa|evisa/i);
       const visaStatus = hasVisa ? "DONE" : "PENDING";
 
       // 7. BMET Smart Card
-      const hasManpower =
-        file.manpower.some((m) => Boolean(m.reference) || ["APPROVED", "ISSUED", "SUBMITTED", "Approved", "Issued", "Submitted"].includes(m.status || "")) ||
-        docs.some((d) => /manpower|smartcard/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+      const hasManpower = uploaded(/manpower|smartcard/i);
       const manpowerStatus = hasManpower ? "DONE" : "PENDING";
 
       // 8. Flight Ticket
-      const hasFlight =
-        file.status === "COMPLETED" ||
-        file.currentStage === "Flight" ||
-        docs.some((d) => /flight|ticket/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status));
+      const hasFlight = uploaded(/flight|ticket/i);
       const flightStatus = hasFlight ? "DONE" : "PENDING";
 
       const statuses: Record<(typeof categories)[number], "PENDING" | "DONE" | "NO NEED"> = {
@@ -163,8 +165,10 @@ async function GETHandler(request: Request) {
         "Flight Ticket": flightStatus,
       };
 
+      const findAttachment = (pattern: RegExp) =>
+        docs.find((item) => pattern.test(item.type) && !["REPLACED", "REJECTED"].includes(item.status));
       const attachmentUrl = (pattern: RegExp) => {
-        const document = docs.find((item) => pattern.test(item.type));
+        const document = findAttachment(pattern);
         const versionId = document?.versions[0]?.id;
         return document?.url ||
           (versionId ? `/api/documents/versions/${versionId}/download?inline=1` : undefined);
@@ -180,6 +184,18 @@ async function GETHandler(request: Request) {
         "Flight Ticket": attachmentUrl(/flight|ticket/i),
       };
 
+      const attachmentName = (pattern: RegExp) => findAttachment(pattern)?.fileName ?? undefined;
+      const docFileNames: Record<string, string | undefined> = {
+        Passport: attachmentName(/passport|pp/i),
+        Medical: attachmentName(/medical/i),
+        "Police Clearance": attachmentName(/police|pc document|pcc/i),
+        "Skill Certificate": attachmentName(/certificate|cert|diploma|skill|takamul/i),
+        "Driving Licence": attachmentName(/licen[cs]e/i),
+        "Visa Copy": attachmentName(/visa|evisa/i),
+        "BMET Smart Card": attachmentName(/manpower|smartcard/i),
+        "Flight Ticket": attachmentName(/flight|ticket/i),
+      };
+
       const matchedDb = dbCountries.find(
         (c) =>
           c.name.toLowerCase() === rawCountry.toLowerCase() ||
@@ -192,7 +208,11 @@ async function GETHandler(request: Request) {
       const professionName = file.profession || file.visas?.[0]?.profession || file.candidate?.profession || file.manpower?.[0]?.profession || "";
 
       const passportExpiry = file.passport?.expiryDate ? file.passport.expiryDate.toISOString() : null;
-      const medicalExpiry = file.medical?.[0]?.expiryDate ? file.medical[0].expiryDate.toISOString() : null;
+      const medicalDocExpiry = docs.find(
+        (d) => /medical/i.test(d.type) && ["UPLOADED", "VERIFIED"].includes(d.status) && d.expiryDate,
+      )?.expiryDate;
+      const medicalExpirySource = file.medical?.[0]?.expiryDate ?? medicalDocExpiry ?? null;
+      const medicalExpiry = medicalExpirySource ? medicalExpirySource.toISOString() : null;
       const policeDate = file.police?.[0]?.issueDate ? file.police[0].issueDate.toISOString() : null;
       const visaNumber = file.visas?.[0]?.visaNumber || null;
       const visaExpiry = file.visas?.[0]?.expiryDate ? file.visas[0].expiryDate.toISOString() : null;
@@ -356,6 +376,7 @@ async function GETHandler(request: Request) {
         manpowerStatus: file.manpower?.[0]?.status || null,
         statuses,
         docAttachments,
+        docFileNames,
         docMeta,
         docValidity,
         expiredDocsCount,
@@ -365,6 +386,25 @@ async function GETHandler(request: Request) {
         isFullyReady,
       };
     });
+
+    if (url.searchParams.get("view") === "workflow") {
+      const collected = rows.map((row, index) => {
+        const file = files[index];
+        const destination = dbCountries.find(item => item.name.toLowerCase() === file.country.toLowerCase() || item.code.toLowerCase() === file.country.toLowerCase());
+        const stages = destination?.workflow.length ? destination.workflow : getDefaultStagesForCountry(file.country, destination?.workflowType).map((item, order) => ({ code: item.code, name: item.label, active: true, sortOrder: order, description: item.description, isCustom: false }));
+        const checklist = buildDocumentChecklist({ stages, currentStage: file.currentStage, profession: file.profession || file.candidate.profession || "", documents: [...new Map([...file.documents, ...file.candidate.documents].map(document => [document.id, document])).values()], events: file.workflowEvents, legacyExpiry: { PASSPORT: file.passport?.expiryDate, MEDICAL: file.medical[0]?.expiryDate, PCC: file.police[0]?.expiryDate, TAKAMUL: file.takamul[0]?.expiryDate, VISA_STAMPING: file.visas[0]?.expiryDate } });
+        return { id: row.id, fileNo: row.fileNo, candidateId: row.candidateId, candidateNo: row.candidateNo, name: row.name, phone: row.phone, passport: row.passport, country: destination?.name || file.country, agent: row.agent, profession: row.profession, currentStage: row.currentStage, checklist, summary: checklistSummary(checklist), configured: !!destination?.workflow.length };
+      });
+      const scoped = collected.filter(row => (!country || row.country.toLowerCase() === country.toLowerCase()) && (!agent || row.agent === agent) && (!stage || row.currentStage === stage) && (!q || [row.name, row.phone, row.passport, row.fileNo, row.candidateNo, row.agent].join(" ").toLowerCase().includes(q)));
+      const filtered = scoped.filter(row => (!wanted || row.checklist.some(item => item.state === wanted)) && (!health || (health === "MISSING" ? row.summary.missing > 0 : health === "PENDING" ? row.summary.pending > 0 : health === "EXPIRY" ? row.summary.expired + row.summary.expiring > 0 : health === "READY" ? row.summary.ready : true)));
+      const selectedCountry = dbCountries.find(item => item.name.toLowerCase() === country.toLowerCase());
+      const configuredColumns = selectedCountry?.workflow.filter(stage => stage.active).flatMap(stage => (parseRequirementMetadata(stage.description).documents ?? defaultDocumentRequirements(stage.code, stage.name, stage.isCustom)).map(requirement => ({ key: `${stage.code}:${requirement.id}`, label: requirement.label, stage: stage.name }))) || [];
+      const columns = Array.from(new Map(scoped.flatMap(row => row.checklist.map(item => [item.key, { key: item.key, label: item.label, stage: item.stageName }] as const))).values());
+      const totals = scoped.reduce((sum, row) => ({ missing: sum.missing + row.summary.missing, pending: sum.pending + row.summary.pending, expiry: sum.expiry + row.summary.expired + row.summary.expiring, ready: sum.ready + Number(row.summary.ready) }), { missing: 0, pending: 0, expiry: 0, ready: 0 });
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      const safePage = Math.min(page, totalPages);
+      return Response.json({ data: filtered.slice((safePage - 1) * pageSize, safePage * pageSize), totals, columns: country ? (configuredColumns.length ? configuredColumns : columns) : [], filters: { countries: activeCountryNames, agents: [...new Set(collected.map(row => row.agent))], stages: [...new Set(collected.map(row => row.currentStage))] }, meta: { page: safePage, pageSize, total: filtered.length, totalPages } });
+    }
 
     const filtered = rows.filter((row) => {
       const matchesQ =
@@ -387,15 +427,20 @@ async function GETHandler(request: Request) {
         (selectedCategory in row.statuses &&
           (wanted ? row.statuses[selectedCategory as (typeof categories)[number]] === wanted : true));
       const targetCountry = country.trim().toLowerCase();
+      const rCountry = (row.country || "").toLowerCase();
+      const rRawCountry = (row.rawCountry || "").toLowerCase();
       const matchesCountry =
         !country ||
         targetCountry === "all" ||
         targetCountry === "all countries" ||
-        row.country.toLowerCase() === targetCountry ||
-        row.rawCountry.toLowerCase() === targetCountry ||
-        (targetCountry.includes("saudi") && row.country.toLowerCase().includes("saudi")) ||
-        (targetCountry.includes("dubai") && (row.country.toLowerCase().includes("dubai") || row.rawCountry.toLowerCase().includes("dubai"))) ||
-        (targetCountry.includes("other") && !/saudi|dubai|uae|emirates/i.test(row.country));
+        rCountry === targetCountry ||
+        rRawCountry === targetCountry ||
+        (Boolean(rCountry) && targetCountry.includes(rCountry)) ||
+        (Boolean(targetCountry) && rCountry.includes(targetCountry)) ||
+        (Boolean(rRawCountry) && targetCountry.includes(rRawCountry)) ||
+        (targetCountry.includes("saudi") && (rCountry.includes("saudi") || rCountry.includes("ksa"))) ||
+        (targetCountry.includes("dubai") && (rCountry.includes("dubai") || rCountry.includes("uae") || rCountry.includes("emirates") || rRawCountry.includes("dubai"))) ||
+        (targetCountry.includes("other") && !/saudi|dubai|uae|emirates|ksa/i.test(rCountry));
       const matchesAgent =
         !agent ||
         (agent === "DIRECT"
@@ -427,7 +472,7 @@ async function GETHandler(request: Request) {
     let totalWarningDocs = 0;
     let totalSafeDocs = 0;
 
-    for (const r of rows) {
+    for (const r of filtered) {
       for (const cat of categories) {
         const val = r.docValidity?.[cat];
         if (!val || val.validity === "NOT_REQUIRED" || val.validity === "MISSING") continue;
@@ -446,17 +491,17 @@ async function GETHandler(request: Request) {
     }
 
     const healthSummary = {
-      totalExpiredDocs: rows.reduce((acc, r) => acc + r.expiredDocsCount, 0),
-      totalExpiringSoonDocs: rows.reduce((acc, r) => acc + r.expiringSoonDocsCount, 0),
+      totalExpiredDocs: filtered.reduce((acc, r) => acc + r.expiredDocsCount, 0),
+      totalExpiringSoonDocs: filtered.reduce((acc, r) => acc + r.expiringSoonDocsCount, 0),
       totalCriticalDocs,
       totalWarningDocs,
       totalSafeDocs,
-      totalMissingDocs: rows.reduce((acc, r) => acc + r.missingDocsCount, 0),
-      totalValidDocs: rows.reduce((acc, r) => acc + r.validDocsCount, 0),
-      candidatesWithExpired: rows.filter((r) => r.expiredDocsCount > 0).length,
-      candidatesWithExpiringSoon: rows.filter((r) => r.expiringSoonDocsCount > 0).length,
-      candidatesWithMissing: rows.filter((r) => r.missingDocsCount > 0).length,
-      candidatesComplete: rows.filter((r) => r.isFullyReady).length,
+      totalMissingDocs: filtered.reduce((acc, r) => acc + r.missingDocsCount, 0),
+      totalValidDocs: filtered.reduce((acc, r) => acc + r.validDocsCount, 0),
+      candidatesWithExpired: filtered.filter((r) => r.expiredDocsCount > 0).length,
+      candidatesWithExpiringSoon: filtered.filter((r) => r.expiringSoonDocsCount > 0).length,
+      candidatesWithMissing: filtered.filter((r) => r.missingDocsCount > 0).length,
+      candidatesComplete: filtered.filter((r) => r.isFullyReady).length,
     };
 
     const offset = (page - 1) * pageSize;
@@ -466,9 +511,7 @@ async function GETHandler(request: Request) {
       healthSummary,
       categories,
       filters: {
-        countries: isProcessingOfficer
-          ? [...new Set(rows.map((r) => r.country).filter(Boolean))].sort()
-          : activeCountryNames,
+        countries: activeCountryNames,
         agents: [...new Set(rows.map((r) => r.agent).filter(Boolean))].sort(),
         stages: [...new Set(rows.map((r) => r.currentStage).filter(Boolean))].sort(),
       },
@@ -510,7 +553,17 @@ function decodeDataUrl(value: string, fileName: string) {
   if (!bytes.length) {
     throw new AppError("FILE_CONTENT_INVALID", "The uploaded file is empty.", 422);
   }
-  return new File([new Uint8Array(bytes)], fileName, { type: mimeType });
+  // Verify the real content type via magic bytes; never trust the client-declared MIME.
+  const startsWith = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
+  const detected = startsWith(0x25, 0x50, 0x44, 0x46) ? "application/pdf"
+    : startsWith(0xff, 0xd8, 0xff) ? "image/jpeg"
+    : startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) ? "image/png"
+    : bytes.length > 12 && startsWith(0x52, 0x49, 0x46, 0x46) && bytes.subarray(8, 12).toString("ascii") === "WEBP" ? "image/webp"
+    : null;
+  if (!detected || detected !== mimeType) {
+    throw new AppError("FILE_TYPE_INVALID", "Only PDF, JPEG, PNG or WebP files are accepted, and the content must match the file type.", 422);
+  }
+  return new File([new Uint8Array(bytes)], fileName, { type: detected });
 }
 
 async function POSTHandler(request: Request) {
@@ -522,6 +575,11 @@ async function POSTHandler(request: Request) {
     const isSuperAdmin = appRole === "SUPER_ADMIN";
     const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
 
+    // Reject oversize bodies before buffering/parsing them (base64 of 10 MB is ~13.4 MB).
+    const declaredLength = Number(request.headers.get("content-length"));
+    if (!Number.isFinite(declaredLength) || declaredLength <= 0 || declaredLength > 15 * 1024 * 1024) {
+      throw new AppError("FILE_SIZE_INVALID", "File size must not exceed 10 MB.", declaredLength > 0 ? 413 : 411);
+    }
     const input = uploadSchema.parse(await request.json());
     const processingFile = await prisma.processingFile.findFirst({
       where: {
@@ -536,7 +594,7 @@ async function POSTHandler(request: Request) {
       throw new AppError("NOT_FOUND", "Processing file not found in your data scope.", 404);
     }
 
-    const document = await uploadDocument(
+    const { stored: _stored, document: _inner, ...document } = await uploadDocument(
       {
         fileId: processingFile.id,
         type: input.category,

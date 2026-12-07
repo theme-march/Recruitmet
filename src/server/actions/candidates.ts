@@ -9,6 +9,7 @@ import { candidateCreateSchema } from "@/features/candidates/schemas";
 import { createCandidate, assignCandidate } from "@/features/candidates/service";
 import type { z } from "zod";
 import type { ServerActionResult } from "./files";
+import { safeActionError } from "./safe-error";
 
 /**
  * Server Action: Register / Create a new candidate with verification
@@ -56,6 +57,10 @@ export async function updateCandidateStatusAction(
     }
     await requirePermission(session, "call-center", "edit");
 
+    if (!(Object.values(RecordStatus) as string[]).includes(status)) {
+      return { success: false, error: "Invalid candidate status." };
+    }
+
     const candidate = await prisma.candidate.findUnique({
       where: { id: candidateId },
     });
@@ -83,8 +88,7 @@ export async function updateCandidateStatusAction(
       message: `Candidate status updated to "${status}".`,
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update candidate";
-    return { success: false, error: message };
+    return { success: false, error: safeActionError(err, "Failed to update candidate") };
   }
 }
 

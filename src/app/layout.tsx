@@ -26,6 +26,8 @@ import "./agent-portal-design.css";
 import "./cv-design.css";
 import "./passport-handover-design.css";
 import "./mofa-design.css";
+import "./mobile-fixes.css";
+import "./mobile-tables.css";
 import { Toaster } from "sonner";
 import { Providers } from "@/components/layout/providers";
 
@@ -79,6 +81,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${dmSans.variable} ${manrope.variable} ${jetBrainsMono.variable} ${inter.variable}`}
       suppressHydrationWarning
     >
+      <head>
+        {/* Browser security extensions (e.g. Bitdefender) inject `bis_skin_checked` into every <div> before React
+            hydrates, which triggers a hydration mismatch. Strip it as it appears; it is not part of the app markup. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){var A='bis_skin_checked';function c(n){if(n.nodeType===1){if(n.hasAttribute(A))n.removeAttribute(A);var l=n.querySelectorAll('['+A+']');for(var i=0;i<l.length;i++)l[i].removeAttribute(A);}}new MutationObserver(function(m){for(var i=0;i<m.length;i++){var r=m[i];if(r.type==='attributes')c(r.target);else for(var j=0;j<r.addedNodes.length;j++)c(r.addedNodes[j]);}}).observe(document,{attributes:true,attributeFilter:[A],subtree:true,childList:true});c(document.documentElement);})();`,
+          }}
+        />
+      </head>
       <body className={dmSans.className} suppressHydrationWarning>
         <Providers>{children}</Providers>
         <Toaster richColors position="top-center" closeButton duration={4000} />

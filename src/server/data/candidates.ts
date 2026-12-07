@@ -1,4 +1,6 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import "server-only";
+import { countryPackagePrice } from "@/lib/country-package-price";
 import { prisma } from "@/lib/prisma";
 import type { getSession } from "@/lib/session";
 import { getActivePendingTransfersMap } from "@/features/transfers/service";
@@ -23,7 +25,19 @@ export type CandidateQueryOptions = {
   desk?: string;
   page?: number;
   pageSize?: number;
+  /** Return every matching candidate (capped) instead of one page; used by the Excel export. */
+  all?: boolean;
 };
+
+/**
+ * Office Operations see only candidates they added. Everyone else gets their office scope plus their own.
+ * Super Admin's scope is an empty filter: it must stay `{}` (an `OR` containing `{}` matches nothing in Prisma).
+ */
+function candidateListWhere(session: NonNullable<Awaited<ReturnType<typeof import("@/lib/session").getSession>>>) {
+  if (toAppRole(session.user?.role?.name || "") === "CALL_CENTER") return { createdById: session.userId };
+  const scope = officeScope(session);
+  return Object.keys(scope).length === 0 ? {} : { OR: [scope, { createdById: session.userId }] };
+}
 
 export async function getCandidatesData(session: SessionData, options: CandidateQueryOptions = {}) {
   const q = (options.q ?? "").trim().toLowerCase();
@@ -38,12 +52,17 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     prisma.country.findMany({
       where: { active: true },
       orderBy: { name: "asc" },
+      include: { packages: { where: { active: true }, orderBy: [{ isDefault: "desc" }, { price: "asc" }] } },
     }),
     prisma.candidate.findMany({
-      where: officeScope(session),
+      // Office Operations see only their own candidates; everyone else gets office scope plus their own.
+      where: candidateListWhere(session),
       orderBy: { createdAt: "desc" },
       include: {
         phones: true,
+        educations: true,
+        experiences: true,
+        createdBy: { select: { name: true } },
         office: { select: { id: true, name: true } },
         assignedTo: { select: { id: true, name: true } },
         files: {
@@ -55,7 +74,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
               orderBy: { assignedAt: "desc" },
               take: 2,
             },
-            payments: { select: { amount: true, status: true, type: true } },
+            payments: { select: { amount: true, currency: true, status: true, type: true, refunds: { select: { amount: true, status: true } } } },
             passport: { select: { passportNumber: true, verificationStatus: true, issueDate: true, expiryDate: true, issuingAuthority: true } },
             medical: { select: { result: true, center: true, testDate: true, expiryDate: true }, take: 1 },
             mofa: { select: { mofaNumber: true, status: true, submitDate: true, doneDate: true }, take: 1 },
@@ -65,6 +84,10 @@ export async function getCandidatesData(session: SessionData, options: Candidate
             visas: { select: { visaNumber: true, status: true, issueDate: true, expiryDate: true }, take: 1 },
             manpower: { select: { reference: true, status: true, company: true, profession: true, approvedAt: true }, take: 1 },
             flights: { select: { ticketNo: true, flown: true, baggage: true }, take: 1 },
+            embassyBatchItems: {
+              include: { batch: { select: { batchNo: true, centerName: true, submissionDate: true } } },
+              orderBy: { createdAt: "desc" },
+            },
             workflowEvents: {
               where: { stage: "DISCOUNT_REQUEST", status: "PENDING" },
               take: 1,
@@ -89,7 +112,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       },
     }),
     prisma.agent.findMany({
-      select: { id: true, code: true, name: true },
+      select: { id: true, code: true, name: true, phone: true },
     }),
     prisma.user.findMany({
       where: {
@@ -109,6 +132,8 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     })),
   ]);
 
+  const agentInfoById = new Map<string, { code: string; name: string; phone: string | null }>();
+  for (const ag of registeredAgents) agentInfoById.set(ag.id, { code: ag.code, name: ag.name, phone: ag.phone ?? null });
   const agentLookup = new Map<string, string>();
   for (const ag of registeredAgents) {
     if (ag.id) agentLookup.set(ag.id.toLowerCase().trim(), ag.id);
@@ -116,10 +141,10 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     if (ag.name) agentLookup.set(ag.name.toLowerCase().trim(), ag.id);
   }
 
-  const activeCountryNames = [
-    ...dbCountries.map((c) => c.name),
-    "Other",
-  ].filter((name, idx, arr) => arr.indexOf(name) === idx);
+  // Country tabs come ONLY from the active destinations added in Country Setup (no static / "Other" entry).
+  const activeCountryNames = dbCountries
+    .map((c) => c.name)
+    .filter((name, idx, arr) => arr.indexOf(name) === idx);
 
   const enriched = allCandidates.map((c) => {
     const activeFile = c.files[0];
@@ -161,12 +186,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       pendingTransfer.senderId === session.userId
     );
 
-    const totalPaid = c.files.reduce((sum, f) => {
-      const filePaid = f.payments
-        .filter((p) => !p.status || ["PAID", "CONFIRMED", "COMPLETED", "PARTIAL"].includes(p.status))
-        .reduce((pSum, p) => pSum + Number(p.amount), 0);
-      return sum + filePaid;
-    }, 0);
+    const totalPaid = ledgerTotals(activeFile?.payments || []).netPaid;
 
     const rawCountry = (activeFile?.country || c.preferredCountry || "").trim();
     const matchedDb = dbCountries.find(
@@ -179,7 +199,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
 
     const rawGross = (activeFile as any)?.contractPackage !== null && (activeFile as any)?.contractPackage !== undefined
       ? Number((activeFile as any).contractPackage)
-      : (/dubai/i.test(rawCountry) ? 300000 : 350000);
+      : countryPackagePrice(dbCountries, rawCountry, activeFile?.profession || c.profession);
     const discount = Number((activeFile as any)?.discount || 0);
     const packageCost = Math.max(0, rawGross - discount);
     const dueAmount = Math.max(0, packageCost - totalPaid);
@@ -244,6 +264,16 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       source: c.source || (latestCall?.source ? latestCall.source : "Direct"),
       agent,
       agentId: matchedAgentId,
+      agentCode: matchedAgentId ? agentInfoById.get(matchedAgentId)?.code ?? "" : "",
+      agentPhone: matchedAgentId ? agentInfoById.get(matchedAgentId)?.phone ?? "" : "",
+      registeredBy: c.createdBy?.name ?? "",
+      officeName: c.office?.name ?? "",
+      educationDetails: c.educations
+        .map((e) => [e.level, e.subject, e.institution, e.passingYear, e.result].filter(Boolean).join(" · "))
+        .join(" | "),
+      experienceDetails: c.experiences
+        .map((e) => [e.role, e.employer, e.country, e.years ? `${Number(e.years)} yrs` : ""].filter(Boolean).join(" · "))
+        .join(" | "),
       status: c.status,
       createdAt: c.createdAt.toISOString(),
       totalPaid,
@@ -282,6 +312,17 @@ export async function getCandidatesData(session: SessionData, options: Candidate
             company: activeFile.company || activeFile.companyRecord?.name || "Almarai",
             officer: activeFile.assignedTo?.name || "Unassigned",
             agent: activeFile.agent || null,
+            embassyRejectionCount: activeFile.embassyBatchItems?.filter(
+              (it: any) => it.status === "RETURNED" || it.status === "REJECTED"
+            ).length || 0,
+            embassyHistory: activeFile.embassyBatchItems?.map((it: any) => ({
+              id: it.id,
+              batchNo: it.batch?.batchNo || "N/A",
+              centerName: it.batch?.centerName || "Embassy",
+              submissionDate: it.batch?.submissionDate ? it.batch.submissionDate.toISOString().slice(0, 10) : undefined,
+              status: it.status,
+              remarks: it.remarks || undefined,
+            })) || [],
             medicalResult,
             visaResult,
             manpowerResult,
@@ -469,7 +510,8 @@ export async function getCandidatesData(session: SessionData, options: Candidate
       } else {
         const normFilter = stage.toLowerCase().replace(/[^a-z0-9]/g, "");
         const normCurrent = (row.activeFile?.currentStage || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-        if (!normCurrent.includes(normFilter) && !normFilter.includes(normCurrent)) {
+        // A candidate without a file has an empty stage: "x".includes("") is true and would match every filter.
+        if (!normCurrent || (!normCurrent.includes(normFilter) && !normFilter.includes(normCurrent))) {
           return false;
         }
       }
@@ -587,7 +629,7 @@ export async function getCandidatesData(session: SessionData, options: Candidate
   };
 
   return {
-    data: filtered.slice(offset, offset + pageSize),
+    data: options.all ? filtered.slice(0, 5000) : filtered.slice(offset, offset + pageSize),
     summary: {
       totalCandidates,
       inProcessingFiles,

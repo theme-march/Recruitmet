@@ -1,9 +1,11 @@
+import { ledgerTotals, roundMoney } from "@/lib/payment-calculations";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("payment-collection", GETHandler);
 export const POST = withApiAccess("payment-collection", POSTHandler);
 import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { recordDeposit, resolvePaymentFile } from "@/features/payments/service";
+import { countryPackagePrice } from "@/lib/country-package-price";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
@@ -31,57 +33,49 @@ async function GETHandler(request: Request) {
     const isAccountsOfficer = appRole === "ACCOUNTS";
     const isProcessingOfficer = appRole === "PROCESSING_OFFICER";
 
-    const whereFile: any = {
-      ...officeScope(session),
-    };
+    // Scope + every filter that can be expressed in SQL is applied by the database.
+    const and: any[] = [officeScope(session)];
+    if (isProcessingOfficer) and.push({ assignedToId: session.userId });
+    // Accounts officers browse all files at the counter desk unless they pick a desk or accountant filter.
+    if (accountant) and.push({ candidate: { assignedAccountantId: accountant } });
+    else if (desk === "my") and.push({ candidate: { assignedAccountantId: session.userId } });
+    else if (desk === "unassigned") and.push({ candidate: { assignedAccountantId: null } });
 
-    if (isProcessingOfficer) {
-      whereFile.assignedToId = session.userId;
-    } else if (isAccountsOfficer && !isSuper) {
-      if (desk === "my") {
-        whereFile.candidate = { assignedAccountantId: session.userId };
-      } else if (desk === "unassigned") {
-        whereFile.candidate = { assignedAccountantId: null };
-      }
-      // Counter Cashier Desk: by default or if desk="all", can browse all files to accept walk-in payments
-    } else if (accountant) {
-      whereFile.candidate = { assignedAccountantId: accountant };
-    } else if (desk === "my") {
-      whereFile.candidate = { assignedAccountantId: session.userId };
-    } else if (desk === "unassigned") {
-      whereFile.candidate = { assignedAccountantId: null };
+    const search = q.trim();
+    if (search) {
+      const like = { contains: search };
+      and.push({ OR: [
+        { fileNo: like }, { country: like }, { agent: like }, { company: like }, { profession: like },
+        { companyRecord: { name: like } },
+        { candidate: { OR: [{ fullName: like }, { phone: like }, { passportNo: like }, { candidateNo: like }, { registrationNo: like }, { nationalId: like }, { profession: like }] } },
+        { passport: { passportNumber: like } },
+      ] });
     }
+    const targetCountry = country.trim().toLowerCase();
+    if (targetCountry && targetCountry !== "all" && targetCountry !== "all countries") {
+      if (targetCountry.includes("other")) {
+        and.push({ AND: ["saudi", "dubai", "uae", "emirates"].map(word => ({ NOT: { country: { contains: word } } })) });
+      } else {
+        const fuzzy: any[] = [{ country: { equals: country.trim() } }];
+        if (targetCountry.includes("saudi")) fuzzy.push({ country: { contains: "saudi" } });
+        if (targetCountry.includes("dubai")) fuzzy.push({ country: { contains: "dubai" } });
+        and.push({ OR: fuzzy });
+      }
+    }
+    if (agent) {
+      if (agent === "DIRECT" || /direct/i.test(agent)) and.push({ OR: [{ agent: null }, { agent: "" }, { agent: "N/A" }, { agent: { contains: "direct" } }] });
+      else and.push({ agent: { equals: agent } });
+    }
+    if (stage) and.push({ currentStage: { equals: stage } });
+    const whereFile: any = { AND: and };
 
-    const [files, dbCountries, dbAccountants] = await Promise.all([
-      prisma.processingFile.findMany({
-        where: whereFile,
-        orderBy: { updatedAt: "desc" },
-        take: 5000,
-        include: {
-          candidate: {
-            include: {
-              assignedAccountant: {
-                select: { id: true, name: true },
-              },
-            },
-          },
-          passport: true,
-          visas: true,
-          manpower: true,
-          companyRecord: true,
-          assignedTo: { select: { id: true, name: true } },
-          office: { select: { name: true } },
-          payments: { orderBy: { createdAt: "desc" }, include: { refunds: true } },
-          workflowEvents: {
-            where: { stage: "DISCOUNT_REQUEST", status: "PENDING" },
-            take: 1,
-            select: { id: true, stage: true, status: true, completedBy: true, data: true, createdAt: true },
-          },
-        },
-      }),
+    // Pass 1: narrow rows for every matching file so status filter, summary and paging are exact (no silent truncation).
+    const LIGHT_CAP = 20000;
+    const [dbCountries, dbAccountants] = await Promise.all([
       prisma.country.findMany({
         where: { active: true },
         orderBy: { name: "asc" },
+        include: { packages: { where: { active: true }, orderBy: [{ isDefault: "desc" }, { price: "asc" }] } },
       }),
       prisma.user.findMany({
         where: {
@@ -97,20 +91,82 @@ async function GETHandler(request: Request) {
         orderBy: { name: "asc" },
       }),
     ]);
+    const scopeOnly: any = { AND: [officeScope(session), ...(isProcessingOfficer ? [{ assignedToId: session.userId }] : [])] };
+    const [lightFiles, agentFacet, stageFacet, countryFacet] = await Promise.all([
+      prisma.processingFile.findMany({
+        where: whereFile,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: LIGHT_CAP + 1,
+        select: {
+          id: true, country: true, profession: true, contractPackage: true, discount: true,
+          candidate: { select: { profession: true } },
+          payments: { select: { amount: true, status: true, currency: true, refunds: { select: { amount: true, status: true } } } },
+        },
+      }),
+      prisma.processingFile.findMany({ where: scopeOnly, distinct: ["agent"], select: { agent: true } }),
+      prisma.processingFile.findMany({ where: scopeOnly, distinct: ["currentStage"], select: { currentStage: true } }),
+      prisma.processingFile.findMany({ where: scopeOnly, distinct: ["country"], select: { country: true } }),
+    ]);
+    const truncated = lightFiles.length > LIGHT_CAP;
+    if (truncated) lightFiles.length = LIGHT_CAP;
 
-    const activeCountryNames = [
-      ...dbCountries.map((c) => c.name),
-      "Other",
-    ].filter((name, idx, arr) => arr.indexOf(name) === idx);
+    const summaryRows = lightFiles.map((file) => {
+      const rawCountry = (file.country || "").trim();
+      const rawGross = file.contractPackage !== null && file.contractPackage !== undefined
+        ? Number(file.contractPackage)
+        : countryPackagePrice(dbCountries, rawCountry, file.profession || file.candidate?.profession);
+      const amounts = ledgerTotals(file.payments, rawGross, Number(file.discount || 0));
+      return { id: file.id, amounts };
+    }).filter(row => !status || row.amounts.paymentStatus === status);
+
+    const cents = (n: number) => Math.round(n * 100);
+    const sum = (pick: (row: (typeof summaryRows)[number]) => number) => summaryRows.reduce((total, row) => total + cents(pick(row)), 0) / 100;
+    const totalCollected = sum(r => r.amounts.grossPaid);
+    const totalRefunded = sum(r => r.amounts.refunded);
+    const totalNet = sum(r => r.amounts.netPaid);
+    const totalDue = sum(r => r.amounts.due);
+    const totalAdvance = sum(r => r.amounts.advance);
+    const totalPackageValue = sum(r => r.amounts.packageCost);
+    const paidCount = summaryRows.filter(r => r.amounts.netPaid > 0).length;
+    const pendingCount = summaryRows.length - paidCount;
+
+    // Pass 2: heavy rows for the requested page only.
+    const offset = (page - 1) * pageSize;
+    const pageIds = summaryRows.slice(offset, offset + pageSize).map(row => row.id);
+    const heavy = pageIds.length ? await prisma.processingFile.findMany({
+      where: { id: { in: pageIds } },
+      include: {
+        candidate: { include: { assignedAccountant: { select: { id: true, name: true } } } },
+        passport: true,
+        visas: true,
+        manpower: true,
+        companyRecord: true,
+        assignedTo: { select: { id: true, name: true } },
+        office: { select: { name: true } },
+        payments: { orderBy: { createdAt: "desc" }, include: { refunds: true, receipts: { select: { receiptNo: true, issuedAt: true }, orderBy: { issuedAt: "asc" } } } },
+        workflowEvents: {
+          where: { stage: "DISCOUNT_REQUEST", status: "PENDING" },
+          take: 1,
+          select: { id: true, stage: true, status: true, completedBy: true, data: true, createdAt: true },
+        },
+      },
+    }) : [];
+    const byId = new Map(heavy.map(file => [file.id, file]));
+    const files = pageIds.map(id => byId.get(id)).filter((file): file is NonNullable<typeof file> => !!file);
+    const totalDiscount = (() => {
+      const byLight = new Map(lightFiles.map(file => [file.id, Number(file.discount || 0)]));
+      return summaryRows.reduce((total, row) => total + cents(byLight.get(row.id) || 0), 0) / 100;
+    })();
+
+    // Country options = active destinations from Country Setup only (no static / "Other" entry).
+    const activeCountryNames = dbCountries
+      .map((c) => c.name)
+      .filter((name, idx, arr) => arr.indexOf(name) === idx);
 
     const rows = files.map((file) => {
-      const paid = file.payments
-        .filter((p) => !p.status || ["PAID", "CONFIRMED", "COMPLETED", "PARTIAL"].includes(p.status))
-        .reduce((sum, p) => sum + Number(p.amount), 0);
-      const refunded = file.payments
-        .flatMap((p) => p.refunds)
-        .filter((r) => r.status === "Completed")
-        .reduce((sum, r) => sum + Number(r.amount), 0);
+      const amounts = ledgerTotals(file.payments);
+      const paid = amounts.grossPaid;
+      const refunded = amounts.refunded;
       const latest = file.payments[0];
 
       // Match against database active countries
@@ -125,20 +181,13 @@ async function GETHandler(request: Request) {
 
       const rawGross = (file as any).contractPackage !== null && (file as any).contractPackage !== undefined
         ? Number((file as any).contractPackage)
-        : (/dubai/i.test(rawCountry) ? 300000 : 350000);
+        : countryPackagePrice(dbCountries, rawCountry, file.profession || file.candidate?.profession); // same default the candidate list and file ledger use
       const rawDisc = Number((file as any).discount || 0);
-      const packageCost = Math.max(0, rawGross - rawDisc);
-      const dueAmount = Math.max(0, packageCost - paid);
-      const advanceAmount = Math.max(0, paid - packageCost);
-
-      const calculatedPaymentStatus =
-        advanceAmount > 0
-          ? "ADVANCE"
-          : paid >= packageCost
-          ? "PAID"
-          : paid > 0
-          ? "PARTIAL"
-          : "PENDING";
+      const balance = ledgerTotals(file.payments, rawGross, rawDisc);
+      const packageCost = balance.packageCost;
+      const dueAmount = balance.due;
+      const advanceAmount = balance.advance;
+      const calculatedPaymentStatus = balance.paymentStatus;
 
       const companyName = file.company || file.companyRecord?.name || file.manpower?.[0]?.company || "Almarai";
       const professionName = file.profession || file.visas?.[0]?.profession || file.candidate?.profession || file.manpower?.[0]?.profession || "General Worker";
@@ -178,7 +227,7 @@ async function GETHandler(request: Request) {
         paymentStatus: calculatedPaymentStatus,
         paid,
         refunded,
-        netPaid: paid - refunded,
+        netPaid: amounts.netPaid,
         totalPackage: packageCost,
         grossPackage: rawGross,
         discount: rawDisc,
@@ -193,6 +242,9 @@ async function GETHandler(request: Request) {
           id: p.id,
           paymentNo: p.paymentNo,
           amount: Number(p.amount),
+          currency: p.currency,
+          refunds: p.refunds.map(r => ({ ...r, amount: Number(r.amount) })),
+          receipts: p.receipts.map(r => ({ receiptNo: r.receiptNo, issuedAt: r.issuedAt.toISOString() })),
           type: p.type,
           method: p.method || "Cash at Office",
           reference: p.reference || "N/A",
@@ -205,59 +257,10 @@ async function GETHandler(request: Request) {
       };
     });
 
-    const filtered = rows.filter((row) => {
-      const matchesQ =
-        !q ||
-        [
-          row.name,
-          row.phone,
-          row.passport,
-          row.fileNo,
-          row.candidateNo,
-          row.registrationNo ?? "",
-          row.nationalId ?? "",
-          row.country,
-          row.rawCountry,
-          row.agent,
-          row.company,
-          row.profession,
-        ].some((v) => v.toLowerCase().includes(q));
-      const matchesStatus = !status || row.paymentStatus === status;
-      const targetCountry = country.trim().toLowerCase();
-      const matchesCountry =
-        !country ||
-        targetCountry === "all" ||
-        targetCountry === "all countries" ||
-        row.country.toLowerCase() === targetCountry ||
-        row.rawCountry.toLowerCase() === targetCountry ||
-        (targetCountry.includes("saudi") && row.country.toLowerCase().includes("saudi")) ||
-        (targetCountry.includes("dubai") && (row.country.toLowerCase().includes("dubai") || row.rawCountry.toLowerCase().includes("dubai"))) ||
-        (targetCountry.includes("other") && !/saudi|dubai|uae|emirates/i.test(row.country));
-      const matchesAgent =
-        !agent ||
-        (agent === "DIRECT"
-          ? /direct/i.test(row.agent)
-          : row.agent.toLowerCase() === agent.toLowerCase());
-      const matchesStage = !stage || row.currentStage.toLowerCase() === stage.toLowerCase();
-
-      return matchesQ && matchesStatus && matchesCountry && matchesAgent && matchesStage;
-    });
-
-    const totalCollected = filtered.reduce((sum, r) => sum + r.paid, 0);
-    const totalRefunded = filtered.reduce((sum, r) => sum + r.refunded, 0);
-    const totalNet = totalCollected - totalRefunded;
-    const totalDue = filtered.reduce((sum, r) => sum + (r.dueAmount || 0), 0);
-    const totalAdvance = filtered.reduce((sum, r) => sum + (r.advanceAmount || 0), 0);
-    const totalPackageValue = filtered.reduce((sum, r) => sum + r.totalPackage, 0);
-    const totalDiscount = filtered.reduce((sum, r) => sum + r.discount, 0);
-    const paidCount = filtered.filter((r) => r.paid > 0).length;
-    const pendingCount = filtered.filter((r) => r.paid === 0).length;
-
-    const offset = (page - 1) * pageSize;
     return Response.json({
-      data: filtered.slice(offset, offset + pageSize),
+      data: rows,
       summary: {
-        totalCandidates: filtered.length,
+        totalCandidates: summaryRows.length,
         totalCollected,
         totalRefunded,
         totalNet,
@@ -269,19 +272,20 @@ async function GETHandler(request: Request) {
         pendingCount,
       },
       filters: {
-        statuses: [...new Set(rows.map((r) => r.paymentStatus))].sort(),
+        statuses: ["ADVANCE", "PARTIAL", "PAID", "PENDING"],
         countries: isProcessingOfficer
-          ? [...new Set(rows.map((r) => r.country).filter(Boolean))].sort()
+          ? [...new Set(countryFacet.map((f) => (f.country || "").trim()).filter(Boolean))].sort()
           : activeCountryNames,
         accountants: dbAccountants,
-        agents: [...new Set(rows.map((r) => r.agent).filter(Boolean))].sort(),
-        stages: [...new Set(rows.map((r) => r.currentStage).filter(Boolean))].sort(),
+        agents: [...new Set(agentFacet.map((f) => (f.agent && f.agent !== "N/A" ? f.agent : "Direct Walk-in")))].sort(),
+        stages: [...new Set(stageFacet.map((f) => f.currentStage).filter(Boolean))].sort(),
       },
       meta: {
         page,
         pageSize,
-        total: filtered.length,
-        totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)),
+        total: summaryRows.length,
+        totalPages: Math.max(1, Math.ceil(summaryRows.length / pageSize)),
+        truncated,
       },
     });
   } catch (error) {
@@ -298,13 +302,16 @@ async function POSTHandler(request: Request) {
 
     const body = await request.json();
     const file = await resolvePaymentFile(session, body.fileId, body.candidateId);
-    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || crypto.randomUUID();
+    const idempotencyKey = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || "";
     const payment = await recordDeposit({
       fileId: file.id, candidateId: file.candidateId, amount: body.amount,
       type: body.type?.trim() || "Candidate Payment Deposit",
       method: body.method || "Cash at Office", reference: body.reference || undefined,
-      collectedAt: body.collectedAt || undefined, note: body.notes || undefined,
+      collectedAt: body.collectedAt || undefined, note: body.notes || body.note || undefined,
       voucher: body.fileData || undefined, fileName: body.fileName || undefined,
+      // Unsupported currencies are rejected (422) by the deposit schema instead of being dropped from ledgers.
+      currency: body.currency || undefined, dueDate: body.dueDate || undefined,
+      nextStage: body.nextStage || undefined, items: body.items || undefined,
     }, idempotencyKey, session);
     return Response.json({ success: true, message: "Payment recorded successfully.", data: payment });
   } catch (error) {

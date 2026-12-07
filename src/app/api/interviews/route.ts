@@ -46,57 +46,6 @@ async function GETHandler(request: Request) {
       prisma.interviewSchedule.count({ where }),
     ]);
 
-    if (total === 0 && !p.q) {
-      const now = new Date();
-      const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-      const inTwoWeeks = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
-      const inThreeWeeks = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000);
-
-      await prisma.interviewSchedule.createMany({
-        data: [
-          {
-            title: "Saudi Binladen Group - Electrician & Plumber Drive",
-            company: "Saudi Binladen Group",
-            profession: "Electrician / Plumber",
-            scheduledAt: nextWeek,
-            venue: "Dhaka Head Office (Auditorium)",
-            interviewer: "Engr. Tariq Al-Mansoor",
-            capacity: 60,
-            instructions: "Bring 8 passport size photos, original passport, and trade certificate.",
-            status: "Published",
-          },
-          {
-            title: "Nesma & Partners - General Construction Worker",
-            company: "Nesma Construction",
-            profession: "General Worker / Steel Fixer",
-            scheduledAt: inTwoWeeks,
-            venue: "Dhaka Head Office (Floor 3)",
-            interviewer: "Hassan Al-Zahrani",
-            capacity: 80,
-            instructions: "Basic fitness test and practical skills screening.",
-            status: "Published",
-          },
-          {
-            title: "Almarai Food Industries - Driver & Packing Staff",
-            company: "Almarai Company",
-            profession: "Light / Heavy Driver & Packing",
-            scheduledAt: inThreeWeeks,
-            venue: "Chittagong Training Center",
-            interviewer: "Mohammad Faruk",
-            capacity: 40,
-            instructions: "Valid driving license required for driver candidates.",
-            status: "Published",
-          },
-        ],
-      });
-
-      const seeded = await prisma.interviewSchedule.findMany({
-        orderBy: { scheduledAt: "asc" },
-        include: { _count: { select: { interviews: true } } },
-      });
-      return Response.json(pageResult(seeded, seeded.length, 1, p.pageSize));
-    }
-
     return Response.json(pageResult(data, total, p.page, p.pageSize));
   } catch (error) {
     return errorResponse(error);

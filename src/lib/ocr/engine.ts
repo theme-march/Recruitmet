@@ -1,10 +1,31 @@
 import { createWorker, PSM } from "tesseract.js";
-import { preprocessPassportImage } from "./preprocessor.ts";
+import { preprocessPassportImage, enhancePageTwoText } from "./preprocessor.ts";
+import { matchDistrict } from "../bd-districts.ts";
 import { parseTD3MRZ, findMRZLines, verifyCheckDigit, isChevronFillerToken } from "./mrz.ts";
-import { parseVIZText, isValidISODate } from "./viz.ts";
+import { parseVIZText, isValidISODate, repairDistrictWords } from "./viz.ts";
 import type { PassportOCRData, PassportFieldDetail, PassportFieldStatus } from "./types.ts";
 
 const OCR_TIMEOUT_MS = 9000;
+
+/** Number of real-looking words (3+ capital letters): a cheap measure of how much of an address survived the scan. */
+const addressWords = (address: string) => address.split(/[\s,]+/).filter((w) => /^[A-Z]{3,}$/.test(w)).length;
+
+/**
+ * Combine the first-pass and enlarged-pass addresses. The enlarged pass fills gaps and supplies a missing district, but a
+ * short or garbled result must never replace a fuller first-pass address ("AAPA) LAKSHMIPUR" vs the whole street address).
+ */
+function mergeAddresses(first: string, enlarged: string): string {
+  if (!enlarged) return first;
+  if (!first) return enlarged;
+  const firstDistrict = matchDistrict(first);
+  const enlargedDistrict = matchDistrict(enlarged);
+  if (addressWords(enlarged) >= addressWords(first) && (enlargedDistrict || !firstDistrict)) return enlarged;
+  if (!firstDistrict && enlargedDistrict) {
+    const trimmed = first.replace(/[\s,\-]*\d{0,2}$/, "").replace(/[\s,\-]+$/, "");
+    return `${trimmed}, ${enlargedDistrict.toUpperCase()}`;
+  }
+  return first;
+}
 
 function createField(
   value: string,
@@ -133,6 +154,26 @@ export async function processPassportOCR(
         if (!vizData.placeOfBirth && secViz.placeOfBirth) vizData.placeOfBirth = secViz.placeOfBirth;
       } catch (secErr) {
         // Non-fatal if secondary page fails
+      }
+
+      // Page 2 is faint, tiny print: when something is still missing (or the address has no district), read it again from an
+      // enlarged crop and fill the gaps. The first pass stays authoritative wherever it already found a good value.
+      const weakAddress = !vizData.address || !matchDistrict(vizData.address);
+      if (weakAddress || !vizData.fatherName || !vizData.motherName || !vizData.phone) {
+        try {
+          const enlarged = await enhancePageTwoText(secBuf);
+          const enhRes = (await withTimeout(vizWorker.recognize(enlarged), 15000, "Page 2 enhanced OCR")) as any;
+          const enhText = enhRes?.data?.text || "";
+          combinedRawText = `${enhText}\n${combinedRawText}`;
+          const enh = parseVIZText(enhText);
+          if (!vizData.fatherName && enh.fatherName) vizData.fatherName = enh.fatherName;
+          if (!vizData.motherName && enh.motherName) vizData.motherName = enh.motherName;
+          if (!vizData.spouseName && enh.spouseName) vizData.spouseName = enh.spouseName;
+          if (!vizData.phone && enh.phone) vizData.phone = enh.phone;
+          vizData.address = repairDistrictWords(mergeAddresses(vizData.address, enh.address));
+        } catch {
+          // Non-fatal: keep what the first pass found.
+        }
       }
     }
 
@@ -299,8 +340,12 @@ export async function processPassportOCR(
     fields.spouseName = createField(spouseName, spouseName ? "extracted" : "not_found", "viz");
 
     // NID / Personal No
-    const nid = mrzData?.nid || vizData.nid || "";
-    fields.nid = createField(nid, nid ? "extracted" : "not_found", mrzData?.nid ? "mrz" : "viz");
+    // The MRZ optional-data field is often empty ("<<<<") and OCR turns those chevrons into letters ("KKK1K"):
+    // only a purely numeric NID (8-17 digits) is accepted from either source.
+    const validNid = (value?: string | null) => (value && /^\d{8,17}$/.test(value.trim()) ? value.trim() : "");
+    const mrzNid = validNid(mrzData?.nid);
+    const nid = mrzNid || validNid(vizData.nid);
+    fields.nid = createField(nid, nid ? "extracted" : "not_found", mrzNid ? "mrz" : "viz");
 
     // Phone & Address
     const phone = vizData.phone || "";

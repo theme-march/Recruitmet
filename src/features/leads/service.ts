@@ -1,3 +1,4 @@
+import { uniqueSuffix } from "@/lib/id-generator";
 import "server-only";
 
 import { can } from "@/lib/authorization";
@@ -61,7 +62,7 @@ export async function createLead(
     );
   }
 
-  const leadNo = `LEAD-${Date.now().toString().slice(-8)}`;
+  const leadNo = `LEAD-${Date.now().toString().slice(-6)}${uniqueSuffix(4)}`;
   const notes = {
     profile: {
       dob: input.dob,
@@ -77,8 +78,6 @@ export async function createLead(
       passingYear: input.passingYear,
       experience: input.experience,
       skills: input.skills,
-      bankLoan: input.bankLoan,
-      xBidesh: input.xBidesh,
       workSubCategory: input.workSubCategory,
       demand: input.demand,
       proposedRate: input.proposedRate,

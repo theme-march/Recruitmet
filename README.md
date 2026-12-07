@@ -126,6 +126,11 @@ npm run start
 | `NEXT_PUBLIC_APP_NAME` | No | `Orbit Overseas` | Application title displayed across headers and metadata |
 | `STORAGE_DRIVER` | No | `local` | Storage driver (`local` or `s3`) |
 | `STORAGE_LOCAL_ROOT` | No | `storage/private` | Directory for private document storage |
+| `TRUST_PROXY` | No | `false` | Set `true` only behind one trusted reverse proxy; enables use of `x-real-ip` / `x-forwarded-for` for client IP (rate limits, CSRF host) |
+| `ALLOWED_ORIGINS` | No | `""` | Comma-separated extra origins allowed for state-changing API requests (CSRF Origin check) |
+| `BACKUP_ENCRYPTION_KEY` | No | `""` | When set, DB backups are AES-256-GCM encrypted (`ORBITENC1` header, scrypt-derived key). Files are written `0600` in a `0700` directory. Keep the key safe; backups cannot be read without it |
+| `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` | docker-compose | — | Required by `docker-compose.yml` (no defaults); also set `AUTH_SECRET` |
+| `NEXT_PUBLIC_SITE_URL` | No | production URL | Public base URL for `robots.txt` and `sitemap.xml` |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | No | `""` | Optional Cloudflare Turnstile public key for login captcha |
 | `TURNSTILE_SECRET_KEY` | No | `""` | Optional Cloudflare Turnstile secret key |
 

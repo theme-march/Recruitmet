@@ -14,19 +14,27 @@ export async function loginRisk(identity: string, ip?: string) {
     where: { identity, createdAt: { gte: since }, result: "Failed" },
   });
 
+  // Lock key is identity+ip so an attacker's IP cannot lock the real user out from other IPs.
+  const identityIpPromise = ip
+    ? prisma.loginHistory.count({
+        where: { identity, ip, createdAt: { gte: since }, result: "Failed" },
+      })
+    : Promise.resolve(0);
+
   const ipPromise = ip
     ? prisma.loginHistory.count({
         where: { ip, createdAt: { gte: since }, result: "Failed" },
       })
     : Promise.resolve(0);
 
-  const [identityFailures, ipFailures] = await Promise.all([identityPromise, ipPromise]);
+  const [identityFailures, ipFailures, identityIpFailures] = await Promise.all([identityPromise, ipPromise, identityIpPromise]);
 
   // Captcha required after 3 failures for this account OR 5 failures from this IP
   const captchaRequired = identityFailures >= 3 || ipFailures >= 5;
 
   // Lockout after 10 failures for this identity OR 20 failures from this IP
-  const locked = identityFailures >= 10 || ipFailures >= 20;
+  // (identity-wide failures only force a captcha, never a lock, to avoid lockout-DoS)
+  const locked = (ip ? identityIpFailures : identityFailures) >= 10 || ipFailures >= 20;
 
   return {
     failures: Math.max(identityFailures, ipFailures),
@@ -49,7 +57,37 @@ export async function recordLogin(data: {
   await prisma.loginHistory.create({ data });
 }
 
-export async function createPasswordReset(identity: string) {
+const RESET_RESEND_WINDOW_MS = 5 * 60 * 1000;
+const RESET_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RESET_LIMIT_PER_IDENTITY = 3;
+const RESET_LIMIT_PER_IP = 10;
+const resetAttempts = new Map<string, number[]>();
+
+/** In-memory sliding-window limiter (per instance). Returns true when the request is allowed. */
+function allowResetAttempt(key: string, limit: number) {
+  const now = Date.now();
+  const recent = (resetAttempts.get(key) ?? []).filter((t) => now - t < RESET_LIMIT_WINDOW_MS);
+  if (recent.length >= limit) {
+    resetAttempts.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  resetAttempts.set(key, recent);
+  if (resetAttempts.size > 10_000) {
+    for (const [k, v] of resetAttempts) if (v.every((t) => now - t >= RESET_LIMIT_WINDOW_MS)) resetAttempts.delete(k);
+  }
+  return true;
+}
+
+export async function createPasswordReset(identity: string, ip?: string) {
+  const identityKey = `id:${identity.trim().toLowerCase()}`;
+  // Always consume both budgets (no short-circuit) so the response never reveals whether the account exists.
+  const identityAllowed = allowResetAttempt(identityKey, RESET_LIMIT_PER_IDENTITY);
+  const ipAllowed = ip ? allowResetAttempt(`ip:${ip}`, RESET_LIMIT_PER_IP) : true;
+  if (!identityAllowed || !ipAllowed) {
+    throw new AppError("TOO_MANY_ATTEMPTS", "Too many recovery requests. Please try again later.", 429);
+  }
+
   const user = await prisma.user.findFirst({
     where: {
       OR: [{ email: identity }, { username: identity }],
@@ -57,6 +95,13 @@ export async function createPasswordReset(identity: string) {
   });
 
   if (!user) return null;
+
+  // A token issued moments ago is still valid: do not rotate/delete it on every request (stops token churn).
+  const recent = await prisma.passwordResetToken.findFirst({
+    where: { userId: user.id, usedAt: null, createdAt: { gte: new Date(Date.now() - RESET_RESEND_WINDOW_MS) } },
+    select: { id: true },
+  });
+  if (recent) return null;
 
   await prisma.passwordResetToken.deleteMany({
     where: { userId: user.id, usedAt: null },

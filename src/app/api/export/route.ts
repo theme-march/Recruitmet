@@ -2,13 +2,21 @@ import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("export", GETHandler);
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
+import { workCallScope } from "@/lib/authorization";
 
-const csvCell = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+// Prefix formula triggers so spreadsheet apps do not execute cell content (CSV injection).
+const csvCell = (value: unknown) => {
+  const text = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+};
 
 async function GETHandler() {
   const session = await getSession();
   if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const rows = await prisma.workCall.findMany({
+    where: workCallScope(session),
+    take: 2000,
     include: { candidate: true, assignedTo: true },
     orderBy: { createdAt: "desc" },
   });

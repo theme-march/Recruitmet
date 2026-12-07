@@ -1,11 +1,14 @@
 import "server-only";
 import { parse } from "csv-parse/sync";
+import type { Prisma } from "@prisma/client";
 import * as XLSX from "xlsx";
 import { candidateCreateSchema } from "@/features/candidates/schemas";
 import { prisma } from "@/lib/prisma";
 import { privateStorage } from "@/server/storage";
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
+import { uniqueSuffix, withUniqueRetry } from "@/lib/id-generator";
 import type { AwaitedSession } from "@/lib/types";
 import {
   normalizeHeader,
@@ -265,8 +268,10 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
     throw new AppError("FORBIDDEN", "Import or Create candidate permission is required.", 403);
   }
 
-  const job = await prisma.importJob.findUnique({
-    where: { id: jobId },
+  // Import jobs belong to whoever previewed them; only Super Administrators may commit someone else's job.
+  const isSuper = toAppRole(session.user.role.name) === "SUPER_ADMIN";
+  const job = await prisma.importJob.findFirst({
+    where: { id: jobId, module: "candidates", ...(isSuper ? {} : { createdBy: session.userId }) },
     include: {
       rows: {
         where: { valid: true, duplicate: false },
@@ -282,19 +287,46 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
     throw new AppError("IMPORT_STATE_INVALID", "This import job has already been processed or is not ready.", 409);
   }
 
-  await prisma.importJob.update({
-    where: { id: job.id },
+  // Atomic claim: two concurrent commits must not both process (and duplicate) the same job.
+  const claimed = await prisma.importJob.updateMany({
+    where: { id: job.id, status: "READY" },
     data: { status: "PROCESSING" },
   });
+  if (claimed.count === 0) {
+    throw new AppError("IMPORT_STATE_INVALID", "This import job has already been processed or is not ready.", 409);
+  }
 
   let inserted = 0;
+  let skipped = 0;
   try {
     for (let offset = 0; offset < job.rows.length; offset += 50) {
       const batch = job.rows.slice(offset, offset + 50);
-      await prisma.$transaction(async (tx) => {
+      // Counters are only added once the batch transaction has actually committed.
+      const result = await withUniqueRetry(() => prisma.$transaction(async (tx) => {
+        let batchInserted = 0;
+        let batchSkipped = 0;
         for (const row of batch) {
           const data = row.data as Record<string, any>;
-          const suffix = `${Date.now().toString().slice(-5)}${row.rowNumber.toString().padStart(3, "0")}`;
+
+          // Re-check duplicates now: the preview may be stale and other writers may have registered the same person.
+          const identifiers: Prisma.CandidateWhereInput[] = [];
+          if (data.phone) identifiers.push({ phone: String(data.phone) });
+          if (data.passportNo) identifiers.push({ passportNo: String(data.passportNo) });
+          if (data.nationalId) identifiers.push({ nationalId: String(data.nationalId) });
+          const [existingCandidate, existingPassport] = await Promise.all([
+            identifiers.length ? tx.candidate.findFirst({ where: { OR: identifiers }, select: { id: true } }) : null,
+            data.passportNo ? tx.passportProcess.findFirst({ where: { passportNumber: String(data.passportNo) }, select: { id: true } }) : null,
+          ]);
+          if (existingCandidate || existingPassport) {
+            await tx.importRow.update({
+              where: { id: row.id },
+              data: { valid: false, duplicate: true, errors: ["Already registered in system (detected at import time)"] },
+            });
+            batchSkipped++;
+            continue;
+          }
+
+          const suffix = uniqueSuffix(8);
 
           // Create Candidate
           const candidate = await tx.candidate.create({
@@ -330,7 +362,7 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
             ? "Dubai"
             : countryNorm;
 
-          const fileNo = `FILE-${fileCountry.slice(0, 3).toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`;
+          const fileNo = `FILE-${fileCountry.slice(0, 3).toUpperCase()}-${uniqueSuffix(8)}`;
 
           const companyDefault = fileCountry === "Saudi Arabia"
             ? "Saudi Binladen Group"
@@ -353,30 +385,32 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
             },
           });
 
-          // If passport exists, create initial PassportProcess with real dates and place of birth
+          // The passport record needs real dates. Never invent them and never mark it Verified from an import:
+          // without both dates the officer enters the passport at the Passport Entry stage.
           if (data.passportNo) {
-            const ppIssue = data.issueDate ? new Date(data.issueDate) : new Date("2023-01-01");
-            const ppExpiry = data.expiryDate ? new Date(data.expiryDate) : new Date("2033-01-01");
-            await tx.passportProcess.create({
-              data: {
-                fileId: processingFile.id,
-                passportNumber: data.passportNo,
-                passportType: "Ordinary",
-                issueDate: !isNaN(ppIssue.getTime()) ? ppIssue : new Date("2023-01-01"),
-                expiryDate: !isNaN(ppExpiry.getTime()) ? ppExpiry : new Date("2033-01-01"),
-                issuePlace: data.placeOfBirth || data.district || null,
-                nationality: "BANGLADESHI",
-                verificationStatus: "Verified",
-                remarks: data.notes || `Bulk imported on ${new Date().toLocaleDateString()}`,
-              },
-            }).catch(() => {});
+            const ppIssue = data.issueDate ? new Date(data.issueDate) : null;
+            const ppExpiry = data.expiryDate ? new Date(data.expiryDate) : null;
+            if (ppIssue && ppExpiry && !isNaN(ppIssue.getTime()) && !isNaN(ppExpiry.getTime())) {
+              await tx.passportProcess.create({
+                data: {
+                  fileId: processingFile.id,
+                  passportNumber: data.passportNo,
+                  passportType: "Ordinary",
+                  issueDate: ppIssue,
+                  expiryDate: ppExpiry,
+                  issuePlace: data.placeOfBirth || data.district || null,
+                  nationality: "BANGLADESHI",
+                  verificationStatus: "Pending",
+                  remarks: data.notes || `Bulk imported on ${new Date().toLocaleDateString()}`,
+                },
+              });
+            }
           }
 
           // Create WorkCall (Lead) so candidate appears across Call Center and Registration & Interviews
-          const leadNo = `LEAD-${Date.now().toString().slice(-4)}${Math.floor(100 + Math.random() * 900)}`;
           await tx.workCall.create({
             data: {
-              leadNo,
+              leadNo: `LEAD-${uniqueSuffix(8)}`,
               candidateId: candidate.id,
               fullName: candidate.fullName,
               phone: candidate.phone,
@@ -392,16 +426,19 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
               assignedToId: session.userId,
               officeId: session.user.officeId || null,
             },
-          }).catch(() => {});
+          });
 
           await tx.importRow.update({
             where: { id: row.id },
             data: { importedId: candidate.id },
           });
 
-          inserted++;
+          batchInserted++;
         }
-      });
+        return { batchInserted, batchSkipped };
+      }));
+      inserted += result.batchInserted;
+      skipped += result.batchSkipped;
     }
 
     await prisma.importJob.update({
@@ -420,12 +457,12 @@ export async function commitCandidateImport(jobId: string, session: NonNullable<
         module: "Candidate Bulk Import",
         recordId: job.id,
         action: "IMPORT",
-        newValue: { inserted },
+        newValue: { inserted, skipped },
         correlationId: crypto.randomUUID(),
       },
     });
 
-    return { inserted };
+    return { inserted, skipped };
   } catch (error) {
     await prisma.importJob.update({
       where: { id: job.id },

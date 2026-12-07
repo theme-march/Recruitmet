@@ -35,10 +35,11 @@ export function recordStatus(record: StageRecord): string {
 export function recordCompleted(record: StageRecord | undefined): boolean {
   if (!record || record.trashedAt) return false;
   const status = recordStatus(record).toLowerCase().replace(/_/g, " ");
-  if (/unfit|failed|reject|hold|pending|progress|repeat|process|cancel|expired|waiting|submitted/.test(status)) return false;
+  if (/unfit|not fit|incomplete|unverified|not verified|failed|reject|hold|pending|progress|repeat|process|cancel|expired|waiting|submitted/.test(status) || /^(no|none|n a|na)$/.test(status.trim())) return false;
   const expiry = record.data.expiryDate;
-  if (typeof expiry === "string" && expiry && /^\d{4}-\d{2}-\d{2}/.test(expiry) && new Date(`${expiry.slice(0, 10)}T23:59:59Z`).getTime() < Date.now()) return false;
-  return /fit|pass|approv|verif|complet|done|stamp|issued|confirm|book|present|available|travel/.test(status);
+  // Documents stay valid through the end of the expiry day in Dhaka time (UTC+6).
+  if (typeof expiry === "string" && expiry && /^\d{4}-\d{2}-\d{2}/.test(expiry) && new Date(`${expiry.slice(0, 10)}T23:59:59+06:00`).getTime() < Date.now()) return false;
+  return /\b(fit|pass|approv|verif|complet|done|stamp|issued|confirm|book|present|available|travel)/.test(status);
 }
 export function canReplaceCurrent(records: StageRecord[], target: StageRecord, replacementId?: string): StageRecord | undefined {
   if (!replacementId) return;

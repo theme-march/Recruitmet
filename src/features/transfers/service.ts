@@ -4,6 +4,7 @@ import type { AwaitedSession } from "@/lib/types";
 type Session = NonNullable<AwaitedSession>;
 import { AppError } from "@/lib/errors";
 import { isSuperAdmin, officeScope } from "@/lib/authorization";
+import { toAppRole } from "@/lib/roles";
 import crypto from "crypto";
 
 export type TransferStatus = "PENDING" | "ACCEPTED" | "REJECTED" | "CANCELLED";
@@ -143,7 +144,10 @@ export async function initiateTransfer({
   const currentAssignedToId = file ? file.assignedToId : candidate.assignedToId;
 
   const superAdmin = isSuperAdmin(session);
-  if (!superAdmin && currentAssignedToId && currentAssignedToId !== session.userId) {
+  // Office Operations may re-route the candidates they registered (for example to a different Processing Officer).
+  const isRegisteringFrontDesk =
+    toAppRole(session.user?.role?.name || "") === "CALL_CENTER" && candidate?.createdById === session.userId;
+  if (!superAdmin && !isRegisteringFrontDesk && currentAssignedToId && currentAssignedToId !== session.userId) {
     throw new AppError(
       "FORBIDDEN",
       "Only the currently assigned officer or a Super Administrator can transfer this candidate/file.",
@@ -164,7 +168,7 @@ export async function initiateTransfer({
       where: {
         id: targetOfficerId,
         status: "ACTIVE",
-        ...(session.user.officeId && !superAdmin ? { officeId: session.user.officeId } : {}),
+        ...(superAdmin ? {} : { officeId: session.user.officeId ?? null }),
       },
       select: { id: true, name: true, email: true },
     });
@@ -174,67 +178,71 @@ export async function initiateTransfer({
     }
   }
 
-  // Cancel any existing pending transfers for this file/candidate
-  await prisma.$executeRawUnsafe(
-    `UPDATE file_transfer_logs 
-     SET status = 'CANCELLED', respondedAt = NOW(), respondedById = ?, respondedByName = ?
-     WHERE (fileId = ? OR candidateId = ?) AND status = 'PENDING'`,
-    session.userId,
-    session.user.name,
-    actualFileId || "NONE",
-    actualCandidateId
-  );
-
   const transferId = `trf_${crypto.randomUUID().replace(/-/g, "")}`;
   const now = new Date();
+  const cleanReason = reason.trim();
 
-  if (isToPool) {
-    // Release directly to Unassigned Pool
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO file_transfer_logs 
-       (id, fileId, fileNo, candidateId, candidateNo, candidateName, senderId, senderName, recipientId, recipientName, isPool, status, reason, createdAt, respondedAt, respondedById, respondedByName)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Unassigned Pool', 1, 'ACCEPTED', ?, NOW(), NOW(), ?, ?)`,
-      transferId,
-      actualFileId,
-      file?.fileNo || null,
-      actualCandidateId,
-      candidate?.candidateNo || null,
-      candidate?.fullName || null,
+  // Everything below is one atomic unit: cancelling older pending transfers, inserting the new one and
+  // (for pool releases) moving the file. Nothing is logged as ACCEPTED unless the whole transaction commits.
+  await prisma.$transaction(async (tx) => {
+    // Serialize concurrent transfers for the same file/candidate and re-verify state under the lock.
+    if (actualFileId) {
+      await tx.$queryRaw`SELECT id FROM ProcessingFile WHERE id = ${actualFileId} FOR UPDATE`;
+      const locked = await tx.processingFile.findUnique({ where: { id: actualFileId }, select: { assignedToId: true } });
+      if (!locked || (locked.assignedToId ?? null) !== (currentAssignedToId ?? null)) {
+        throw new AppError("FILE_CHANGED", "This file was reassigned by someone else. Refresh and try again.", 409);
+      }
+    } else {
+      await tx.$queryRaw`SELECT id FROM Candidate WHERE id = ${actualCandidateId} FOR UPDATE`;
+    }
+
+    await tx.$executeRawUnsafe(
+      `UPDATE file_transfer_logs
+       SET status = 'CANCELLED', respondedAt = NOW(), respondedById = ?, respondedByName = ?
+       WHERE (fileId = ? OR candidateId = ?) AND status = 'PENDING'`,
       session.userId,
       session.user.name,
-      reason.trim() || `Released to Unassigned Pool by ${session.user.name}`,
-      session.userId,
-      session.user.name
+      actualFileId || "NONE",
+      actualCandidateId
     );
 
-    // Update file & candidate in transaction
-    await prisma.$transaction(async (tx) => {
-      if (actualFileId) {
-        await tx.fileAssignment.updateMany({
-          where: { fileId: actualFileId, endedAt: null },
-          data: { endedAt: now },
-        });
+    if (isToPool) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO file_transfer_logs
+         (id, fileId, fileNo, candidateId, candidateNo, candidateName, senderId, senderName, recipientId, recipientName, isPool, status, reason, createdAt, respondedAt, respondedById, respondedByName)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Unassigned Pool', 1, 'ACCEPTED', ?, NOW(), NOW(), ?, ?)`,
+        transferId,
+        actualFileId,
+        file?.fileNo || null,
+        actualCandidateId,
+        candidate?.candidateNo || null,
+        candidate?.fullName || null,
+        session.userId,
+        session.user.name,
+        cleanReason || `Released to Unassigned Pool by ${session.user.name}`,
+        session.userId,
+        session.user.name
+      );
 
-        await tx.processingFile.update({
-          where: { id: actualFileId },
+      if (actualFileId) {
+        await tx.fileAssignment.updateMany({ where: { fileId: actualFileId, endedAt: null }, data: { endedAt: now } });
+        const moved = await tx.processingFile.updateMany({
+          where: { id: actualFileId, assignedToId: currentAssignedToId ?? null },
           data: { assignedToId: null, claimedAt: null },
         });
-
+        if (moved.count !== 1) throw new AppError("FILE_CHANGED", "This file was reassigned by someone else. Refresh and try again.", 409);
         await tx.fileAssignment.create({
           data: {
             fileId: actualFileId,
             officerId: session.userId,
             assignedBy: session.userId,
             endedAt: now,
-            reason: reason.trim() || `Transferred to Unassigned Pool by ${session.user.name}`,
+            reason: cleanReason || `Transferred to Unassigned Pool by ${session.user.name}`,
           },
         });
       }
 
-      await tx.candidate.update({
-        where: { id: actualCandidateId },
-        data: { assignedToId: null },
-      });
+      await tx.candidate.update({ where: { id: actualCandidateId }, data: { assignedToId: null } });
 
       await tx.activityLog.create({
         data: {
@@ -263,8 +271,62 @@ export async function initiateTransfer({
           correlationId: crypto.randomUUID(),
         },
       });
+      return;
+    }
+
+    // Transfer to specific colleague: status = PENDING (Recipient must accept)
+    await tx.$executeRawUnsafe(
+      `INSERT INTO file_transfer_logs
+       (id, fileId, fileNo, candidateId, candidateNo, candidateName, senderId, senderName, recipientId, recipientName, isPool, status, reason, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, NOW())`,
+      transferId,
+      actualFileId,
+      file?.fileNo || null,
+      actualCandidateId,
+      candidate?.candidateNo || null,
+      candidate?.fullName || null,
+      session.userId,
+      session.user.name,
+      targetOfficer!.id,
+      targetOfficer!.name,
+      cleanReason || `Transferred to ${targetOfficer!.name} by ${session.user.name}`
+    );
+
+    await tx.activityLog.create({
+      data: {
+        userId: session.userId,
+        module: "Files",
+        recordId: actualFileId || actualCandidateId,
+        action: "TRANSFER_REQUESTED",
+        summary: `Transfer requested for ${candidate?.fullName || file?.fileNo} to ${targetOfficer!.name} (Waiting for acceptance)`,
+        metadata: { transferId, recipientId: targetOfficer!.id, recipientName: targetOfficer!.name, reason },
+      },
     });
 
+    await tx.auditLog.create({
+      data: {
+        userId: session.userId,
+        role: session.user.role.name,
+        module: "Files",
+        recordId: actualFileId || actualCandidateId,
+        action: "TRANSFER_REQUESTED",
+        newValue: {
+          transferId,
+          fileNo: file?.fileNo,
+          candidateName: candidate?.fullName,
+          senderId: session.userId,
+          senderName: session.user.name,
+          targetOfficerId: targetOfficer!.id,
+          targetOfficerName: targetOfficer!.name,
+          reason,
+          status: "PENDING",
+        },
+        correlationId: crypto.randomUUID(),
+      },
+    });
+  });
+
+  if (isToPool) {
     return {
       id: transferId,
       status: "ACCEPTED" as const,
@@ -272,64 +334,6 @@ export async function initiateTransfer({
       message: `Candidate ${candidate?.fullName || file?.fileNo} released to Unassigned Pool.`,
     };
   }
-
-  // Transfer to specific colleague: status = PENDING (Recipient must accept)
-  await prisma.$executeRawUnsafe(
-    `INSERT INTO file_transfer_logs 
-     (id, fileId, fileNo, candidateId, candidateNo, candidateName, senderId, senderName, recipientId, recipientName, isPool, status, reason, createdAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, NOW())`,
-    transferId,
-    actualFileId,
-    file?.fileNo || null,
-    actualCandidateId,
-    candidate?.candidateNo || null,
-    candidate?.fullName || null,
-    session.userId,
-    session.user.name,
-    targetOfficer!.id,
-    targetOfficer!.name,
-    reason.trim() || `Transferred to ${targetOfficer!.name} by ${session.user.name}`
-  );
-
-  // Log activity
-  await prisma.activityLog.create({
-    data: {
-      userId: session.userId,
-      module: "Files",
-      recordId: actualFileId || actualCandidateId,
-      action: "TRANSFER_REQUESTED",
-      summary: `Transfer requested for ${candidate?.fullName || file?.fileNo} to ${targetOfficer!.name} (Waiting for acceptance)`,
-      metadata: {
-        transferId,
-        recipientId: targetOfficer!.id,
-        recipientName: targetOfficer!.name,
-        reason,
-      },
-    },
-  });
-
-  await prisma.auditLog.create({
-    data: {
-      userId: session.userId,
-      role: session.user.role.name,
-      module: "Files",
-      recordId: actualFileId || actualCandidateId,
-      action: "TRANSFER_REQUESTED",
-      newValue: {
-        transferId,
-        fileNo: file?.fileNo,
-        candidateName: candidate?.fullName,
-        senderId: session.userId,
-        senderName: session.user.name,
-        targetOfficerId: targetOfficer!.id,
-        targetOfficerName: targetOfficer!.name,
-        reason,
-        status: "PENDING",
-      },
-      correlationId: crypto.randomUUID(),
-    },
-  });
-
   return {
     id: transferId,
     status: "PENDING" as const,
@@ -377,32 +381,53 @@ export async function acceptTransfer(transferId: string, session: Session) {
   const now = new Date();
 
   // Execute acceptance in transaction
-  return prisma.$transaction(async (tx) => {
-    // 1. Update transfer log
-    await tx.$executeRawUnsafe(
-      `UPDATE file_transfer_logs 
+  const outcome = await prisma.$transaction(async (tx) => {
+    // 1. Claim the transfer atomically: only one concurrent accept can flip PENDING -> ACCEPTED.
+    const claimed = await tx.$executeRawUnsafe(
+      `UPDATE file_transfer_logs
        SET status = 'ACCEPTED', respondedAt = NOW(), respondedById = ?, respondedByName = ?
-       WHERE id = ?`,
+       WHERE id = ? AND status = 'PENDING'`,
       session.userId,
       session.user.name,
       transferId
     );
+    if (Number(claimed) !== 1) return { error: "ALREADY_RESPONDED" as const };
 
     const newOfficerId = transfer.recipientId || session.userId;
+    const recipient = await tx.user.findFirst({ where: { id: newOfficerId, status: "ACTIVE" }, select: { id: true, officeId: true } });
+    const markStale = async () => {
+      await tx.$executeRawUnsafe(
+        `UPDATE file_transfer_logs SET status = 'CANCELLED', responseNote = ? WHERE id = ?`,
+        "Cancelled automatically: file or recipient changed before acceptance",
+        transferId
+      );
+      return { error: "STALE" as const };
+    };
+    if (!recipient) return markStale();
 
-    // 2. If there is a file, update it
+    // 2. If there is a file, verify it is still the sender's (and inside the accepting user's office), then move it
     if (transfer.fileId) {
+      await tx.$queryRaw`SELECT id FROM ProcessingFile WHERE id = ${String(transfer.fileId)} FOR UPDATE`;
+      const file = await tx.processingFile.findFirst({
+        where: { AND: [{ id: String(transfer.fileId) }, officeScope(session)] },
+        select: { id: true, assignedToId: true, status: true, officeId: true },
+      });
+      if (!file || ["RETURNED", "EXPIRED", "ARCHIVED", "CANCELLED"].includes(file.status)) return markStale();
+      const sender = await tx.user.findUnique({ where: { id: String(transfer.senderId) }, include: { role: true } });
+      const senderRole = toAppRole(sender?.role?.name || "");
+      const senderMayMoveAny = senderRole === "SUPER_ADMIN" || senderRole === "CALL_CENTER";
+      if (!senderMayMoveAny && file.assignedToId && file.assignedToId !== transfer.senderId) return markStale();
+      if (file.officeId && recipient.officeId && file.officeId !== recipient.officeId && !superAdmin) return markStale();
+
+      const moved = await tx.processingFile.updateMany({
+        where: { id: String(transfer.fileId), assignedToId: file.assignedToId ?? null },
+        data: { assignedToId: newOfficerId, claimedAt: now },
+      });
+      if (moved.count !== 1) return markStale();
+
       await tx.fileAssignment.updateMany({
         where: { fileId: transfer.fileId, endedAt: null },
         data: { endedAt: now },
-      });
-
-      await tx.processingFile.update({
-        where: { id: transfer.fileId },
-        data: {
-          assignedToId: newOfficerId,
-          claimedAt: now,
-        },
       });
 
       await tx.fileAssignment.create({
@@ -454,13 +479,19 @@ export async function acceptTransfer(transferId: string, session: Session) {
     });
 
     return {
-      success: true,
+      success: true as const,
       transferId,
       fileId: transfer.fileId ? String(transfer.fileId) : null,
       candidateId: String(transfer.candidateId),
       message: `Transfer accepted! Candidate is now on your desk.`,
     };
   });
+
+  if ("error" in outcome) {
+    if (outcome.error === "ALREADY_RESPONDED") throw new AppError("INVALID_STATE", "This transfer has already been responded to.", 409);
+    throw new AppError("TRANSFER_STALE", "This file is no longer assigned to the sender, so the transfer was cancelled.", 409);
+  }
+  return outcome;
 }
 
 /**
@@ -502,16 +533,17 @@ export async function rejectTransfer(
     );
   }
 
-  // Update transfer log to REJECTED
-  await prisma.$executeRawUnsafe(
+  // Update transfer log to REJECTED (conditional so a concurrent accept/cancel wins cleanly)
+  const rejected = await prisma.$executeRawUnsafe(
     `UPDATE file_transfer_logs 
      SET status = 'REJECTED', responseNote = ?, respondedAt = NOW(), respondedById = ?, respondedByName = ?
-     WHERE id = ?`,
+     WHERE id = ? AND status = 'PENDING'`,
     responseNote.trim() || "Transfer declined by officer",
     session.userId,
     session.user.name,
     transferId
   );
+  if (Number(rejected) !== 1) throw new AppError("INVALID_STATE", "This transfer has already been responded to.", 409);
 
   await prisma.activityLog.create({
     data: {
@@ -586,14 +618,15 @@ export async function cancelTransfer(transferId: string, session: Session) {
     );
   }
 
-  await prisma.$executeRawUnsafe(
+  const cancelled = await prisma.$executeRawUnsafe(
     `UPDATE file_transfer_logs 
      SET status = 'CANCELLED', respondedAt = NOW(), respondedById = ?, respondedByName = ?
-     WHERE id = ?`,
+     WHERE id = ? AND status = 'PENDING'`,
     session.userId,
     session.user.name,
     transferId
   );
+  if (Number(cancelled) !== 1) throw new AppError("INVALID_STATE", "This transfer has already been responded to.", 409);
 
   await prisma.activityLog.create({
     data: {
@@ -620,20 +653,34 @@ export async function cancelTransfer(transferId: string, session: Session) {
  */
 export async function getTransferHistory(
   fileId?: string | null,
-  candidateId?: string | null
+  candidateId?: string | null,
+  session?: Session
 ): Promise<TransferRecord[]> {
   await ensureTransferTable();
 
+  // When a session is supplied, only expose history for records inside the caller's office scope.
+  if (session) {
+    const scope = officeScope(session);
+    if (fileId) {
+      const scoped = await prisma.processingFile.findFirst({ where: { id: fileId, ...scope }, select: { candidateId: true } });
+      if (!scoped) throw new AppError("NOT_FOUND", "Candidate file not found in your office.", 404);
+      if (candidateId && candidateId !== scoped.candidateId) candidateId = scoped.candidateId;
+    } else if (candidateId) {
+      const scoped = await prisma.candidate.findFirst({ where: { id: candidateId, ...scope }, select: { id: true } });
+      if (!scoped) throw new AppError("NOT_FOUND", "Candidate not found in your office.", 404);
+    }
+  }
+
   // If only one is provided, look up the other so we get the complete unified history
   if (fileId && !candidateId) {
-    const file = await prisma.processingFile.findUnique({
-      where: { id: fileId },
+    const file = await prisma.processingFile.findFirst({
+      where: { id: fileId, ...(session ? officeScope(session) : {}) },
       select: { candidateId: true },
     });
     if (file?.candidateId) candidateId = file.candidateId;
   } else if (!fileId && candidateId) {
     const file = await prisma.processingFile.findFirst({
-      where: { candidateId },
+      where: { candidateId, ...(session ? officeScope(session) : {}) },
       select: { id: true },
     });
     if (file?.id) fileId = file.id;

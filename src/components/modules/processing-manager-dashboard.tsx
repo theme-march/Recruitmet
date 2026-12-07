@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from "react";
 import Link from "next/link";
+import { ProcessingCharts } from "@/components/modules/processing-charts";
 import { useRouter } from "next/navigation";
 import {
   Phone,
@@ -389,7 +390,7 @@ export function ProcessingManagerDashboard({
   const myTotalDue = Math.max(0, myTotalPackage - myTotalPaid);
 
   return (
-    <div className="recruitment-dashboard">
+    <div className="recruitment-dashboard processing-officer-dashboard">
       {/* 1. EXECUTIVE HERO HEADER (Matching Admin Dashboard Light Theme) */}
       <div className="dashboard-exec-hero">
         <div className="dashboard-welcome">
@@ -618,6 +619,8 @@ export function ProcessingManagerDashboard({
           <p>✈ {portfolio.metrics.flightCount} Flown/Ready · {portfolio.metrics.manpowerCount} BMET Done</p>
         </div>
       </section>
+
+      <ProcessingCharts portfolio={portfolio} />
 
       {/* 4. MAIN CANDIDATE WORKSPACE & TABLE (Admin Theme Matching Image 2) */}
       <section className="dashboard-activity-section dashboard-candidate-workspace" aria-label="Processing Candidates Workspace">
@@ -884,23 +887,7 @@ export function ProcessingManagerDashboard({
               </tr>
             </thead>
             <tbody>
-              {filteredCandidates.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="country-design-empty" style={{ padding: "48px 16px", textAlign: "center", color: "#64748b" }}>
-                    <div style={{ fontSize: "28px", marginBottom: "8px" }}>📂</div>
-                    <p style={{ margin: "0 0 4px", fontWeight: 600, color: "#0f172a" }}>No candidates found</p>
-                    <p style={{ margin: 0, fontSize: "12.5px" }}>
-                      {searchQuery || countryFilter !== "all" || stageFilter !== "all"
-                        ? "Try clearing the active search or filters."
-                        : deskTab === "incoming"
-                        ? "No incoming candidate transfers to review."
-                        : deskTab === "pool"
-                        ? "The unassigned pool is currently clear."
-                        : "No candidates currently assigned to your desk."}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
+              {filteredCandidates.length > 0 && (
                 filteredCandidates.map((c) => {
                   const stage = getStageBadge(c.currentStage);
                   const isSaudi = /saudi|ksa/i.test(c.country);
@@ -1238,6 +1225,17 @@ export function ProcessingManagerDashboard({
             </tbody>
           </table>
         </div>
+
+        {filteredCandidates.length === 0 && <div className="processing-desk-empty" role="status">
+          <span aria-hidden="true">📂</span>
+          <b>No candidates found</b>
+          <p>{searchQuery || countryFilter !== "all" || stageFilter !== "all"
+            ? "Try clearing the active search or filters."
+            : deskTab === "incoming" ? "No incoming candidate transfers to review."
+            : deskTab === "pool" ? "The unassigned pool is currently clear."
+            : deskTab === "outgoing" ? "No outgoing candidate transfers."
+            : "No candidates currently assigned to your desk."}</p>
+        </div>}
 
         {/* TABLE FOOTER */}
         <div

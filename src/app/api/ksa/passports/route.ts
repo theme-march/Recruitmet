@@ -1,3 +1,4 @@
+import { ledgerTotals } from "@/lib/payment-calculations";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("ksa/passports", GETHandler);
 import { can, officeScope, processingFileDeskScope } from "@/lib/authorization";
@@ -66,7 +67,7 @@ async function GETHandler(request: Request) {
       const assignedProfession = interview?.schedule?.profession || workNotes.category || cand.profession || "Electrician / Plumber";
 
       // Also ensure candidate.passportNo and dob are synchronized if available in notes or candidate
-      const rawPassport = String(cand.passportNo || passportNotes.passportNumber || workNotes.passportNumber || "0123654789").trim();
+      const rawPassport = String(cand.passportNo || passportNotes.passportNumber || workNotes.passportNumber || "").trim();
       const rawDob = cand.dob || (passportNotes.dob ? new Date(String(passportNotes.dob)) : basicNotes.dob ? new Date(String(basicNotes.dob)) : null);
 
       if (rawPassport && (!cand.passportNo || !cand.dob)) {
@@ -79,36 +80,10 @@ async function GETHandler(request: Request) {
         }).catch(() => {});
       }
 
+      // Existing files are never rewritten on a read request (this used to reset status/country/company
+      // of held, returned and completed files, and to fabricate passport records).
       const existingFile = cand.files[0];
-      if (existingFile) {
-        await prisma.processingFile.update({
-          where: { id: existingFile.id },
-          data: {
-            country: candCountry,
-            company: assignedCompany,
-            profession: String(assignedProfession),
-            currentStage: existingFile.currentStage || "Passport Entry",
-            status: "ACTIVE",
-            officeId: session.user.officeId || existingFile.officeId || null,
-          },
-        }).catch(() => {});
-
-        if (rawPassport) {
-          await prisma.passportProcess.upsert({
-            where: { fileId: existingFile.id },
-            update: { passportNumber: rawPassport },
-            create: {
-              fileId: existingFile.id,
-              passportNumber: rawPassport,
-              passportType: "Ordinary",
-              issueDate: new Date("2024-01-01"),
-              expiryDate: new Date("2034-01-01"),
-              nationality: "Bangladeshi",
-              verificationStatus: "Verified",
-            },
-          }).catch(() => {});
-        }
-      } else {
+      if (!existingFile) {
         const newFile = await prisma.processingFile.create({
           data: {
             fileNo: `FILE-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -132,7 +107,7 @@ async function GETHandler(request: Request) {
               issueDate: new Date("2024-01-01"),
               expiryDate: new Date("2034-01-01"),
               nationality: "Bangladeshi",
-              verificationStatus: "Verified",
+              verificationStatus: "Pending",
             },
           }).catch(() => {});
         }
@@ -141,11 +116,11 @@ async function GETHandler(request: Request) {
 
     const files = await prisma.processingFile.findMany({
       where: { ...processingFileDeskScope(session), country: workflowCountryWhere(request) }, orderBy: { updatedAt: "desc" }, take: 5000,
-      include: { candidate: { include: { interviews: { select: { id: true } }, calls: { include: { assignedTo: true } } } }, passport: true, assignedTo: { select: { id: true, name: true } }, office: { select: { id: true, name: true } }, medical: { orderBy: { createdAt: "desc" } }, mofa: { orderBy: { createdAt: "desc" } }, takamul: { orderBy: { createdAt: "desc" } }, biometrics: { orderBy: { createdAt: "desc" } }, payments: { orderBy: { createdAt: "desc" } }, visas: { orderBy: { createdAt: "desc" } }, manpower: { orderBy: { createdAt: "desc" } }, flights: { include: { flight: true } }, holds: { orderBy: { createdAt: "desc" } } },
+      include: { candidate: { include: { interviews: { select: { id: true } }, calls: { include: { assignedTo: true } } } }, passport: true, assignedTo: { select: { id: true, name: true } }, office: { select: { id: true, name: true } }, medical: { orderBy: { createdAt: "desc" } }, mofa: { orderBy: { createdAt: "desc" } }, takamul: { orderBy: { createdAt: "desc" } }, biometrics: { orderBy: { createdAt: "desc" } }, payments: { orderBy: { createdAt: "desc" }, include: { refunds: true } }, visas: { orderBy: { createdAt: "desc" } }, manpower: { orderBy: { createdAt: "desc" } }, flights: { include: { flight: true } }, holds: { orderBy: { createdAt: "desc" } } },
     });
     const enriched = files.map((file) => {
       const medical = file.medical[0]; const medicalMeta = json(medical?.metadata); const mofa = file.mofa[0]; const mofaMeta = json(mofa?.metadata); const takamul = file.takamul[0]; const bio = file.biometrics[0]; const visa = file.visas[0]; const manpower = file.manpower[0]; const flight = file.flights[0]?.flight; const activeHold = file.holds.find((h) => /hold/i.test(h.type) && !/release|closed/i.test(h.status)); const returned = file.holds.find((h) => /return/i.test(h.type));
-      const paid = file.payments.filter((p) => String(p.status) === "PAID").reduce((sum, p) => sum + Number(p.amount), 0); const firstPaid = file.payments.filter((p) => /first/i.test(p.type) && String(p.status) === "PAID").reduce((sum, p) => sum + Number(p.amount), 0); const secondPaid = file.payments.filter((p) => /second/i.test(p.type) && String(p.status) === "PAID").reduce((sum, p) => sum + Number(p.amount), 0);
+      const paid = ledgerTotals(file.payments).netPaid; const firstPaid = ledgerTotals(file.payments.filter(p => /first/i.test(p.type))).netPaid; const secondPaid = ledgerTotals(file.payments.filter(p => /second/i.test(p.type))).netPaid;
       const statuses = [file.currentStage]; if (activeHold) statuses.unshift("HOLD"); if (returned) statuses.unshift("RETURN FILE"); if (takamul && !/done|complete|verified/i.test(takamul.status)) statuses.push("FILE IN TAKAMUL"); if (bio && !/done|complete/i.test(bio.status)) statuses.push("KSA BIO FINGER"); if (firstPaid < 50000) statuses.push("FIRST PAYMENT PENDING");
       const dob = file.candidate.dob; const age = dob ? Math.max(0, Math.floor((Date.now() - dob.getTime()) / 31_557_600_000)) : null;
       return { file, medical, medicalMeta, mofa, mofaMeta, takamul, bio, visa, manpower, flight, activeHold, returned, paid, firstPaid, secondPaid, age, statuses: unique(statuses) };

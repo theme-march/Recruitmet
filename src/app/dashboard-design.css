@@ -99,6 +99,11 @@
 .dashboard-pipeline-link { display: inline-flex; justify-content: center; align-items: center; gap: 5px; height: 28px; border-radius: 14px; background: #eaf2ff; padding: 0 10px 0 12px; font-weight: 600; color: #1d1d1f !important; white-space: nowrap; }
 .figma-dashboard-shell :is(a, button, input):focus-visible { outline: 2px solid #007aff; outline-offset: 3px; }
 
+/* Share the desktop menu order with the mobile drawer. */
+.home-sidebar-shell .sidebar nav { display: flex; flex-direction: column; min-height: 0; }
+.home-sidebar-shell .sidebar nav > .nav-group { flex-shrink: 0; }
+.home-sidebar-shell .sidebar nav > [data-module="tutorials"] { order: 2; }
+
 @media (min-width: 769px) {
   .figma-dashboard-shell { border: 0; border-radius: 28px; overflow: clip; min-height: 100vh; box-shadow: inset 0 0 0 1px #e5e5ea, 0 18px 48px -18px #00000012, 0 1px 2px #0000000a; }
   .home-sidebar-shell .sidebar { font-family: var(--font-inter), Inter, -apple-system, BlinkMacSystemFont, sans-serif; --dashboard-blue: #007aff; color: #1d1d1f; width: 316px; background: #f2f2f7; border-right: 0; box-shadow: inset -1px 0 #e5e5ea; padding: 23px 14px 20px; border-radius: 28px 0 0 28px; }
@@ -128,7 +133,7 @@
   .home-sidebar-shell [data-module="expiry-tracker"] .nav-icon { background: #ff9500; }
   .home-sidebar-shell [data-module="country-setup"] .nav-icon { background: #32ade6; }
   .home-sidebar-shell [data-module="permissions"] .nav-icon { background: #ff3b30; }
-  .home-sidebar-shell [data-module="tutorials"] { order: 2; }
+  .home-sidebar-shell [data-module="login-log"] .nav-icon { background: #30b0c7; }
   .home-sidebar-shell [data-module="tutorials"] .nav-icon { background: #af52de; }
   .home-sidebar-shell .nav-icon:not(.nav-country-icon):not(:has(img)) { width: 18px; background: transparent; font-size: 15px !important; }
   .home-sidebar-shell .nav-main:has(.nav-icon:not(.nav-country-icon):not(:has(img))) { font-size: 12px; font-weight: 500; }
@@ -323,4 +328,91 @@
 
 @media (max-width: 768px) {
   .home-sidebar-shell .sidebar .side-search input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]) { min-width: 0 !important; min-height: 0 !important; height: 28px !important; margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+}
+
+/* Sidebar icons: every colored tile gets a white glyph at one size, so no icon disappears into its tile. */
+@media (min-width: 769px) {
+  .home-sidebar-shell .nav-icon:not(.nav-country-icon) img { width: 13px; height: 13px; filter: brightness(0) invert(1); }
+  .home-sidebar-shell .dashboard-link .nav-icon img { filter: none; }
+  .home-sidebar-shell [data-module="embassy-submission"] .nav-icon { background: #30b0c7; }
+  .home-sidebar-shell [data-module="staff-performance"] .nav-icon { background: #5e5ce6; }
+  .home-sidebar-shell [data-module="settings"] .nav-icon { background: #8e8e93; }
+  .home-sidebar-shell [data-module="passport-handover"] .nav-icon { background: #ff6482; }
+  .home-sidebar-shell [data-module="payment-collection"] .nav-icon { background: #007aff; }
+  /* Email Setup uses a vector icon: solid tile + white glyph so it stays visible, also on the blue active row. */
+  .home-sidebar-shell [data-module="email-setup"] .nav-icon { display: grid !important; place-items: center; width: 22px !important; height: 22px; border-radius: 6px; background: #0a84ff !important; color: #fff !important; }
+  .home-sidebar-shell [data-module="email-setup"] .nav-main.active .nav-icon { background: rgba(255, 255, 255, .22) !important; color: #fff !important; }
+  .home-sidebar-shell [data-module="email-setup"] .nav-icon svg { width: 13px; height: 13px; stroke: #fff; }
+  /* Active row is blue: keep the tile visible with a translucent white. */
+  .home-sidebar-shell .nav-main.active .nav-icon:not(.nav-country-icon) { background: rgba(255, 255, 255, .22); }
+  .home-sidebar-shell .nav-main.active .dashboard-link .nav-icon, .home-sidebar-shell .dashboard-link.active .nav-icon { background: white; }
+  /* Dashboard row is itself the .nav-main: keep its tile white (blue glyph) on the blue active row. */
+  .home-sidebar-shell .nav-main.dashboard-link.active .nav-icon:not(.nav-country-icon) { background: #fff !important; }
+  .home-sidebar-shell .nav-main.dashboard-link.active .nav-icon img { filter: none; }
+}
+
+/* Sidebar: even spacing between items in a group, and a single clean focus ring */
+.home-sidebar-shell .nav-group { display: flex; flex-direction: column; gap: 4px; }
+.home-sidebar-shell .nav-group[data-section]::before { margin-bottom: 8px; }
+.home-sidebar-shell .nav-main:focus { outline: none; }
+.home-sidebar-shell .nav-main:focus-visible { outline: 2px solid #007aff; outline-offset: -2px; }
+.home-sidebar-shell .nav-main.active:focus-visible { outline-color: rgba(255, 255, 255, .8); }
+
+/* Country pipeline controls share a consistent layout at every page size. */
+.dashboard-pipeline-heading > div { min-width: 0; }
+.dashboard-pipeline-heading > div > span { color: #8e8e93; font-size: 12px; }
+.dashboard-pipeline-page-size { display: flex; align-items: center; gap: 8px; flex-shrink: 0; color: #6b6b73; font-size: 12px; white-space: nowrap; }
+.dashboard-pipeline-page-size select { width: 68px; height: 32px; padding: 0 8px; border: 1px solid #dce1e8; border-radius: 8px; background: #fff; color: #1d1d1f; font: inherit; font-weight: 600; cursor: pointer; }
+.dashboard-pipeline-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 0; border-top: 1px solid #e5e5ea; }
+.dashboard-pipeline-summary { color: #6b6b73; font-size: 12px; line-height: 20px; }
+.dashboard-pipeline-pagination { display: flex; align-items: center; gap: 8px; }
+.dashboard-pipeline-pagination button, .dashboard-pipeline-page { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 10px; border: 1px solid #dce1e8; border-radius: 8px; background: #fff; color: #1d1d1f; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.dashboard-pipeline-pagination button { cursor: pointer; }
+.dashboard-pipeline-pagination button:disabled { background: #f8fafc; color: #94a3b8; cursor: not-allowed; }
+.dashboard-pipeline-pagination button:not(:disabled):hover { background: #eaf2ff; border-color: #b6d3ff; }
+.dashboard-pipeline-page { border-color: transparent; }
+.dashboard-pipeline-page-size select:focus-visible, .dashboard-pipeline-pagination button:focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
+
+/* Mobile sidebar tiles use white glyphs so blue SVG assets stay visible. */
+@media screen and (max-width: 768px) {
+  .home-sidebar-shell .sidebar .nav-icon:not(.nav-country-icon) {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    flex: 0 0 22px;
+    border-radius: 6px;
+    background: var(--sidebar-icon-background, #007aff);
+    color: #fff;
+  }
+  .home-sidebar-shell .sidebar .nav-icon:not(.nav-country-icon) > img {
+    display: block;
+    width: 14px;
+    height: 14px;
+    filter: brightness(0) invert(1);
+  }
+  .home-sidebar-shell .sidebar .nav-icon:not(.nav-country-icon) > svg {
+    display: block;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: #fff;
+    stroke: currentColor;
+  }
+  .home-sidebar-shell .sidebar [data-module="call-center"] { --sidebar-icon-background: #5856d6; }
+  .home-sidebar-shell .sidebar [data-module="works"] { --sidebar-icon-background: #ff9500; }
+  .home-sidebar-shell .sidebar [data-module="agents"] { --sidebar-icon-background: #34c759; }
+  .home-sidebar-shell .sidebar [data-module="document"] { --sidebar-icon-background: #ff2d55; }
+  .home-sidebar-shell .sidebar [data-module="expiry-tracker"] { --sidebar-icon-background: #ff9500; }
+  .home-sidebar-shell .sidebar [data-module="country-setup"] { --sidebar-icon-background: #32ade6; }
+  .home-sidebar-shell .sidebar [data-module="permissions"] { --sidebar-icon-background: #ff3b30; }
+  .home-sidebar-shell .sidebar [data-module="tutorials"] { --sidebar-icon-background: #af52de; }
+  .home-sidebar-shell .sidebar [data-module="embassy-submission"] { --sidebar-icon-background: #30b0c7; }
+  .home-sidebar-shell .sidebar [data-module="staff-performance"] { --sidebar-icon-background: #5e5ce6; }
+  .home-sidebar-shell .sidebar [data-module="email-setup"] { --sidebar-icon-background: #0a84ff; }
+  .home-sidebar-shell .sidebar [data-module="login-log"] { --sidebar-icon-background: #30b0c7; }
+  .home-sidebar-shell .sidebar [data-module="settings"] { --sidebar-icon-background: #8e8e93; }
+  .home-sidebar-shell .sidebar [data-module="passport-handover"] { --sidebar-icon-background: #ff6482; }
+  .home-sidebar-shell .sidebar .dashboard-link .nav-icon:not(.nav-country-icon) { background: #fff; }
+  .home-sidebar-shell .sidebar .dashboard-link .nav-icon > img { filter: none; }
 }

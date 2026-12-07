@@ -182,10 +182,10 @@ export const PIPELINE_TEMPLATES: Record<string, PipelineTemplate> = {
   GENERAL: {
     id: "GENERAL",
     name: "General Overseas Pipeline",
-    badge: "7-Stage General",
-    flag: "🇴🇲",
-    description: "Standard 7-stage overseas recruitment workflow for Oman, Qatar, Kuwait, Malaysia, Singapore.",
-    stageCodes: ["PASSPORT", "MEDICAL", "PCC", "PAYMENT", "VISA_STAMPING", "MANPOWER", "FLIGHT"],
+    badge: "4-Stage General",
+    flag: "🌐",
+    description: "Passport, Medical, Payment and Flight. After creating a country you can add, edit or remove stages for that country only.",
+    stageCodes: ["PASSPORT", "MEDICAL", "PAYMENT", "FLIGHT"],
   },
 };
 
@@ -228,19 +228,10 @@ export function getStageIcon(iconName: string) {
   }
 }
 
-export function getDefaultStagesForCountry(countryName: string, workflowType?: string) {
-  const norm = (countryName || "").toLowerCase();
-  let templateKey = "GENERAL";
-
-  if (workflowType && PIPELINE_TEMPLATES[workflowType]) {
-    templateKey = workflowType;
-  } else if (norm.includes("saudi") || norm.includes("ksa")) {
-    templateKey = "SAUDI";
-  } else if (norm.includes("dubai") || norm.includes("uae") || norm.includes("emirates")) {
-    templateKey = "DUBAI";
-  } else if (norm.includes("romania") || norm.includes("poland") || norm.includes("italy") || norm.includes("croatia")) {
-    templateKey = "EUROPE";
-  }
+export function getDefaultStagesForCountry(_countryName: string, workflowType?: string) {
+  // Every new destination starts from the single General pipeline (Passport, Medical, Payment, Flight).
+  // Countries created earlier keep their stored stages; an explicit legacy workflowType is still honoured here.
+  const templateKey = workflowType && PIPELINE_TEMPLATES[workflowType] ? workflowType : "GENERAL";
 
   const template = PIPELINE_TEMPLATES[templateKey] || PIPELINE_TEMPLATES.GENERAL;
 

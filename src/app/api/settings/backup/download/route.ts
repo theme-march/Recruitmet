@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { getSession } from "@/lib/session";
 import { AppError, errorResponse } from "@/lib/errors";
 import { withApiAccess } from "@/lib/api-access";
@@ -23,12 +24,13 @@ async function GETHandler(request: Request) {
 
     const stat = fs.statSync(filePath);
     const stream = fs.createReadStream(filePath);
-    const isJson = filename.endsWith(".json");
+    const safeName = path.basename(filePath).replace(/[^A-Za-z0-9._-]/g, "_");
+    const isJson = safeName.endsWith(".json");
 
     return new Response(stream as any, {
       headers: {
         "Content-Type": isJson ? "application/json" : "application/sql",
-        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Content-Disposition": `attachment; filename="${safeName}"`,
         "Content-Length": String(stat.size),
         "Cache-Control": "private, no-cache, no-store",
       },

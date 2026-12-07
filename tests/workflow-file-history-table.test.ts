@@ -72,3 +72,24 @@ test("biometric stage table renders biometric done and document columns with val
   assert.match(html, /class="channel-partner-status active">Has Document<\/span>/);
   assert.match(html, /class="channel-partner-status active">Valid/);
 });
+
+test("flight history shows every connection with airport-local departure and arrival times", () => {
+  const html = render({ stageKey: "FLIGHT", stageName: "Flight", records: [{ ...attempt, data: {
+    pnr: "ABC123", flightSegments: JSON.stringify([
+      { flight: "GF 251", from: "Dhaka", to: "Bahrain", departure: "2026-03-03T09:40", arrival: "2026-03-03T13:15" },
+      { flight: "GF 12", from: "Bahrain", to: "Moscow", departure: "2026-03-04T01:35", arrival: "2026-03-04T07:55" },
+    ]),
+  } }] });
+  for (const value of ["GF 251", "GF 12", "Dhaka", "Bahrain", "Moscow", "03/03/2026 · 09:40", "03/03/2026 · 13:15", "04/03/2026 · 01:35", "04/03/2026 · 07:55"]) assert.ok(html.includes(value), value);
+  assert.match(html, /Departure Date &amp; Time/);
+});
+
+test("flight history supports earlier connection text and single-flight records", () => {
+  const html = render({ stageKey: "FLIGHT", stageName: "Flight", records: [{ ...attempt, data: {
+    connections: "GF 251 | Dhaka → Bahrain | 2026-03-03T09:40 | 2026-03-03T13:15\nGF 12 | Bahrain → Moscow | 2026-03-04T01:35 | 2026-03-04T07:55",
+  } }, { ...attempt, id: "single", data: { flightNumber: "XY 123", departureAirport: "Dubai", destination: "Dhaka", departureDate: "2026-03-08T15:30", arrivalDate: "2026-03-08T21:45" } }] });
+  assert.match(html, /GF 12/);
+  assert.match(html, /03\/03\/2026 · 13:15/);
+  assert.match(html, /08\/03\/2026 · 15:30/);
+  assert.match(html, /08\/03\/2026 · 21:45/);
+});

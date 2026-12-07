@@ -41,7 +41,12 @@ export function useWorkflowDocumentOCR(fileId: string, onBusy: (busy: boolean) =
       if (!response.ok || !json.success) throw new Error(typeof json.error === "string" ? json.error : json.error?.message || "OCR scan failed.");
       if (!form.isConnected) return;
       let filled = 0;
+      const applied: Record<string, string> = {};
+      const segmentControl = controls.find(control => control.name === "flightSegments");
+      const routeEdited = segmentControl && segmentControl.value !== initial.get(segmentControl);
+      const routeNames = new Set(["flightSegments", "connections", "airline", "flightNumber", "departureAirport", "destination", "departureDate", "arrivalDate"]);
       for (const control of controls) {
+        if (routeEdited && routeNames.has(control.name)) continue;
         const value = json.data?.values?.[control.name];
         if (typeof value !== "string" || control.value !== initial.get(control)) continue;
         // Do not replace an edit made while the scan was running.
@@ -49,8 +54,10 @@ export function useWorkflowDocumentOCR(fileId: string, onBusy: (busy: boolean) =
         Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(control, value);
         control.dispatchEvent(new Event("input", { bubbles: true }));
         control.dispatchEvent(new Event("change", { bubbles: true }));
+        applied[control.name] = value;
         filled++;
       }
+      form.dispatchEvent(new CustomEvent("workflow-fields-filled", { detail: { source: "ocr", values: applied } }));
       setNotice(filled ? `${filled} field${filled === 1 ? "" : "s"} filled from document. Review the details, then click Save.` : "No matching fields found. Enter details manually or upload a clearer scan.");
     } catch (error) {
       if (form.isConnected) setNotice(abort.signal.aborted ? "Scan stopped or timed out. Retry OCR or enter details manually." : error instanceof Error ? error.message : "Scan failed. Please retry or enter details manually.");

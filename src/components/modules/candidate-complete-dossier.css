@@ -1,0 +1,150 @@
+/* Candidate dossier shares the workspace's blue, white and neutral palette. */
+.workspace-design-page .candidate-dossier {
+  --cd-blue: #007aff; --cd-blue-soft: #eef4ff; --cd-ink: #1d1d1f;
+  --cd-secondary: #6e6e73; --cd-muted: #8e8e93; --cd-line: #e5e5ea; --cd-surface: #f9f9fb;
+  display: grid; gap: 16px; min-width: 0; color: var(--cd-ink); font-family: inherit;
+}
+.candidate-dossier *, .candidate-dossier *::before, .candidate-dossier *::after { box-sizing: border-box; }
+.candidate-dossier .cd-tabs { display: flex; gap: 4px; padding: 6px; overflow-x: auto; border: 1px solid var(--cd-line); border-radius: 14px; background: #fff; scrollbar-width: thin; }
+.candidate-dossier .cd-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1 0 auto; padding: 12px 14px; border: 0; border-radius: 9px; background: transparent; color: var(--cd-secondary); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s; }
+.candidate-dossier .cd-tabs button:hover { background: var(--cd-surface); color: var(--cd-ink); }
+.candidate-dossier .cd-tabs button[aria-current] { background: var(--cd-blue-soft); color: var(--cd-blue); }
+.candidate-dossier :is(button,a,summary,select):focus-visible { outline: 2px solid var(--cd-blue); outline-offset: 3px; }
+.candidate-dossier .cd-panel { overflow: hidden; min-width: 0; background: #fff; border: 1px solid var(--cd-line); border-radius: 16px; box-shadow: 0 1px 2px #1d1d1f03; }
+.candidate-dossier .cd-panel > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 18px 20px; border-bottom: 1px solid var(--cd-line); }
+.candidate-dossier .cd-panel-heading { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 240px; }
+.candidate-dossier .cd-section-icon { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border: 1px solid #e0eaff; border-radius: 11px; background: var(--cd-blue-soft); color: var(--cd-blue); }
+.candidate-dossier .cd-panel h3 { margin: 0; font-size: 14px; line-height: 21px; font-weight: 650; }
+.candidate-dossier .cd-panel-heading p { margin: 4px 0 0; font-size: 11px; line-height: 17px; color: var(--cd-secondary); }
+.candidate-dossier .cd-panel-actions, .candidate-dossier .cd-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.candidate-dossier .cd-overview-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.candidate-dossier .cd-details { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0 24px; margin: 0; padding: 4px 20px; align-items: start; }
+.candidate-dossier .cd-details > div { min-width: 0; padding: 16px 0; border-bottom: 1px solid #f0f0f3; }
+.candidate-dossier :is(.cd-details,.cd-call-summary,.cd-call-note-fields) dt { margin: 0 0 6px; color: var(--cd-secondary); font-size: 11px; line-height: 16px; text-transform: capitalize; font-weight: 400; }
+.candidate-dossier :is(.cd-details,.cd-call-summary,.cd-call-note-fields) dd { margin: 0; color: var(--cd-ink); font-size: 12px; line-height: 19px; font-weight: 500; overflow-wrap: anywhere; white-space: pre-wrap; }
+.candidate-dossier .cd-overview-grid .cd-details { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.candidate-dossier .cd-details .cd-detail-group { grid-column: 1 / -1; }
+.candidate-dossier .cd-detail-group > dt { color: var(--cd-blue); font-weight: 600; }
+.candidate-dossier .cd-details .cd-details { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 0; }
+.candidate-dossier .cd-detail-list { display: grid; gap: 10px; }
+.candidate-dossier .cd-detail-list > div { padding: 0 14px; background: var(--cd-surface); border: 1px solid var(--cd-line); border-radius: 10px; }
+.candidate-dossier .cd-table-scroll { overflow-x: auto; scrollbar-width: thin; }
+.candidate-dossier .cd-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 18px; text-align: left; }
+.candidate-dossier .cd-table thead th { padding: 12px 20px; background: var(--cd-surface); color: var(--cd-secondary); font-size: 10px; line-height: 16px; font-weight: 600; letter-spacing: .025em; text-transform: uppercase; white-space: nowrap; border-bottom: 1px solid var(--cd-line); }
+.candidate-dossier .cd-table tbody :is(th,td) { padding: 14px 20px; border-bottom: 1px solid #ededf1; background: #fff; vertical-align: middle; }
+.candidate-dossier .cd-table tbody th { text-align: left; color: var(--cd-ink); font-size: 12px; font-weight: 600; }
+.candidate-dossier .cd-table tbody tr:last-child > :is(th,td) { border-bottom: 0; }
+.candidate-dossier .cd-table tbody tr:hover > :is(th,td) { background: #fbfcff; }
+.candidate-dossier .cd-table td:not(:first-child) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.candidate-dossier .cd-file-name { display: flex; align-items: center; gap: 10px; min-width: 190px; max-width: 400px; overflow-wrap: anywhere; font-weight: 500; }
+.candidate-dossier .cd-file-name svg { flex-shrink: 0; color: var(--cd-blue); }
+.candidate-dossier .cd-badge { display: inline-flex; align-items: center; padding: 4px 9px; border: 1px solid #d9efdf; border-radius: 7px; color: #168253; background: #eaf8f0; font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.candidate-dossier .cd-badge.muted { border-color: #e9e9ee; color: var(--cd-secondary); background: #f2f2f7; }
+.candidate-dossier .cd-badge.pending { border-color: #f8e6c6; color: #a9680c; background: #fff6e8; }
+.candidate-dossier .cd-badge.negative { border-color: #f9dde1; color: #d93940; background: #fff1f2; }
+.candidate-dossier .cd-empty { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 26px 20px; color: var(--cd-muted); }
+.candidate-dossier .cd-empty p { margin: 0; font-size: 12px; line-height: 19px; }
+.candidate-dossier .cd-empty svg { flex-shrink: 0; }
+.candidate-dossier select { max-width: 100%; min-height: 36px; padding: 7px 30px 7px 12px; border: 1px solid var(--cd-line); border-radius: 9px; background-color: var(--cd-surface); color: var(--cd-ink); font: inherit; font-size: 12px; }
+.candidate-dossier .cd-document-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--cd-line); background: #fdfdfe; }
+.candidate-dossier .cd-version-toggle { display: flex; align-items: center; gap: 7px; color: var(--cd-secondary); font-size: 11px; }
+.candidate-dossier .cd-version-toggle input { width: 15px; height: 15px; accent-color: var(--cd-blue); }
+.candidate-dossier .cd-table-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--cd-line); }
+.candidate-dossier .cd-search { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; max-width: 420px; padding: 0 12px; border: 1px solid var(--cd-line); border-radius: 10px; background: #fff; color: var(--cd-muted); }
+.candidate-dossier .cd-search input { flex: 1; width: 100%; min-width: 0; height: 38px; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: var(--cd-ink); font: inherit; font-size: 12px; }
+.candidate-dossier .cd-search:focus-within { border-color: #83baff; outline: 2px solid #007aff18; }
+.candidate-dossier .cd-search input:focus { outline: 0; box-shadow: none; }
+.candidate-dossier .cd-search-clear { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: #f2f2f7; color: var(--cd-secondary); cursor: pointer; }
+.candidate-dossier .cd-per-page { display: flex; align-items: center; gap: 8px; color: var(--cd-secondary); font-size: 11px; white-space: nowrap; }
+.candidate-dossier .cd-pagination { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--cd-line); background: var(--cd-surface); color: var(--cd-secondary); font-size: 11px; }
+.candidate-dossier .cd-pagination > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.candidate-dossier .cd-pagination > div > span { padding: 5px 9px; border: 1px solid var(--cd-line); border-radius: 7px; background: #fff; color: var(--cd-ink); font-variant-numeric: tabular-nums; }
+.candidate-dossier .cd-records { padding: 0 20px; }
+.candidate-dossier .cd-records details + details { border-top: 1px solid var(--cd-line); }
+.candidate-dossier .cd-records summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 0; cursor: pointer; }
+.candidate-dossier .cd-records summary > div { display: grid; gap: 5px; }
+.candidate-dossier .cd-records summary b { font-size: 12px; }
+.candidate-dossier .cd-records summary small { color: var(--cd-secondary); font-size: 10px; }
+.candidate-dossier .cd-records details[open] > summary { border-bottom: 1px solid var(--cd-line); }
+.candidate-dossier .cd-records details > .cd-details { padding-left: 0; padding-right: 0; }
+.candidate-dossier .cd-background { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.candidate-dossier .cd-background > div { min-width: 0; padding: 20px; }
+.candidate-dossier .cd-background > div + div { border-left: 1px solid var(--cd-line); }
+.candidate-dossier .cd-background h4 { margin: 0 0 12px; font-size: 12px; font-weight: 600; }
+.candidate-dossier .cd-background .cd-details { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 0; }
+.candidate-dossier .cd-background .cd-empty { justify-content: flex-start; padding: 14px 0; }
+.candidate-dossier .cd-activity-item + .cd-activity-item { border-top: 1px solid var(--cd-line); }
+.candidate-dossier .cd-refund { display: block; margin-top: 5px; color: var(--cd-secondary); font-size: 10px; }
+.candidate-dossier .cd-call-history { display: grid; gap: 16px; padding: 20px; }
+.candidate-dossier .cd-call-card { overflow: hidden; border: 1px solid var(--cd-line); border-radius: 12px; }
+.candidate-dossier .cd-call-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--cd-line); background: var(--cd-surface); }
+.candidate-dossier .cd-call-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.candidate-dossier .cd-call-icon { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 10px; background: var(--cd-blue-soft); color: var(--cd-blue); }
+.candidate-dossier .cd-call-heading h4 { margin: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.candidate-dossier .cd-call-heading p { margin: 3px 0 0; color: var(--cd-secondary); font-size: 11px; line-height: 17px; }
+.candidate-dossier .cd-call-summary, .candidate-dossier .cd-call-note-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px 24px; margin: 0; padding: 18px 16px; align-items: start; }
+.candidate-dossier :is(.cd-call-summary,.cd-call-note-fields) > div { min-width: 0; }
+.candidate-dossier .cd-call-summary dd a { color: var(--cd-blue); text-decoration: none; }
+.candidate-dossier .cd-call-summary dd small { display: block; margin-top: 3px; color: var(--cd-secondary); font-size: 11px; }
+.candidate-dossier .cd-call-notes { margin: 0 16px 16px; border: 1px solid var(--cd-line); border-radius: 9px; }
+.candidate-dossier .cd-call-notes summary { padding: 12px; color: var(--cd-blue); font-size: 12px; font-weight: 600; cursor: pointer; }
+.candidate-dossier .cd-call-notes summary span { margin-left: 8px; color: var(--cd-secondary); font-size: 10px; font-weight: 400; }
+.candidate-dossier .cd-call-notes[open] > summary { border-bottom: 1px solid var(--cd-line); }
+.candidate-dossier .cd-call-tables { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-top: 1px solid var(--cd-line); }
+.candidate-dossier .cd-call-tables > section { min-width: 0; }
+.candidate-dossier .cd-call-tables > section + section { border-left: 1px solid var(--cd-line); }
+.candidate-dossier .cd-call-tables h5 { display: flex; align-items: center; gap: 7px; margin: 0; padding: 14px 16px; font-size: 12px; font-weight: 600; }
+.candidate-dossier .cd-call-tables h5 svg { color: var(--cd-blue); }
+.candidate-dossier .cd-call-tables h5 span { padding: 2px 6px; border-radius: 6px; background: #f2f2f7; color: var(--cd-secondary); font-size: 10px; }
+.candidate-dossier .cd-call-tables .cd-table :is(th,td) { padding: 10px 16px; }
+.candidate-dossier .cd-call-tables .cd-table td:nth-child(2) { min-width: 140px; white-space: normal; overflow-wrap: anywhere; }
+.candidate-dossier .cd-call-table-note { display: block; margin-top: 4px; color: var(--cd-secondary); font-size: 11px; line-height: 17px; white-space: pre-wrap; }
+.candidate-dossier .cd-call-empty { margin: 0; padding: 0 16px 16px; color: var(--cd-muted); font-size: 11px; line-height: 18px; }
+.candidate-dossier .cd-call-tables :is(.cd-table-toolbar,.cd-pagination) { padding: 12px 16px; }
+.candidate-dossier .cd-call-tables .cd-pagination { gap: 8px; }
+.candidate-dossier .cd-other-workflow { margin: 16px 20px 20px; border: 1px solid var(--cd-line); border-radius: 10px; }
+.candidate-dossier .cd-other-workflow > summary { padding: 14px 16px; color: var(--cd-secondary); font-size: 12px; cursor: pointer; }
+.candidate-dossier .cd-other-workflow > p { margin: 0; padding: 0 16px 12px; color: var(--cd-muted); font-size: 11px; }
+.candidate-dossier .cd-step { display: grid; place-items: center; flex-shrink: 0; width: 26px; height: 26px; border: 1px solid var(--cd-line); border-radius: 8px; background: #f2f2f7; color: var(--cd-secondary); font-size: 11px; }
+.candidate-dossier .cd-step.done { color: #168253; background: #eaf8f0; border-color: #d9efdf; }
+.candidate-dossier .cd-processing-table { min-width: 1000px; }
+.candidate-dossier .cd-processing-table tbody > tr > th { min-width: 140px; white-space: normal; }
+.candidate-dossier .cd-processing-table tbody > tr > :is(th,td) { vertical-align: top; padding: 14px 16px; }
+.candidate-dossier .cd-processing-table thead th { padding-left: 16px; padding-right: 16px; }
+.candidate-dossier .cd-processing-meta { display: block; margin-top: 5px; color: var(--cd-secondary); font-size: 10px; line-height: 16px; font-weight: 400; }
+.candidate-dossier .cd-processing-current > :is(th,td) { background: #f5f9ff !important; }
+.candidate-dossier .cd-processing-current > td:first-child { box-shadow: inset 3px 0 0 var(--cd-blue); }
+.candidate-dossier .cd-processing-docs { display: grid; gap: 12px; min-width: 200px; max-width: 300px; }
+.candidate-dossier .cd-processing-docs > div > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 7px; font-size: 11px; }
+.candidate-dossier .cd-processing-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px; min-width: 170px; }
+.candidate-dossier .cd-processing-table .cd-processing-details > td { padding: 0; background: var(--cd-surface); white-space: normal; }
+.candidate-dossier .cd-processing-details .cd-records { padding: 0 20px; }
+.candidate-dossier .cd-workflow-payment { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--cd-line); }
+.candidate-dossier .cd-workflow-payment p { margin: 0; color: var(--cd-secondary); font-size: 11px; line-height: 18px; }
+@media (max-width: 1100px) {
+  .candidate-dossier .cd-overview-grid { grid-template-columns: minmax(0,1fr); }
+  .candidate-dossier .cd-details, .candidate-dossier .cd-details .cd-details { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .candidate-dossier .cd-call-tables { grid-template-columns: minmax(0,1fr); }
+  .candidate-dossier .cd-call-tables > section + section { border-left: 0; border-top: 1px solid var(--cd-line); }
+}
+@media (max-width: 600px) {
+  .workspace-design-page .candidate-dossier { gap: 12px; }
+  .candidate-dossier .cd-tabs button { padding: 10px 12px; }
+  .candidate-dossier .cd-panel > header { padding: 16px; }
+  .candidate-dossier .cd-panel-actions { max-width: 100%; }
+  .candidate-dossier .cd-panel-actions select { width: 100%; }
+  .candidate-dossier .cd-details, .candidate-dossier .cd-details .cd-details, .candidate-dossier .cd-overview-grid .cd-details { padding-left: 16px; padding-right: 16px; grid-template-columns: minmax(0,1fr); }
+  .candidate-dossier .cd-detail-group .cd-details { padding: 0; }
+  .candidate-dossier .cd-background, .candidate-dossier .cd-call-summary, .candidate-dossier .cd-call-note-fields { grid-template-columns: minmax(0,1fr); }
+  .candidate-dossier .cd-background > div + div { border-left: 0; border-top: 1px solid var(--cd-line); }
+  .candidate-dossier :is(.cd-table-toolbar,.cd-pagination,.cd-document-filters) { padding: 12px 16px; }
+  .candidate-dossier .cd-table-toolbar .cd-search { flex-basis: 100%; max-width: none; }
+  .candidate-dossier .cd-search input { font-size: 16px; }
+  .candidate-dossier .cd-pagination > div { width: 100%; justify-content: space-between; }
+  .candidate-dossier .cd-table :is(th,td) { padding: 12px 16px; }
+  .candidate-dossier .cd-call-history { padding: 12px; }
+  .candidate-dossier .cd-call-header { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .candidate-dossier .cd-tabs button { transition: none; }
+}

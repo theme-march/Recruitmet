@@ -54,6 +54,17 @@ export const errorResponse=(error:unknown)=>{
     );
   }
   
+  // Prisma unique-constraint violation: tell the user WHICH value already exists instead of a generic 500.
+  if (error && typeof error === "object" && (error as any).code === "P2002") {
+    const target = (error as any).meta?.target;
+    const fields = (Array.isArray(target) ? target : [target]).filter(Boolean).map(String).join(", ");
+    console.error(`[UNIQUE_CONFLICT ${correlationId}] ${fields}`, error);
+    return Response.json(
+      { error: { code: "DUPLICATE_VALUE", message: fields ? `A record with the same ${fields} already exists.` : "A record with the same unique value already exists.", fieldErrors: {}, correlationId } },
+      { status: 409 }
+    );
+  }
+
   console.error(`[INTERNAL_ERROR ${correlationId}]:`, error);
 
   return Response.json({error:{code:"INTERNAL_ERROR",message:"The request could not be completed.",fieldErrors:{},correlationId}},{status:500});
