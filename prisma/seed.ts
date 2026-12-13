@@ -1,8 +1,7 @@
-import { PrismaClient, RecordStatus } from "@prisma/client";
+import { RecordStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { APP_ROLES, officeRoleNames } from "../src/lib/roles.ts";
-
-const db = new PrismaClient();
+import { prisma as db } from "../src/lib/prisma.ts";
 const modules = ["dashboard", "call-center", "registration", "common", "notifications"];
 const actions = ["View", "Add", "Edit", "Delete", "Export", "Assign", "Print", "Import"];
 

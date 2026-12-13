@@ -33,7 +33,7 @@ import { NotificationBell } from "@/components/layout/notification-bell";
 import { NavigationPending } from "@/components/layout/navigation-pending";
 import { countriesQueryOptions } from "@/lib/queries/countries";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
-import { matchesCountry } from "@/lib/country-package-sync";
+import { matchesCountry } from "@/lib/country-match";
 
 import { DashboardIcon, DashboardBrandMark, type DashboardIconName } from "@/components/layout/dashboard-icon";
 import { meQueryOptions } from "@/lib/queries/me";

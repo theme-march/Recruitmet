@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   typedRoutes: false,
   agentRules: false,
   output: "standalone",
-  serverExternalPackages: ["tesseract.js", "pdfjs-dist", "@napi-rs/canvas"],
+  serverExternalPackages: ["tesseract.js", "pdfjs-dist", "@napi-rs/canvas", "@prisma/adapter-mariadb", "mariadb"],
   experimental: {
     optimizePackageImports: ["lucide-react", "@tanstack/react-query"],
   },

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "../src/lib/prisma.ts";
 import nextEnv from "@next/env";
 const { loadEnvConfig } = nextEnv;
 
@@ -9,7 +9,7 @@ const { loadEnvConfig } = nextEnv;
 // and roles, then removes those exact records. Existing staff are never changed.
 test("custom roles: assignment, exact grants, revocation, conflict and lockout safety", { skip: process.env.RUN_ACCESS_CONTROL_E2E !== "1", timeout: 180000 }, async () => {
   loadEnvConfig(process.cwd());
-  const db = new PrismaClient();
+  const db = createPrismaClient();
   const base = process.env.ACCESS_TEST_URL || "http://localhost:3000";
   assert.ok(["localhost", "127.0.0.1"].includes(new URL(base).hostname), "Integration fixtures must stay local");
   const suffix = randomUUID().slice(0, 8);

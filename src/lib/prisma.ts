@@ -1,8 +1,9 @@
 import { PrismaClient } from "@prisma/client";
+import { PrismaMariaDb } from "@prisma/adapter-mariadb";
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient; prismaUrl?: string };
 
-function resolveDatabaseUrl(): string {
+export function resolveDatabaseUrl(): string {
   const env = process.env;
   // Option A: separate fields (DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
   if (env.DB_HOST || env.DB_NAME) {
@@ -13,6 +14,22 @@ function resolveDatabaseUrl(): string {
   return env.DATABASE_URL?.replace(/^["']|["']$/g, "").trim() || "mysql://root:@localhost:3306/recruitment_os";
 }
 
+export function createMariaDbAdapter(connectionUrl: string): PrismaMariaDb {
+  const u = new URL(connectionUrl);
+  const database = decodeURIComponent(u.pathname.replace(/^\//, ""));
+  return new PrismaMariaDb({
+    host: u.hostname || "localhost",
+    port: Number(u.port || 3306),
+    user: decodeURIComponent(u.username || "root"),
+    password: decodeURIComponent(u.password || ""),
+    ...(database ? { database } : {}),
+  });
+}
+
+export function createPrismaClient(connectionUrl = resolveDatabaseUrl()): PrismaClient {
+  return new PrismaClient({ adapter: createMariaDbAdapter(connectionUrl) });
+}
+
 const url = resolveDatabaseUrl();
 if (process.env.DATABASE_URL !== url) {
   process.env.DATABASE_URL = url;
@@ -21,7 +38,7 @@ if (process.env.DATABASE_URL !== url) {
 export const prisma =
   globalForPrisma.prisma && globalForPrisma.prismaUrl === url
     ? globalForPrisma.prisma
-    : new PrismaClient({ datasourceUrl: url });
+    : createPrismaClient(url);
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;

@@ -1,6 +1,5 @@
-import { PrismaClient, RecordStatus, HandoverType, HandoverMode, HandoverStatus } from "@prisma/client";
-
-const db = new PrismaClient();
+import { RecordStatus, HandoverType, HandoverMode, HandoverStatus } from "@prisma/client";
+import { prisma as db } from "../src/lib/prisma.ts";
 
 export async function seedProductionData() {
   console.log("==================================================");

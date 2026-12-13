@@ -25,10 +25,20 @@ const host = `${u.hostname}:${u.port || 3306}`;
 console.log(`Database: ${dbName} @ ${host} (user: ${decodeURIComponent(u.username)})`);
 
 const { PrismaClient } = await import("@prisma/client");
+const { PrismaMariaDb } = await import("@prisma/adapter-mariadb");
+
+function buildAdapter(targetDb) {
+  return new PrismaMariaDb({
+    host: u.hostname || "localhost",
+    port: Number(u.port || 3306),
+    user: decodeURIComponent(u.username || "root"),
+    password: decodeURIComponent(u.password || ""),
+    ...(targetDb ? { database: targetDb } : {}),
+  });
+}
 
 // 1) create database if it does not exist (connect without db name)
-const adminUrl = new URL(raw); adminUrl.pathname = "/";
-const admin = new PrismaClient({ datasourceUrl: adminUrl.toString() });
+const admin = new PrismaClient({ adapter: buildAdapter("") });
 try {
   await admin.$executeRawUnsafe(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   console.log("✔ database ready");
@@ -38,7 +48,7 @@ try {
 } finally { await admin.$disconnect(); }
 
 // 2) create tables only when the DB has none (never drops/alters existing data)
-const probe = new PrismaClient();
+const probe = new PrismaClient({ adapter: buildAdapter(dbName) });
 let hasTables = true;
 try { await probe.$queryRawUnsafe("SELECT 1 FROM `User` LIMIT 1"); } catch { hasTables = false; }
 finally { await probe.$disconnect(); }
@@ -47,7 +57,7 @@ else console.log("✔ tables already exist, schema push skipped (existing data u
 execSync("npx prisma generate", { stdio: "inherit", env: process.env });
 
 // 3) seed only when empty
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ adapter: buildAdapter(dbName) });
 try {
   const [{ c }] = await prisma.$queryRawUnsafe("SELECT COUNT(*) c FROM `User`");
   if (Number(c) === 0) { console.log("Empty DB — seeding…"); execSync("npm run db:seed", { stdio: "inherit", env: process.env }); }

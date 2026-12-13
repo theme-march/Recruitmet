@@ -68,3 +68,7 @@ test("country package demand synchronization and isolation", async (t) => {
     assert.equal(qatarSaudiPkg, undefined, "Qatar must NOT have Saudi Arabia's demand package");
   });
 });
+
+test.after(async () => {
+  await prisma.$disconnect();
+});

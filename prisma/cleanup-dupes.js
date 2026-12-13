@@ -1,5 +1,16 @@
 const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const { PrismaMariaDb } = require("@prisma/adapter-mariadb");
+
+const url = new URL(process.env.DATABASE_URL || "mysql://root:@localhost:3306/recruitment_os");
+const prisma = new PrismaClient({
+  adapter: new PrismaMariaDb({
+    host: url.hostname || "localhost",
+    port: Number(url.port || 3306),
+    user: decodeURIComponent(url.username || "root"),
+    password: decodeURIComponent(url.password || ""),
+    database: decodeURIComponent(url.pathname.replace(/^\//, "")) || "recruitment_os",
+  }),
+});
 
 async function clean() {
   const cands = await prisma.candidate.findMany({

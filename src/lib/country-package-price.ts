@@ -1,4 +1,4 @@
-import { matchesCountry } from "./country-package-sync.ts";
+import { matchesCountry } from "./country-match.ts";
 import { selectPackageForCategory } from "./package-selection.ts";
 
 type CountryWithPackages = {
