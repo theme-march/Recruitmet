@@ -35,7 +35,10 @@ let tableEnsured = false;
 export async function ensureTransferTable() {
   if (tableEnsured) return;
   try {
-    await prisma.$executeRawUnsafe(`
+    // Look before creating: MySQL rejects CREATE TABLE IF NOT EXISTS for users
+    // without the CREATE privilege, even when the table already exists.
+    const existing = await prisma.$queryRawUnsafe<any[]>("SHOW TABLES LIKE 'file_transfer_logs'");
+    if (existing.length === 0) await prisma.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS file_transfer_logs (
         id VARCHAR(64) PRIMARY KEY,
         fileId VARCHAR(64) NULL,
