@@ -343,6 +343,9 @@
   .home-sidebar-shell [data-module="email-setup"] .nav-icon { display: grid !important; place-items: center; width: 22px !important; height: 22px; border-radius: 6px; background: #0a84ff !important; color: #fff !important; }
   .home-sidebar-shell [data-module="email-setup"] .nav-main.active .nav-icon { background: rgba(255, 255, 255, .22) !important; color: #fff !important; }
   .home-sidebar-shell [data-module="email-setup"] .nav-icon svg { width: 13px; height: 13px; stroke: #fff; }
+  .home-sidebar-shell [data-module="my-profile"] .nav-icon { display: grid !important; place-items: center; width: 22px !important; height: 22px; border-radius: 6px; background: #34c759 !important; color: #fff !important; }
+  .home-sidebar-shell [data-module="my-profile"] .nav-main.active .nav-icon { background: rgba(255, 255, 255, .22) !important; }
+  .home-sidebar-shell [data-module="my-profile"] .nav-icon svg { width: 13px; height: 13px; stroke: #fff; }
   /* Active row is blue: keep the tile visible with a translucent white. */
   .home-sidebar-shell .nav-main.active .nav-icon:not(.nav-country-icon) { background: rgba(255, 255, 255, .22); }
   .home-sidebar-shell .nav-main.active .dashboard-link .nav-icon, .home-sidebar-shell .dashboard-link.active .nav-icon { background: white; }
@@ -410,6 +413,7 @@
   .home-sidebar-shell .sidebar [data-module="embassy-submission"] { --sidebar-icon-background: #30b0c7; }
   .home-sidebar-shell .sidebar [data-module="staff-performance"] { --sidebar-icon-background: #5e5ce6; }
   .home-sidebar-shell .sidebar [data-module="email-setup"] { --sidebar-icon-background: #0a84ff; }
+  .home-sidebar-shell .sidebar [data-module="my-profile"] { --sidebar-icon-background: #34c759; }
   .home-sidebar-shell .sidebar [data-module="login-log"] { --sidebar-icon-background: #30b0c7; }
   .home-sidebar-shell .sidebar [data-module="settings"] { --sidebar-icon-background: #8e8e93; }
   .home-sidebar-shell .sidebar [data-module="passport-handover"] { --sidebar-icon-background: #ff6482; }
