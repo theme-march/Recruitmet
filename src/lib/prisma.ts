@@ -22,6 +22,8 @@ export function createMariaDbAdapter(connectionUrl: string): PrismaMariaDb {
     port: Number(u.port || 3306),
     user: decodeURIComponent(u.username || "root"),
     password: decodeURIComponent(u.password || ""),
+    // Allow RSA public key retrieval for local MySQL only
+    allowPublicKeyRetrieval: u.hostname === "127.0.0.1" || u.hostname === "localhost",
     ...(database ? { database } : {}),
   });
 }
