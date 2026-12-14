@@ -1,8 +1,8 @@
 {
   "name": "orbit-recruitment-os",
   "version": "1.0.0",
-  "description": "Orbit Overseas - Recruitment & Office Operations Lead Management OS",
-  "author": "Orbit Overseas",
+  "description": "IRMS - Recruitment & Office Operations Lead Management OS",
+  "author": "IRMS",
   "license": "Envato Market / Standard Commercial License",
   "private": true,
   "type": "module",

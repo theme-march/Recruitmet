@@ -9,6 +9,8 @@ export const DELETE = withApiAccess("agents/[id]", DELETEHandler);
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { loadCollectorResolver } from "@/lib/collectors-server";
+import { agentLoginDomain } from "@/lib/agent-login-domain";
 import { can, requireSuperAdmin } from "@/lib/authorization";
 import { isAgentAssignedToOfficer } from "@/server/data/agents";
 import { AppError, errorResponse } from "@/lib/errors";
@@ -364,6 +366,8 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
       return 0; // no package defined for this country in Country Setup
     };
 
+    const resolveCollector = await loadCollectorResolver();
+
     const candidateLedger = files.map((f) => {
       const isHold = f.status === "HOLD";
       const isReturned = f.status === "RETURNED" || f.status === "CANCELLED" || f.status === "REJECTED";
@@ -684,6 +688,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           method: p.method || "Cash",
           reference: p.reference || "N/A",
           collector: p.collector || null,
+          collectorInfo: resolveCollector(p.collector),
           collectedAt: p.collectedAt ? p.collectedAt.toISOString() : p.createdAt.toISOString(),
           createdAt: p.createdAt.toISOString(),
         })),
@@ -696,6 +701,7 @@ async function GETHandler(_: Request, { params }: { params: Promise<{ id: string
           method: p.method || "Cash",
           reference: p.reference || "N/A",
           collector: p.collector || null,
+          collectorInfo: resolveCollector(p.collector),
           collectedAt: p.collectedAt ? p.collectedAt.toISOString() : p.createdAt.toISOString(),
           createdAt: p.createdAt.toISOString(),
         })),
@@ -1596,7 +1602,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
 
     // 9. Regular Agent Details Update
     if (input.enablePortalLogin !== undefined || input.portalPassword || input.portalEmail) {
-      await assertPortalEmailAvailable(input.portalEmail || input.email || agent.email || `${agent.code.toLowerCase()}@agent.orbit.com`, agent.id);
+      await assertPortalEmailAvailable(input.portalEmail || input.email || agent.email || `${agent.code.toLowerCase()}@${await agentLoginDomain()}`, agent.id);
       if (agent.email) await assertPortalEmailAvailable(agent.email, agent.id);
     }
     const updateData: Record<string, unknown> = {};
@@ -1622,7 +1628,7 @@ async function PATCHHandler(request: Request, { params }: { params: Promise<{ id
     // Update or create portal user login credentials if provided
     let generatedPortalPassword: string | null = null;
     if (input.enablePortalLogin !== undefined || input.portalPassword || input.portalEmail) {
-      const loginEmail = (input.portalEmail || input.email || agent.email || `${agent.code.toLowerCase()}@agent.orbit.com`).trim().toLowerCase();
+      const loginEmail = (input.portalEmail || input.email || agent.email || `${agent.code.toLowerCase()}@${await agentLoginDomain()}`).trim().toLowerCase();
 
       let agentRole = await prisma.role.findFirst({
         where: { OR: [{ name: "Agent Partner" }, { name: "Agent Portal" }, { name: "Agent" }] },

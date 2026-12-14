@@ -890,7 +890,7 @@ function CreateDemandDialog({
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px" }}>
           {/* Row 1: Company Field (Direct Input) */}
-          <OrbitField label="Company" required>
+          <FormField label="Company" required>
             <input
               name="companyName"
               value={companyName}
@@ -899,23 +899,23 @@ function CreateDemandDialog({
               required
               style={inputStyle}
             />
-          </OrbitField>
+          </FormField>
 
           {/* Row 1: Country Field */}
           <div>
-            <OrbitField label="Country" required>
+            <FormField label="Country" required>
               <SearchableCountryField
                 value={country}
                 onChange={setCountry}
                 name="country"
                 allowed={_propCountries ?? []}
               />
-            </OrbitField>
+            </FormField>
           </div>
 
           {/* Row 1: Status Field */}
           <div>
-            <OrbitField label="Status">
+            <FormField label="Status">
               <select
                 name="status"
                 value={status}
@@ -926,24 +926,24 @@ function CreateDemandDialog({
                 <option value="Completed">Completed</option>
                 <option value="On Hold">On Hold</option>
               </select>
-            </OrbitField>
+            </FormField>
           </div>
 
           {/* Row 2: Work Position, Work Hours, Salary */}
-          <OrbitField label="Work Category" required>
+          <FormField label="Work Category" required>
             <input name="profession" list="create-demand-categories" defaultValue="Electrician" placeholder="e.g. Fitting, Cleaning, Housekeeping Worker" style={inputStyle} />
             <datalist id="create-demand-categories">
               {existingCategories.map((c) => <option key={c} value={c} />)}
             </datalist>
-          </OrbitField>
+          </FormField>
 
-          <OrbitField label="Work Hours">
+          <FormField label="Work Hours">
             <input name="workHour" placeholder="e.g. 8 Hours / 10 Hours" style={inputStyle} />
-          </OrbitField>
+          </FormField>
 
-          <OrbitField label="Work Location">
+          <FormField label="Work Location">
             <input name="workLocation" placeholder="e.g. Riyadh, Dubai, Dammam" style={inputStyle} />
-          </OrbitField>
+          </FormField>
 
           <div style={{ gridColumn: "1 / -1" }}>
             <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Documents (optional)</div>
@@ -956,9 +956,9 @@ function CreateDemandDialog({
 
           {/* Row 5: Requirements / Note */}
           <div style={{ gridColumn: "1 / -1" }}>
-            <OrbitField label="Requirements / Note">
+            <FormField label="Requirements / Note">
               <textarea name="note" rows={3} placeholder="Additional work category details or notes..." style={textareaStyle} />
-            </OrbitField>
+            </FormField>
           </div>
         </div>
 
@@ -1151,7 +1151,7 @@ function EditDemandDialog({
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px" }}>
           {/* Row 1: Company, Country, Status */}
-          <OrbitField label="Company" required>
+          <FormField label="Company" required>
             <input
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
@@ -1159,9 +1159,9 @@ function EditDemandDialog({
               required
               style={inputStyle}
             />
-          </OrbitField>
+          </FormField>
 
-          <OrbitField label="Country" required>
+          <FormField label="Country" required>
             <SearchableCountryField
               value={country}
               onChange={setCountry}
@@ -1169,29 +1169,29 @@ function EditDemandDialog({
               listId="edit-demand-country-presets"
               allowed={Array.from(new Set([...(_propCountries ?? []), ...(row.country ? [row.country] : [])]))}
             />
-          </OrbitField>
+          </FormField>
 
-          <OrbitField label="Status">
+          <FormField label="Status">
             <select value={status} onChange={(e) => setStatus(e.target.value)} style={selectStyle}>
               <option value="Active">Active</option>
               <option value="Completed">Completed</option>
               <option value="On Hold">On Hold</option>
             </select>
-          </OrbitField>
+          </FormField>
 
           {/* Row 2: Work Position, Work Hours, Salary */}
-          <OrbitField label="Work Category" required>
+          <FormField label="Work Category" required>
             <input value={profession} onChange={(e) => setProfession(e.target.value)} required style={inputStyle} />
-          </OrbitField>
+          </FormField>
 
-          <OrbitField label="Work Hours">
+          <FormField label="Work Hours">
             <input value={workHour} onChange={(e) => setWorkHour(e.target.value)} placeholder="e.g. 8 Hours / 10 Hours" style={inputStyle} />
-          </OrbitField>
+          </FormField>
 
           {/* Row 3: Work Location, Visa Quantity, Sale Visa Quantity */}
-          <OrbitField label="Work Location">
+          <FormField label="Work Location">
             <input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} placeholder="e.g. Riyadh, Dubai, Dammam" style={inputStyle} />
-          </OrbitField>
+          </FormField>
 
           <div style={{ gridColumn: "1 / -1" }}>
             <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Documents (optional)</div>
@@ -1208,9 +1208,9 @@ function EditDemandDialog({
 
           {/* Row 5: Requirements / Note */}
           <div style={{ gridColumn: "1 / -1" }}>
-            <OrbitField label="Requirements / Note">
+            <FormField label="Requirements / Note">
               <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Additional work category details or notes..." style={textareaStyle} />
-            </OrbitField>
+            </FormField>
           </div>
         </div>
 
@@ -1254,7 +1254,7 @@ function EditDemandDialog({
   );
 }
 
-function OrbitField({
+function FormField({
   label,
   required,
   actionText,

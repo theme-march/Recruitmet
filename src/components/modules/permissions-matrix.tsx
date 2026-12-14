@@ -1154,7 +1154,7 @@ export function PermissionsMatrix() {
                       name="email"
                       type="email"
                       required
-                      placeholder="e.g. kamal@orbit.com"
+                      placeholder="e.g. kamal@example.com"
                       style={{
                         width: "100%",
                         height: "40px",

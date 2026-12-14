@@ -1,6 +1,6 @@
-# Orbit Overseas — Recruitment OS & Lead Management System
+# IRMS — International Recruitment Management System
 
-Orbit Overseas Recruitment OS is a full-featured, enterprise-grade Next.js + MySQL web application designed for recruitment agencies, overseas employment consultants, manpower providers, and office operations teams. It streamlines candidate acquisition, multi-tier lead tracking, visa pipeline processing, interview drives, document verification, payment collections, and country-specific workflows.
+IRMS is a full-featured, enterprise-grade Next.js + MySQL web application designed for recruitment agencies, overseas employment consultants, manpower providers, and office operations teams. It streamlines candidate acquisition, multi-tier lead tracking, visa pipeline processing, interview drives, document verification, payment collections, and country-specific workflows.
 
 ---
 
@@ -44,7 +44,7 @@ Open `.env` and configure your database connection and a secure 32+ character au
 ```env
 DATABASE_URL="mysql://root:root@localhost:3306/recruitment_os"
 AUTH_SECRET="your-at-least-32-characters-secure-random-secret-here"
-NEXT_PUBLIC_APP_NAME="Orbit Overseas"
+NEXT_PUBLIC_APP_NAME="IRMS"
 STORAGE_DRIVER="local"
 STORAGE_LOCAL_ROOT="storage/private"
 ```
@@ -123,7 +123,7 @@ npm run start
 |---|:---:|---|---|
 | `DATABASE_URL` | Yes | — | MySQL connection string (`mysql://user:pass@host:3306/dbname`) |
 | `AUTH_SECRET` | Yes | — | Secret string (min 32 characters) for JWT session signing |
-| `NEXT_PUBLIC_APP_NAME` | No | `Orbit Overseas` | Application title displayed across headers and metadata |
+| `NEXT_PUBLIC_APP_NAME` | No | `IRMS` | Application title displayed across headers and metadata |
 | `STORAGE_DRIVER` | No | `local` | Storage driver (`local` or `s3`) |
 | `STORAGE_LOCAL_ROOT` | No | `storage/private` | Directory for private document storage |
 | `TRUST_PROXY` | No | `false` | Set `true` only behind one trusted reverse proxy; enables use of `x-real-ip` / `x-forwarded-for` for client IP (rate limits, CSRF host) |

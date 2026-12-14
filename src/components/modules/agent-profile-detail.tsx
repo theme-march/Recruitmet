@@ -54,7 +54,7 @@ import type { RefundAmount } from "@/lib/payment-calculations";
 import { MoneyReceiptModal, type ReceiptData, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { DocumentViewerModal, type DocumentViewerData } from "@/components/modals/document-viewer-modal";
 import { AgentProfileImageField } from "@/components/modules/agent-profile-image-field";
-import { getCollectorDetails } from "@/lib/collector-info";
+import { getCollectorDetails, type CollectorInfo } from "@/lib/collector-info";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 
@@ -86,6 +86,7 @@ type PaymentItem = {
   method: string;
   reference: string;
   collector?: string | null;
+  collectorInfo?: CollectorInfo | null;
   collectedAt?: string | null;
   createdAt: string;
 };
@@ -2355,7 +2356,7 @@ export function AgentProfileDetail({
                       <td data-label="Itemized Receipts" style={{ padding: "12px 14px" }}>
                         <div className="agent-ledger-receipts" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                           {cand.payments.slice(0, 2).map((p, pIdx) => {
-                            const collectorInfo = getCollectorDetails(p.collector || (cand as any).officer);
+                            const collectorInfo = getCollectorDetails(p.collectorInfo, p.collector || (cand as any).officer);
                             const roleBadgeColor = collectorInfo.role === "Super Administrator"
                               ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
                               : collectorInfo.role === "Processing Officer"
@@ -3969,7 +3970,7 @@ export function AgentProfileDetail({
                 <div className="payment-receipt-list" style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "320px", overflowY: "auto" }}>
                   {activeModalCandidate && activeModalCandidate.payments.length > 0 ? (
                     activeModalCandidate.payments.map((p, pIdx) => {
-                      const collectorInfo = getCollectorDetails(p.collector || (activeModalCandidate as any).officer);
+                      const collectorInfo = getCollectorDetails(p.collectorInfo, p.collector || (activeModalCandidate as any).officer);
                       const roleBadgeColor = collectorInfo.role === "Super Administrator"
                         ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
                         : collectorInfo.role === "Processing Officer"

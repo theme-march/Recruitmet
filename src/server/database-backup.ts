@@ -1,3 +1,4 @@
+import { loadGeneralSettings } from "@/lib/settings-server";
 import fs from "node:fs";
 import path from "node:path";
 import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
@@ -33,6 +34,9 @@ export function ensureBackupDir(): string {
   return BACKUP_DIR;
 }
 
+// Older backups used the "orbit_" prefix and must stay listed and downloadable.
+const BACKUP_PREFIX = "irms_backup_";
+const BACKUP_NAME = /^(irms|orbit)_backup_/;
 const ENCRYPTION_MAGIC = Buffer.from("ORBITENC1");
 
 /**
@@ -109,14 +113,14 @@ export async function generateDatabaseSqlBackup(options: { type?: "manual" | "au
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10);
   const timeStr = now.toISOString().slice(11, 19).replace(/:/g, "-");
-  const filename = `orbit_backup_${dateStr}_${timeStr}_${type}.sql`;
+  const filename = `${BACKUP_PREFIX}${dateStr}_${timeStr}_${type}.sql`;
   const filePath = path.join(BACKUP_DIR, filename);
 
   const tablesRes: Array<Record<string, string>> = await prisma.$queryRawUnsafe("SHOW TABLES");
   const tableNames = tablesRes.map((t) => Object.values(t)[0]).filter(Boolean);
 
   let output = `-- =========================================================================\n`;
-  output += `-- Orbit Recruitment OS MySQL Database Backup\n`;
+  output += `-- ${(await loadGeneralSettings()).softwareName} MySQL Database Backup\n`;
   output += `-- Generated: ${now.toISOString()}\n`;
   output += `-- Type: ${type.toUpperCase()}\n`;
   output += `-- Total Tables: ${tableNames.length}\n`;
@@ -196,7 +200,7 @@ export async function generateDatabaseJsonBackup(options: { type?: "manual" | "a
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10);
   const timeStr = now.toISOString().slice(11, 19).replace(/:/g, "-");
-  const filename = `orbit_backup_${dateStr}_${timeStr}_${type}.json`;
+  const filename = `${BACKUP_PREFIX}${dateStr}_${timeStr}_${type}.json`;
   const filePath = path.join(BACKUP_DIR, filename);
 
   const tablesRes: Array<Record<string, string>> = await prisma.$queryRawUnsafe("SHOW TABLES");
@@ -218,7 +222,7 @@ export async function generateDatabaseJsonBackup(options: { type?: "manual" | "a
 
   const payload = {
     metadata: {
-      application: "Orbit Recruitment OS",
+      application: (await loadGeneralSettings()).softwareName,
       exportedAt: now.toISOString(),
       type,
       totalTables: tableNames.length,
@@ -255,7 +259,7 @@ export function listDatabaseBackups(): BackupItem[] {
   const backups: BackupItem[] = [];
 
   for (const file of files) {
-    if (!file.startsWith("orbit_backup_") || (!file.endsWith(".sql") && !file.endsWith(".json"))) {
+    if (!BACKUP_NAME.test(file) || (!file.endsWith(".sql") && !file.endsWith(".json"))) {
       continue;
     }
 
@@ -289,7 +293,7 @@ export function getDatabaseBackupFilePath(filename: string): string | null {
   ensureBackupDir();
   // Protect against directory traversal
   const clean = path.basename(filename);
-  if (!clean.startsWith("orbit_backup_") || (!clean.endsWith(".sql") && !clean.endsWith(".json"))) {
+  if (!BACKUP_NAME.test(clean) || (!clean.endsWith(".sql") && !clean.endsWith(".json"))) {
     return null;
   }
   const fullPath = path.join(BACKUP_DIR, clean);

@@ -28,7 +28,7 @@ export function installExtensionErrorGuard(target: Window): () => void {
     event.stopImmediatePropagation();
     if (!warned) {
       warned = true;
-      console.warn("[ORBIT] A browser extension failed. Disable it for this site or update it. Application error reporting remains enabled.", error);
+      console.warn("[IRMS] A browser extension failed. Disable it for this site or update it. Application error reporting remains enabled.", error);
     }
   };
   const onError = (event: ErrorEvent) => {

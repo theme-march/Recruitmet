@@ -6,6 +6,7 @@ import { can, officeScope } from "@/lib/authorization";
 import { AppError, errorResponse } from "@/lib/errors";
 import { recordDeposit, resolvePaymentFile } from "@/features/payments/service";
 import { countryPackagePrice } from "@/lib/country-package-price";
+import { loadCollectorResolver } from "@/lib/collectors-server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
@@ -163,6 +164,8 @@ async function GETHandler(request: Request) {
       .map((c) => c.name)
       .filter((name, idx, arr) => arr.indexOf(name) === idx);
 
+    const resolveCollector = await loadCollectorResolver();
+
     const rows = files.map((file) => {
       const amounts = ledgerTotals(file.payments);
       const paid = amounts.grossPaid;
@@ -249,6 +252,7 @@ async function GETHandler(request: Request) {
           method: p.method || "Cash at Office",
           reference: p.reference || "N/A",
           collector: p.collector || null,
+          collectorInfo: resolveCollector(p.collector || file.assignedTo?.name),
           status: p.status || "PAID",
           dueDate: p.dueDate?.toISOString() ?? null,
           collectedAt: p.collectedAt?.toISOString() ?? p.createdAt.toISOString(),

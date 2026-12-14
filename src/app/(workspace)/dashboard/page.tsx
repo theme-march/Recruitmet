@@ -5,6 +5,7 @@ import { Dashboard, type DashboardData, type ActiveCountryCard } from "@/compone
 import type { ProcessingPortfolioData, ProcessingCandidateItem } from "@/components/modules/processing-manager-dashboard";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { loadGeneralSettings } from "@/lib/settings-server";
 import { toAppRole } from "@/lib/roles";
 import { getOfficerTransferTelemetry, getActivePendingTransfersMap } from "@/features/transfers/service";
 
@@ -902,7 +903,7 @@ async function DashboardDataLoader({ sessionPromise }: { sessionPromise: ReturnT
       name: "Direct Walk-in / Direct Office",
       code: "DIRECT",
       phone: (session.user as any).phone || "01711000001",
-      email: "info@orbit.com",
+      email: (await loadGeneralSettings()).companyEmail,
       status: "Active",
       filesCount: directFiles.length,
       totalPackage: dPackage,

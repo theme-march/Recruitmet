@@ -33,7 +33,7 @@ import { toast } from "sonner";
 import { MoneyReceiptModal, type ReceiptData, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { buildPaymentReceipts } from "@/lib/payment-receipts";
 import type { RefundAmount } from "@/lib/payment-calculations";
-import { getCollectorDetails } from "@/lib/collector-info";
+import { getCollectorDetails, type CollectorInfo } from "@/lib/collector-info";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 
@@ -47,6 +47,7 @@ type PaymentEntry = {
   method: string;
   reference: string;
   collector?: string | null;
+  collectorInfo?: CollectorInfo | null;
   status?: string;
   dueDate?: string | null;
   collectedAt?: string | null;
@@ -970,7 +971,7 @@ export function PaymentCollectionPage() {
                               {row.payments && row.payments.length > 0 ? (
                                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "10px" }}>
                                   {row.payments.map((p, pIdx) => {
-                                    const collectorInfo = getCollectorDetails(p.collector || row.officer);
+                                    const collectorInfo = getCollectorDetails(p.collectorInfo, p.collector || row.officer);
                                     const roleBadgeColor = collectorInfo.role === "Super Administrator"
                                       ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
                                       : collectorInfo.role === "Processing Officer"
@@ -1760,7 +1761,7 @@ export function PaymentCollectionPage() {
                 <div className="payment-receipt-list" style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "320px", overflowY: "auto" }}>
                   {selectedFile.payments && selectedFile.payments.length > 0 ? (
                     selectedFile.payments.map((p, pIdx) => {
-                      const collectorInfo = getCollectorDetails(p.collector || selectedFile.officer);
+                      const collectorInfo = getCollectorDetails(p.collectorInfo, p.collector || selectedFile.officer);
                       const roleBadgeColor = collectorInfo.role === "Super Administrator"
                         ? { bg: "#fef3c7", text: "#92400e", border: "#fde68a" }
                         : collectorInfo.role === "Processing Officer"

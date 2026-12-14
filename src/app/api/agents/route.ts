@@ -1,3 +1,4 @@
+import { agentLoginDomain } from "@/lib/agent-login-domain";
 import { withApiAccess } from "@/lib/api-access";
 export const GET = withApiAccess("agents", GETHandler);
 export const POST = withApiAccess("agents", POSTHandler);
@@ -91,7 +92,7 @@ async function POSTHandler(request: Request) {
 
     const agent = await withUniqueRetry(async () => {
       const agentCode = nextAgentCode(await prisma.agent.findMany({ select: { code: true } }));
-      if (input.enablePortalLogin) await assertPortalEmailAvailable(input.portalEmail || input.email || `${agentCode.toLowerCase()}@agent.orbit.com`);
+      if (input.enablePortalLogin) await assertPortalEmailAvailable(input.portalEmail || input.email || `${agentCode.toLowerCase()}@${await agentLoginDomain()}`);
       return prisma.agent.create({
         data: {
           code: agentCode,
@@ -114,7 +115,7 @@ async function POSTHandler(request: Request) {
     let portalLoginEmail = "";
     let generatedPortalPassword: string | null = null;
     if (input.enablePortalLogin === true) {
-      const loginEmail = (input.portalEmail || input.email || `${agentCode.toLowerCase()}@agent.orbit.com`).trim().toLowerCase();
+      const loginEmail = (input.portalEmail || input.email || `${agentCode.toLowerCase()}@${await agentLoginDomain()}`).trim().toLowerCase();
       portalLoginEmail = loginEmail;
       const providedPassword = input.portalPassword?.trim();
       const rawPassword = providedPassword || generateStrongPassword();

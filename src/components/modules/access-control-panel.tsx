@@ -1113,7 +1113,7 @@ function StaffEditor({
               required
               maxLength={254}
               className={styles.input}
-              placeholder="name@orbitrecruitment.com"
+              placeholder="name@example.com"
               autoComplete="off"
             />
             {user && <p className={styles.metricDesc}>Changing email or password signs this account out of all devices.</p>}
