@@ -10,7 +10,7 @@ import { AgentsPage } from "@/components/modules/agents-page";
 import AgentsLoading from "./loading";
 
 export const metadata: Metadata = {
-  title: "Agent Network & Partners | Orbit Overseas",
+  title: "Agent Network & Partners",
   description: "Manage channel agents, candidate referrals, and sub-agency performance",
 };
 

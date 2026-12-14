@@ -27,8 +27,10 @@ import Image from "next/image";
 import { useState } from "react";
 import { MoneyReceiptModal, type ReceiptData, type ReceiptItem, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { getDefaultStagesForCountry, MASTER_STAGES } from "@/lib/country-pipeline";
+import { useBrand } from "@/components/layout/brand-provider";
 
 export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string; agentId?: string }) {
+  const brand = useBrand();
   const [activeSection, setActiveSection] = useState<string>("all");
   const [previewDoc, setPreviewDoc] = useState<{ name: string; type: string; fileData?: string | null } | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
@@ -142,9 +144,9 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
         collectorRole: ((p as any).collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
         collectorBranch: "Dhaka Head Office",
         receivingAccount: p.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
+          ? `${brand.companyName} Corporate Bank Account`
           : p.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet"
+          ? `${brand.companyName} Merchant Wallet`
           : "Dhaka Head Office · Cash Drawer",
         notes: p.note || p.notes || (p.type === "MAD" ? "BMET Manpower & Final Processing Fee Settlement" : undefined),
         dob: formattedDob,
@@ -1816,7 +1818,7 @@ export function AgentCandidateDossierPage({ fileId, agentId }: { fileId: string;
                       Document Verified &amp; Archived
                     </b>
                     <span style={{ fontSize: "12px", color: "#64748b" }}>
-                      Type: {previewDoc.type} • Secured in Orbit Central Database
+                      Type: {previewDoc.type} • Secured in {brand.softwareName} Central Database
                     </span>
                   </div>
                 </>

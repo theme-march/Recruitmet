@@ -10,7 +10,7 @@ import { AllCandidatesListPage } from "@/components/modules/all-candidates-list-
 import CandidatesLoading from "./loading";
 
 export const metadata: Metadata = {
-  title: "Candidate Central Registry | Orbit Overseas",
+  title: "Candidate Central Registry",
   description: "Comprehensive search, tracking, and pipeline management for all candidates",
 };
 

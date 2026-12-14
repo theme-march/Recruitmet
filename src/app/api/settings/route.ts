@@ -3,7 +3,8 @@ import { getSession } from "@/lib/session";
 import { AppError, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
-import { DEFAULT_SETTINGS, type GeneralSettings } from "@/lib/queries/settings";
+import { DEFAULT_SETTINGS } from "@/lib/queries/settings";
+import { loadGeneralSettings } from "@/lib/settings-server";
 
 const settingsSchema = z.object({
   action: z.enum(["update", "reset"]).optional().default("update"),
@@ -27,51 +28,12 @@ const settingsSchema = z.object({
   lastBackupAt: z.string().nullable().optional().default(null),
 });
 
-async function loadSettingsFromDb(): Promise<GeneralSettings> {
-  const rows = await prisma.systemSetting.findMany({
-    where: { group: "GENERAL" },
-  });
-
-  const map = new Map<string, string>();
-  for (const r of rows) {
-    if (typeof r.value === "string") {
-      map.set(r.key, r.value);
-    } else if (r.value !== null && r.value !== undefined) {
-      map.set(r.key, String(r.value));
-    }
-  }
-
-  const autoBackupVal = map.get("AUTO_BACKUP_ENABLED");
-  const autoBackupEnabled =
-    autoBackupVal !== undefined
-      ? autoBackupVal === "true" || autoBackupVal === "1"
-      : DEFAULT_SETTINGS.autoBackupEnabled;
-
-  return {
-    softwareName: map.get("SOFTWARE_NAME") || DEFAULT_SETTINGS.softwareName,
-    softwareSubtitle: map.get("SOFTWARE_SUBTITLE") || DEFAULT_SETTINGS.softwareSubtitle,
-    companyName: map.get("COMPANY_NAME") || DEFAULT_SETTINGS.companyName,
-    rlNumber: map.get("RL_NUMBER") || DEFAULT_SETTINGS.rlNumber,
-    companyEmail: map.get("COMPANY_EMAIL") || DEFAULT_SETTINGS.companyEmail,
-    companyPhone: map.get("COMPANY_PHONE") || DEFAULT_SETTINGS.companyPhone,
-    companyAddress: map.get("COMPANY_ADDRESS") || DEFAULT_SETTINGS.companyAddress,
-    logoUrl: map.get("LOGO_URL") || DEFAULT_SETTINGS.logoUrl,
-    primaryColor: map.get("PRIMARY_COLOR") || DEFAULT_SETTINGS.primaryColor,
-    softwareVersion: map.get("SOFTWARE_VERSION") || DEFAULT_SETTINGS.softwareVersion,
-    autoBackupEnabled,
-    backupFrequency: (map.get("BACKUP_FREQUENCY") as any) || DEFAULT_SETTINGS.backupFrequency,
-    backupTime: map.get("BACKUP_TIME") || DEFAULT_SETTINGS.backupTime,
-    backupRetention: map.get("BACKUP_RETENTION") ? parseInt(map.get("BACKUP_RETENTION")!, 10) || DEFAULT_SETTINGS.backupRetention : DEFAULT_SETTINGS.backupRetention,
-    lastBackupAt: map.get("LAST_BACKUP_AT") || null,
-  };
-}
-
 async function GETHandler() {
   try {
     const session = await getSession();
     if (!session) throw new AppError("UNAUTHORIZED", "Sign in is required.", 401);
 
-    const data = await loadSettingsFromDb();
+    const data = await loadGeneralSettings();
     return Response.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -161,7 +123,7 @@ async function POSTHandler(request: Request) {
       )
     );
 
-    const updated = await loadSettingsFromDb();
+    const updated = await loadGeneralSettings();
     return Response.json({
       ok: true,
       message: "Settings updated successfully.",

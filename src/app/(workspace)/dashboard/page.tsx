@@ -9,7 +9,7 @@ import { toAppRole } from "@/lib/roles";
 import { getOfficerTransferTelemetry, getActivePendingTransfersMap } from "@/features/transfers/service";
 
 export const metadata: Metadata = {
-  title: "Dashboard & Live Operations | Orbit Recruitment OS",
+  title: "Dashboard & Live Operations",
   description: "Executive analytics, candidate pipeline counts, and deployment metrics",
 };
 

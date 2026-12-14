@@ -30,6 +30,9 @@ import "./mobile-fixes.css";
 import "./mobile-tables.css";
 import { Toaster } from "sonner";
 import { Providers } from "@/components/layout/providers";
+import { BrandProvider } from "@/components/layout/brand-provider";
+import { loadBrandSettings } from "@/lib/settings-server";
+import { connection } from "next/server";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
@@ -57,24 +60,32 @@ export const viewport: Viewport = {
   maximumScale: 5,
 };
 
-export const metadata: Metadata = {
-  title: {
-    default: "Orbit Overseas | Recruitment OS",
-    template: "%s | Orbit Overseas",
-  },
-  description: "Recruitment and overseas employment management system",
-  icons: {
-    icon: [
-      { url: "/favicon.svg", type: "image/svg+xml" },
-      { url: "/favicon.png", type: "image/png" },
-      { url: "/icon.png", type: "image/png" },
-    ],
-    shortcut: "/favicon.png",
-    apple: "/apple-touch-icon.png",
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  await connection(); // read General Settings per request, never bake them in at build time
+  const brand = await loadBrandSettings();
+  return {
+    title: {
+      default: `${brand.softwareName} | ${brand.softwareSubtitle}`,
+      template: `%s | ${brand.softwareName}`,
+    },
+    description: "Recruitment and overseas employment management system",
+    icons: brand.logoUrl
+      ? { icon: "/brand-icon", shortcut: "/brand-icon", apple: "/brand-icon" }
+      : {
+          icon: [
+            { url: "/favicon.svg", type: "image/svg+xml" },
+            { url: "/favicon.png", type: "image/png" },
+            { url: "/icon.png", type: "image/png" },
+          ],
+          shortcut: "/favicon.png",
+          apple: "/apple-touch-icon.png",
+        },
+  };
+}
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  await connection();
+  const brand = await loadBrandSettings();
   return (
     <html
       lang="en"
@@ -91,7 +102,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className={dmSans.className} suppressHydrationWarning>
-        <Providers>{children}</Providers>
+        <Providers>
+          <BrandProvider brand={brand}>{children}</BrandProvider>
+        </Providers>
         <Toaster richColors position="top-center" closeButton duration={4000} />
       </body>
     </html>

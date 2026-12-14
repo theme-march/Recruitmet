@@ -11,6 +11,7 @@ import {
   defaultPrintSettings,
   generateCvPdfBytes,
 } from "@/lib/cv-pdf-generator";
+import { loadGeneralSettings } from "@/lib/settings-server";
 
 function formatCvDate(date?: Date | string | null): string {
   if (!date) return "—";
@@ -201,7 +202,7 @@ async function GETHandler(
     };
 
     if (format === "pdf") {
-      const pdfBytes = await generateCvPdfBytes(cvData, defaultPrintSettings);
+      const pdfBytes = await generateCvPdfBytes(cvData, defaultPrintSettings, (await loadGeneralSettings()).companyName);
       return new Response(pdfBytes as unknown as BodyInit, {
         headers: {
           "Content-Type": "application/pdf",

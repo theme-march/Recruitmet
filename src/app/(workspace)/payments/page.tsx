@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { PaymentCollectionPage } from "@/components/modules/payment-collection-page";
 
 export const metadata: Metadata = {
-  title: "Accounts & Payment Collection | Orbit Overseas",
+  title: "Accounts & Payment Collection",
   description: "Candidate payment ledger, installment vouchers, and receipt management",
 };
 

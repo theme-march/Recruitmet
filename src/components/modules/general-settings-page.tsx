@@ -49,7 +49,7 @@ import { DashboardBrandMark } from "@/components/layout/dashboard-icon";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 
 const COLOR_PRESETS = [
-  { name: "Orbit Blue", hex: "#007aff" },
+  { name: "IRMS Blue", hex: "#007aff" },
   { name: "Indigo", hex: "#6366f1" },
   { name: "Royal Purple", hex: "#8b5cf6" },
   { name: "Emerald", hex: "#10b981" },
@@ -293,7 +293,7 @@ export function GeneralSettingsPage() {
             </h1>
           </div>
           <p style={{ margin: "6px 0 0", color: "#66666e", fontSize: "13px" }}>
-            Configure software name, brand logo, portal subtitle, and office contact identity across Recruitment OS.
+            Configure software name, brand logo, portal subtitle, and office contact identity across the system.
           </p>
         </div>
 
@@ -483,7 +483,7 @@ export function GeneralSettingsPage() {
                       type="text"
                       value={form.softwareName}
                       onChange={(e) => handleChange("softwareName", e.target.value)}
-                      placeholder="e.g. ORBIT, Hyqorix ATS"
+                      placeholder="e.g. IRMS"
                       style={{
                         width: "100%",
                         height: "38px",
@@ -511,7 +511,7 @@ export function GeneralSettingsPage() {
                       type="text"
                       value={form.softwareSubtitle}
                       onChange={(e) => handleChange("softwareSubtitle", e.target.value)}
-                      placeholder="e.g. Requirements PANEL, Recruitment OS"
+                      placeholder="e.g. International Recruitment Management System"
                       style={{
                         width: "100%",
                         height: "38px",
@@ -772,10 +772,10 @@ export function GeneralSettingsPage() {
                   </div>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <b style={{ display: "block", fontSize: "14px", color: "#1d1d1f", lineHeight: 1.2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {form.softwareName || "ORBIT"}
+                      {form.softwareName || "IRMS"}
                     </b>
                     <small style={{ display: "block", fontSize: "10.5px", color: "#8e8e93", lineHeight: 1.2, textTransform: "uppercase", letterSpacing: "0.02em" }}>
-                      {form.softwareSubtitle || "Requirements PANEL"}
+                      {form.softwareSubtitle || "International Recruitment Management System"}
                     </small>
                   </div>
                 </div>
@@ -810,7 +810,7 @@ export function GeneralSettingsPage() {
                     )}
                   </div>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#334155", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {form.companyName || "Orbit Overseas"} | {form.softwareName || "Recruitment OS"}
+                    {form.companyName || "IRMS"} | {form.softwareName || "IRMS"}
                   </span>
                 </div>
 
@@ -870,7 +870,7 @@ export function GeneralSettingsPage() {
                     type="text"
                     value={form.companyName}
                     onChange={(e) => handleChange("companyName", e.target.value)}
-                    placeholder="e.g. Orbit Overseas Recruitment"
+                    placeholder="e.g. Your Recruiting Agency Ltd."
                     style={{
                       width: "100%",
                       height: "38px",
@@ -920,7 +920,7 @@ export function GeneralSettingsPage() {
                     type="email"
                     value={form.companyEmail}
                     onChange={(e) => handleChange("companyEmail", e.target.value)}
-                    placeholder="e.g. info@orbitoverseas.com"
+                    placeholder="e.g. info@youragency.com"
                     style={{
                       width: "100%",
                       height: "38px",

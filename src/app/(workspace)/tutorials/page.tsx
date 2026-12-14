@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { TutorialLibraryPage } from "@/components/modules/tutorial-library-page";
 
 export const metadata: Metadata = {
-  title: "SOP & Training Tutorials | Orbit Overseas",
+  title: "SOP & Training Tutorials",
   description: "Standard operating procedures, officer training guides, and compliance tutorials",
 };
 

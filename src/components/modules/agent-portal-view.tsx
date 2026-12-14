@@ -34,6 +34,7 @@ import { toast } from "sonner";
 import { DashboardIcon } from "@/components/layout/dashboard-icon";
 import { MoneyReceiptModal, type ReceiptData, type ReceiptItem, cleanPaymentType } from "@/components/modals/money-receipt-modal";
 import { getCountryFlagEmoji } from "@/lib/country-pipeline";
+import { useBrand } from "@/components/layout/brand-provider";
 
 type CandidateItem = {
   candidateId: string;
@@ -147,6 +148,7 @@ export function AgentPortalView({
   initialTab?: PortalTab;
   initialCountry?: string;
 }) {
+  const brand = useBrand();
   const [activeTab, setActiveTab] = useState<PortalTab>(() => {
     if (initialTab && ["dashboard", "candidates", "missing", "expiry", "ledger", "interviews", "docs"].includes(initialTab)) {
       return initialTab;
@@ -346,9 +348,9 @@ export function AgentPortalView({
         collectorRole: ((p as any).collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
         collectorBranch: "Dhaka Head Office",
         receivingAccount: p.method === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
+          ? `${brand.companyName} Corporate Bank Account`
           : p.method === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet"
+          ? `${brand.companyName} Merchant Wallet`
           : "Dhaka Head Office · Cash Drawer",
         notes: p.notes || (p.type === "MAD" ? "BMET Manpower & Final Processing Fee Settlement" : undefined),
       };
@@ -2450,7 +2452,7 @@ export function AgentPortalView({
           <div className="portal-trust-strip">
             <div className="portal-trust-badge">
               <ShieldCheck size={16} color="#16a34a" />
-              <span>Verified Agency License (RL-1842)</span>
+              <span>Verified Agency License{brand.rlNumber ? ` (${brand.rlNumber})` : ""}</span>
             </div>
             <div className="portal-trust-badge">
               <Lock size={16} color="#007aff" />

@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { AgentPortalView } from "@/components/modules/agent-portal-view";
 
 export const metadata: Metadata = {
-  title: "Agent Partner Portal | Orbit Overseas",
+  title: "Agent Partner Portal",
   description: "Live candidate submissions, financial ledger, and file processing status",
 };
 

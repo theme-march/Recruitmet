@@ -38,7 +38,7 @@ import { matchesCountry } from "@/lib/country-match";
 
 import { DashboardIcon, DashboardBrandMark, type DashboardIconName } from "@/components/layout/dashboard-icon";
 import { meQueryOptions } from "@/lib/queries/me";
-import { DEFAULT_SETTINGS, settingsQueryOptions } from "@/lib/queries/settings";
+import { useBrand } from "@/components/layout/brand-provider";
 type SearchResult = {
   id: string;
   fileNo: string;
@@ -61,8 +61,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [results, setResults] = useState<SearchResult[]>([]);
   const profileQuery = useQuery(meQueryOptions());
   const profile = profileQuery.data?.data ?? null;
-  const settingsQuery = useQuery(settingsQueryOptions);
-  const settings = settingsQuery.data ?? DEFAULT_SETTINGS;
+  const settings = useBrand();
   const [expandedModule, setExpandedModule] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const { data: navCounts = {} } = useQuery({

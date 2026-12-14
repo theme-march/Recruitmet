@@ -52,6 +52,7 @@ import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-r
 import { usePaymentRequest } from "@/hooks/use-payment-request";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { useBrand } from "@/components/layout/brand-provider";
 
 type CandidateItem = {
   id: string;
@@ -403,6 +404,7 @@ function DirectoryAvatar({ name, imageUrl }: { name: string; imageUrl?: string |
 }
 
 export function AllCandidatesListPage({ initialData, userRole }: { initialData?: ApiResponse; userRole?: string } = {}) {
+  const brand = useBrand();
   const access = useAccess();
   const paymentRequest = usePaymentRequest();
   const effectiveRole = userRole || access.roleKey;
@@ -496,9 +498,9 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
         collectorRole: (resJson.data?.collector || "").toLowerCase().includes("account") ? "Accounts & Cashier" : "Desk Officer / Processing Officer",
         collectorBranch: "Dhaka Head Office",
         receivingAccount: directMethod === "Bank Transfer / Deposit"
-          ? "Orbit Corporate Bank Account"
+          ? `${brand.companyName} Corporate Bank Account`
           : directMethod === "bKash / Nagad / MFS"
-          ? "Orbit Merchant Wallet (bKash/Nagad)"
+          ? `${brand.companyName} Merchant Wallet (bKash/Nagad)`
           : directMethod === "Bank Cheque"
           ? "Company Clearing Account (Cheque)"
           : "Dhaka Head Office · Cash Drawer",

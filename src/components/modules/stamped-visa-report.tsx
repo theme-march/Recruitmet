@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Download, FileText, Printer, X } from "lucide-react";
 import { htmlElementToPdfBlob } from "@/lib/html-to-pdf";
 import { PdfViewer } from "@/components/ui/pdf-viewer";
+import { useBrand } from "@/components/layout/brand-provider";
 
 export type StampedReportItem = {
   id: string;
@@ -64,6 +65,7 @@ function refText(item: StampedReportItem) {
 
 /** Printable report of every stamped visa, either one row per candidate or grouped by submission batch. */
 export function StampedVisaReport({ batches, onClose }: { batches: StampedReportBatch[]; onClose: () => void }) {
+  const brand = useBrand();
   const [mode, setMode] = useState<Mode>("candidate");
   const [country, setCountry] = useState("All");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
@@ -159,7 +161,7 @@ export function StampedVisaReport({ batches, onClose }: { batches: StampedReport
     <>
             {/* Agency header */}
             <div style={{ textAlign: "center", borderBottom: "2px solid #0f172a", paddingBottom: 14, marginBottom: 16 }}>
-              <h1 style={{ margin: "0 0 4px", fontSize: 21, fontWeight: 900, textTransform: "uppercase", letterSpacing: 1 }}>INTERNATIONAL RECRUITMENT AGENCY</h1>
+              <h1 style={{ margin: "0 0 4px", fontSize: 21, fontWeight: 900, textTransform: "uppercase", letterSpacing: 1 }}>{brand.companyName}</h1>
               <div style={{ marginTop: 8, display: "inline-block", background: "#0f172a", color: "#fff", padding: "4px 16px", borderRadius: 4, fontSize: 13, fontWeight: 800, textTransform: "uppercase" }}>
                 Visa Status Report — {mode === "candidate" ? "Candidate-wise" : "Group-wise (Batch)"}
               </div>

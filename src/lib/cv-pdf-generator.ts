@@ -236,7 +236,7 @@ export async function downloadCvPdfFromPreview(
 /**
  * Fallback standalone PDF generation using pdf-lib primitives
  */
-export async function generateCvPdfBytes(data: CvData, settings: PrintSettings): Promise<Uint8Array> {
+export async function generateCvPdfBytes(data: CvData, settings: PrintSettings, companyName: string): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   // Standard A4: 595.28 x 841.89 points
   const page = doc.addPage([595.28, 841.89]);
@@ -679,7 +679,7 @@ export async function generateCvPdfBytes(data: CvData, settings: PrintSettings):
     color: borderGray,
   });
 
-  page.drawText("Orbit Overseas Recruitment OS • Verified Candidate CV", {
+  page.drawText(`${companyName.replace(/[^\x20-\x7E]/g, "")} • Verified Candidate CV`, {
     x: 40,
     y: 23,
     size: 7.5,
@@ -700,8 +700,8 @@ export async function generateCvPdfBytes(data: CvData, settings: PrintSettings):
   return doc.save();
 }
 
-export async function downloadCvPdf(data: CvData, settings: PrintSettings): Promise<void> {
-  const bytes = await generateCvPdfBytes(data, settings);
+export async function downloadCvPdf(data: CvData, settings: PrintSettings, companyName: string): Promise<void> {
+  const bytes = await generateCvPdfBytes(data, settings, companyName);
   const blob = new Blob([bytes as any], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

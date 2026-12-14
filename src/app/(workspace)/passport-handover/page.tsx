@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { PassportHandoverPage } from "@/components/modules/passport-handover-page";
 
 export const metadata: Metadata = {
-  title: "Passport Handover | Orbit Overseas",
+  title: "Passport Handover",
   description: "Manage passport handover and collection records",
 };
 

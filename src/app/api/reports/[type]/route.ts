@@ -1,3 +1,4 @@
+import { loadGeneralSettings } from "@/lib/settings-server";
 import { withApiAccess } from "@/lib/api-access";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { getSession } from "@/lib/session";
@@ -63,7 +64,7 @@ async function GETHandler(
       const font = await pdf.embedFont(StandardFonts.Helvetica);
       const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
-      page.drawText("Orbit Overseas - Management Report", {
+      page.drawText(`${(await loadGeneralSettings()).companyName.replace(/[^\x20-\x7E]/g, "")} - Management Report`, {
         x: 45,
         y: 790,
         size: 18,

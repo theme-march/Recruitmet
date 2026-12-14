@@ -5,7 +5,7 @@ import { toAppRole } from "@/lib/roles";
 import { StaffPerformancePanel } from "@/components/modules/staff-performance-panel";
 
 export const metadata: Metadata = {
-  title: "Staff Performance & Candidate Operations | Orbit Overseas",
+  title: "Staff Performance & Candidate Operations",
   description: "Executive oversight of staff workload, candidate processing pipelines, cashier collections, and call metrics",
 };
 

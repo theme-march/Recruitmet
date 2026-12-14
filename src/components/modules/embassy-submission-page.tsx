@@ -33,6 +33,7 @@ import {
   History,
 } from "lucide-react";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { useBrand } from "@/components/layout/brand-provider";
 
 type CandidateItem = {
   fileId: string;
@@ -132,6 +133,7 @@ type DestinationCountry = {
 };
 
 export function EmbassySubmissionPage() {
+  const brand = useBrand();
   const { isSuperAdmin } = useAccess();
   const [activeTab, setActiveTab] = useState<"ready" | "active" | "history" | "rejected">("ready");
   const [countryFilter, setCountryFilter] = useState<string>("All");
@@ -2015,10 +2017,10 @@ export function EmbassySubmissionPage() {
               {/* Agency Header */}
               <div style={{ textAlign: "center", borderBottom: "2px solid #0f172a", paddingBottom: "16px", marginBottom: "20px" }}>
                 <h1 style={{ margin: "0 0 4px", fontSize: "22px", fontWeight: 900, textTransform: "uppercase", letterSpacing: "1px" }}>
-                  INTERNATIONAL RECRUITMENT AGENCY
+                  {brand.companyName}
                 </h1>
                 <div style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>
-                  Approved by Govt. of Bangladesh (RL License # 1234) • Dhaka, Bangladesh
+                  {["Approved by Govt. of Bangladesh", brand.rlNumber && `RL License # ${brand.rlNumber.replace(/^RL[-\s]*/i, "")}`, brand.companyAddress].filter(Boolean).join(" • ")}
                 </div>
                 <div style={{ marginTop: "10px", display: "inline-block", background: "#0f172a", color: "#ffffff", padding: "4px 16px", borderRadius: "4px", fontSize: "13px", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                   EMBASSY SUBMISSION MANIFEST / DELIVERY CHALLAN

@@ -28,6 +28,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { useAccess } from "@/hooks/use-access";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { useBrand } from "@/components/layout/brand-provider";
 
 type HandoverItem = {
   id: string;
@@ -1868,6 +1869,7 @@ function ViewHandoverModal({
   onClose: () => void;
   onCollectClick: () => void;
 }) {
+  const brand = useBrand();
   const [mounted, setMounted] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
 
@@ -1976,10 +1978,10 @@ function ViewHandoverModal({
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
               <div>
                 <h1 style={{ fontSize: "22px", fontWeight: 900, color: "#0f172a", margin: 0, textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  ORBIT RECRUITMENT AGENCY
+                  {brand.companyName}
                 </h1>
                 <p style={{ fontSize: "11px", color: "#475569", margin: "4px 0 0 0", fontWeight: 600 }}>
-                  Government Approved Recruiting Agency · RL-1542 · Dhaka, Bangladesh
+                  {["Government Approved Recruiting Agency", brand.rlNumber, brand.companyAddress].filter(Boolean).join(" · ")}
                 </p>
                 <p style={{ fontSize: "11px", color: "#64748b", margin: "2px 0 0 0" }}>
                   Overseas Manpower &amp; Processing Department
@@ -2184,7 +2186,7 @@ function ViewHandoverModal({
               color: "#94a3b8",
             }}
           >
-            <div>Orbit Recruitment OS · Official Handover Voucher #{handover.handoverNo}</div>
+            <div>{brand.softwareName} · Official Handover Voucher #{handover.handoverNo}</div>
             <div>Generated: {new Date().toLocaleString()}</div>
           </div>
         </div>

@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { WorksDemandsPage } from "@/components/modules/works-demands-page";
 
 export const metadata: Metadata = {
-  title: "Foreign Employer Demands | Orbit Overseas",
+  title: "Foreign Employer Demands",
   description: "Manage international job orders, quota fulfillment, and company contracts",
 };
 

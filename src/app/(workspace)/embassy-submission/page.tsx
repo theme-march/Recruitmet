@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { EmbassySubmissionPage } from "@/components/modules/embassy-submission-page";
 
 export const metadata: Metadata = {
-  title: "Embassy Submission & Manifest | Orbit Overseas",
+  title: "Embassy Submission & Manifest",
   description: "Bundle candidate documents, create embassy lots, and track submissions.",
 };
 

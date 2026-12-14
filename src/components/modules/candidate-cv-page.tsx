@@ -41,8 +41,10 @@ import {
   downloadCvPdf,
   downloadCvPdfFromPreview,
 } from "@/lib/cv-pdf-generator";
+import { useBrand } from "@/components/layout/brand-provider";
 
 export function CandidateCvPageClient({ initialData }: { initialData: CvData }) {
+  const brand = useBrand();
   const [settings, setSettings] = useState<PrintSettings>(defaultPrintSettings);
   const [cvData, setCvData] = useState<CvData>(initialData);
   const [isEditing, setIsEditing] = useState(false);
@@ -260,7 +262,7 @@ export function CandidateCvPageClient({ initialData }: { initialData: CvData }) 
     } catch (err: any) {
       console.warn("Direct preview capture fallback to pdf-lib:", err);
       try {
-        await downloadCvPdf(cvData, settings);
+        await downloadCvPdf(cvData, settings, brand.companyName);
         toast.success("CV PDF downloaded successfully!");
       } catch (fallbackErr: any) {
         console.error(fallbackErr);
@@ -1216,7 +1218,7 @@ export function CandidateCvPageClient({ initialData }: { initialData: CvData }) 
 
             {/* Official CV Sheet Footer */}
             <div className="cv-sheet-footer">
-              <span>Orbit Overseas Recruitment OS • Verified Candidate CV</span>
+              <span>{brand.companyName} • Verified Candidate CV</span>
               <span>Candidate ID: {cvData.candidateNo}</span>
             </div>
           </div>

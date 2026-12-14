@@ -6,7 +6,7 @@ import { getSession } from "@/lib/session";
 import { toAppRole } from "@/lib/roles";
 
 export async function generateMetadata(): Promise<Metadata> {
-  return { title: "Candidate Profile | Orbit Overseas" };
+  return { title: "Candidate Profile" };
 }
 
 export default async function CandidateProfileRedirectPage({

@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { ExpiryTrackerPage } from "@/components/modules/expiry-tracker-page";
 
 export const metadata: Metadata = {
-  title: "Document Expiry & Validity Tracker | Orbit Overseas",
+  title: "Document Expiry & Validity Tracker",
   description: "Monitor passport, medical GAMCA, and visa expiration dates to prevent costly delays",
 };
 

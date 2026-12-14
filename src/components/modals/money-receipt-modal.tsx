@@ -8,7 +8,8 @@ import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { htmlElementToPdfBlob } from "@/lib/html-to-pdf";
 import { DEFAULT_INVOICE_SETTINGS, invoiceSettingsQueryOptions, type InvoiceSettings } from "@/lib/invoice-settings";
-import { DEFAULT_SETTINGS, settingsQueryOptions } from "@/lib/queries/settings";
+import { settingsQueryOptions } from "@/lib/queries/settings";
+import { useBrand } from "@/components/layout/brand-provider";
 
 export type ReceiptItem = {
   sl?: number;
@@ -196,10 +197,10 @@ export function MoneyReceiptModal({
     setEmailOpen(open => !open);
   };
 
-  const settingsQuery = useQuery(settingsQueryOptions);
   const invoiceQuery = useQuery({ ...invoiceSettingsQueryOptions, enabled: !invoiceOverride });
   const invoice = invoiceOverride ?? invoiceQuery.data ?? DEFAULT_INVOICE_SETTINGS;
-  const general = settingsQuery.data ?? DEFAULT_SETTINGS;
+  const general = useBrand();
+  const settingsPending = useQuery(settingsQueryOptions).isPending;
   const settings = {
     ...general,
     companyName: invoice.companyName || general.companyName,
@@ -209,7 +210,7 @@ export function MoneyReceiptModal({
     logoUrl: invoice.logoUrl || general.logoUrl,
     primaryColor: invoice.accentColor,
   };
-  const registrationLine = invoice.registrationLine || `Govt. Approved ${general.rlNumber || "RL-1284"} · BMET Reg.`;
+  const registrationLine = invoice.registrationLine || (general.rlNumber ? `Govt. Approved ${general.rlNumber} · BMET Reg.` : "");
   const templateKey = JSON.stringify({ invoice, general });
 
   const active = receiptsList[currentIndex] || receipt;
@@ -217,7 +218,7 @@ export function MoneyReceiptModal({
   // The receipt is rendered as a real A4 PDF and shown in the browser's PDF viewer (same as scanned documents).
   const activeKey = active ? JSON.stringify(active) : "";
   useEffect(() => {
-    if (!mounted || !activeKey || settingsQuery.isPending || (!invoiceOverride && (invoiceQuery.isPending || invoiceQuery.isError))) return;
+    if (!mounted || !activeKey || settingsPending || (!invoiceOverride && (invoiceQuery.isPending || invoiceQuery.isError))) return;
     let cancelled = false;
     let objectUrl: string | null = null;
     setPdfUrl(null);
@@ -239,7 +240,7 @@ export function MoneyReceiptModal({
       window.clearTimeout(timer);
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [mounted, activeKey, templateKey, settingsQuery.isPending, invoiceQuery.isPending, invoiceQuery.isError, invoiceOverride]);
+  }, [mounted, activeKey, templateKey, settingsPending, invoiceQuery.isPending, invoiceQuery.isError, invoiceOverride]);
 
   if (!active) return null;
 
@@ -261,9 +262,9 @@ export function MoneyReceiptModal({
   const resolvedBranch = active.collectorBranch || "Not recorded";
   const resolvedAccount = active.receivingAccount || (
     active.paymentMethod === "Bank Transfer / Deposit"
-      ? `${settings.companyName || "Orbit"} Corporate Bank Account`
+      ? `${settings.companyName || settings.softwareName} Corporate Bank Account`
       : active.paymentMethod === "bKash / Nagad / MFS"
-      ? `${settings.companyName || "Orbit"} Merchant MFS (bKash/Nagad)`
+      ? `${settings.companyName || settings.softwareName} Merchant MFS (bKash/Nagad)`
       : active.paymentMethod === "Bank Cheque"
       ? "Company Clearing Account (Cheque)"
       : `${resolvedBranch} · Cash Drawer`
@@ -551,7 +552,7 @@ export function MoneyReceiptModal({
                   {resolvedCollectorName}
                 </div>
                 <small style={{ fontSize: "10px", color: "#64748b" }}>
-                  {resolvedCollectorRole}{resolvedCollectorEmail ? ` (${resolvedCollectorEmail})` : ""} · {resolvedBranch} · {settings.rlNumber || "RL-1284"}
+                  {resolvedCollectorRole}{resolvedCollectorEmail ? ` (${resolvedCollectorEmail})` : ""} · {resolvedBranch}{settings.rlNumber ? ` · ${settings.rlNumber}` : ""}
                 </small>
               </div>
             </div>
@@ -872,7 +873,7 @@ export function MoneyReceiptModal({
           }}
         >
           <span style={{ fontSize: "11px", color: "#64748b" }}>
-            ✓ Verified Computer-Generated Money Receipt · {settings.rlNumber || "RL-1284"} Central Vault
+            ✓ Verified Computer-Generated Money Receipt{settings.rlNumber ? ` · ${settings.rlNumber}` : ""} Central Vault
           </span>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
             <button

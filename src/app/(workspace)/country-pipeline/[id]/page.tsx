@@ -17,7 +17,7 @@ export async function generateMetadata({
   });
 
   return {
-    title: country ? `${country.name} Recruitment Pipeline | Orbit Overseas` : "Country Pipeline | Orbit Overseas",
+    title: country ? `${country.name} Recruitment Pipeline` : "Country Pipeline",
   };
 }
 

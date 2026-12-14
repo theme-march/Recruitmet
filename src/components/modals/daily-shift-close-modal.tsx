@@ -3,6 +3,7 @@
 import { CheckCircle2, DollarSign, FileText, Printer, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useBrand } from "@/components/layout/brand-provider";
 
 export type ShiftCloseReceiptItem = {
   id: string;
@@ -44,6 +45,7 @@ export function DailyShiftCloseModal({
   isOpen: boolean;
   onClose: () => void;
 }) {
+  const brand = useBrand();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -254,17 +256,17 @@ export function DailyShiftCloseModal({
                       fontSize: "16px",
                     }}
                   >
-                    O
+                    {brand.companyName.charAt(0)}
                   </div>
                   <h1 style={{ margin: 0, fontSize: "22px", fontWeight: 800, letterSpacing: "-0.5px", color: "#0f172a" }}>
-                    ORBIT RECRUITMENT AGENCY
+                    {brand.companyName}
                   </h1>
                 </div>
                 <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
-                  Govt. Approved Overseas Recruiting Agency · RL-1842
+                  {["Govt. Approved Overseas Recruiting Agency", brand.rlNumber].filter(Boolean).join(" · ")}
                 </p>
                 <p style={{ margin: "2px 0 0", fontSize: "11.5px", color: "#64748b" }}>
-                  House 42, Road 11, Banani, Dhaka · Phone: 02-55001234 · Accounts &amp; Treasury Dept.
+                  {[brand.companyAddress, brand.companyPhone && `Phone: ${brand.companyPhone}`, "Accounts & Treasury Dept."].filter(Boolean).join(" · ")}
                 </p>
               </div>
 

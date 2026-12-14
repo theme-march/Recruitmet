@@ -11,6 +11,7 @@ const publicPaths = [
   "/api/auth/reset-password",
   "/api/health",
   "/logo.png",
+  "/brand-icon",
   "/icon.png",
   "/icon.svg",
   "/favicon.png",

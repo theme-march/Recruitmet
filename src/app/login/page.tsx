@@ -7,8 +7,10 @@ import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { LoginChallenge } from "@/components/auth/login-challenge";
 import styles from "./login.module.css";
+import { usePublicBrand } from "@/components/layout/brand-provider";
 
 export default function Login() {
+  const brand = usePublicBrand();
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -144,10 +146,10 @@ export default function Login() {
         <form className={styles.form} onSubmit={submit}>
           <div className={styles.brand}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo.png" alt="" className={styles.logo} />
+            <img src={brand.logoUrl || "/logo.png"} alt="" className={styles.logo} />
           </div>
           <span className={styles.welcome}>OFFICE LOGIN</span>
-          <h1 className={styles.title}>Sign in to ORBIT</h1>
+          <h1 className={styles.title}>Sign in to {brand.softwareName}</h1>
           <p className={styles.subtitle}>Enter your staff credentials to access your permitted work.</p>
 
           {error && (

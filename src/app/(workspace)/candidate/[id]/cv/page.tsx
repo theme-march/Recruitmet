@@ -14,7 +14,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { id } = await params;
   return {
-    title: `Candidate CV Generator (${id}) | Orbit Overseas`,
+    title: `Candidate CV Generator (${id})`,
     description: "Create, customize and download candidate CV in PDF format",
   };
 }

@@ -5,7 +5,7 @@ import { toAppRole } from "@/lib/roles";
 import { LoginLogPanel } from "@/components/modules/login-log-panel";
 
 export const metadata: Metadata = {
-  title: "Login Log | Orbit Overseas",
+  title: "Login Log",
   description: "Who signed in, when, from where, and which attempts failed",
 };
 

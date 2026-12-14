@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { can } from "@/lib/authorization";
 import { CandidateMofaPageClient, type MofaData } from "@/components/modules/candidate-mofa-page";
+import { loadGeneralSettings } from "@/lib/settings-server";
 
 export async function generateMetadata({
   params,
@@ -13,7 +14,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { id } = await params;
   return {
-    title: `Saudi Embassy MOFA Application (${id}) | Orbit Overseas`,
+    title: `Saudi Embassy MOFA Application (${id})`,
     description: "Generate and print official Saudi Arabia Embassy MOFA Visa Application Form",
   };
 }
@@ -117,6 +118,7 @@ export default async function CandidateMofaPageRoute({
   const sponsorName = activeFile?.companyRecord?.name || activeFile?.company || mofaMeta.sponsorNameAndAddress || "ALMARAI COMPANY, P.O. BOX 8524, RIYADH 11492, KINGDOM OF SAUDI ARABIA";
   const sponsorAddress = mofaMeta.sponsorNameAndAddress || sponsorName;
 
+  const company = await loadGeneralSettings();
   const mofaData: MofaData = {
     candidateId: candidate.id,
     candidateNo: candidate.candidateNo,
@@ -152,10 +154,10 @@ export default async function CandidateMofaPageRoute({
     phone: candidate.phone,
 
     // Agency Info
-    agencyName: mofaMeta.agencyName || "ORBIT RECRUITMENT AGENCY",
-    agencyRl: mofaMeta.agencyRl || "1542",
-    agencyAddress: mofaMeta.agencyAddress || "Plot No. 23, Road No. 11, Block F, Banani, Dhaka-1213, Bangladesh",
-    agencyPhone: mofaMeta.agencyPhone || "+880 1800 000000",
+    agencyName: mofaMeta.agencyName || company.companyName,
+    agencyRl: mofaMeta.agencyRl || company.rlNumber.replace(/^RL[-\s]*/i, ""),
+    agencyAddress: mofaMeta.agencyAddress || company.companyAddress,
+    agencyPhone: mofaMeta.agencyPhone || company.companyPhone,
 
     // Passport Info
     passportNo: activePassport?.passportNumber || candidate.passportNo || "—",

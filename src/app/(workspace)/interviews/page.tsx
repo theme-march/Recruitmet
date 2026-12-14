@@ -9,7 +9,7 @@ import { InterviewListPage } from "@/components/modules/interview-list-page";
 import InterviewsLoading from "./loading";
 
 export const metadata: Metadata = {
-  title: "Interview Schedules & Assessments | Orbit Overseas",
+  title: "Interview Schedules & Assessments",
   description: "Delegation assessments, technical trade tests, and employer interviews",
 };
 

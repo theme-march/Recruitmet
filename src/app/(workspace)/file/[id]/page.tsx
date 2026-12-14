@@ -12,7 +12,7 @@ export async function generateMetadata({
 }: {
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
-  return { title: "Candidate Dossier | Orbit Overseas" };
+  return { title: "Candidate Dossier" };
 }
 
 export default async function FilePage({

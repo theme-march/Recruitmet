@@ -5,7 +5,7 @@ import { AccessControlPanel } from "@/components/modules/access-control-panel";
 import { toAppRole } from "@/lib/roles";
 
 export const metadata: Metadata = {
-  title: "Role Permissions Matrix & Staff Access | Orbit Overseas",
+  title: "Role Permissions Matrix & Staff Access",
   description: "Granular CRUD access control, module visibility, and staff user provisioning",
 };
 

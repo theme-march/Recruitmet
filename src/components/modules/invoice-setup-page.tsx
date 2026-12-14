@@ -5,14 +5,13 @@ import { Eye, Save, RotateCcw, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { DEFAULT_INVOICE_SETTINGS, invoiceSettingsQueryKey, invoiceSettingsQueryOptions, type InvoiceSettings } from "@/lib/invoice-settings";
 import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-receipt-modal";
-import { DEFAULT_SETTINGS, settingsQueryOptions } from "@/lib/queries/settings";
+import { useBrand } from "@/components/layout/brand-provider";
 import "./invoice-setup-page.css";
 
 const sample: ReceiptData = { receiptNo: "PREVIEW-001", date: new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka" }).format(new Date()), candidateName: "Sample Candidate", candidateNo: "CAN-SAMPLE", fileNo: "FILE-SAMPLE", passportNo: "SAMPLE ONLY", country: "Russia", profession: "Skilled Worker", paymentType: "Second Payment (Visa Fee)", paymentMethod: "Cash at Office", amount: 150000, totalPackage: 350000, previouslyPaid: 50000, agent: "Sample Agent", collectorName: "Accounts Officer", collectorRole: "Office representative", collectorBranch: "Dhaka Head Office" };
 export function InvoiceSetupPage() {
   const query = useQuery(invoiceSettingsQueryOptions);
-  const general = useQuery(settingsQueryOptions);
-  const company = general.data ?? DEFAULT_SETTINGS;
+  const company = useBrand();
   const client = useQueryClient();
   const [draft, setDraft] = useState<InvoiceSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -48,7 +47,7 @@ export function InvoiceSetupPage() {
         <section className="invoice-setup-card"><h2>Company & invoice details</h2><p>Leave company details blank to use General Settings.</p><div className="invoice-fields">
           {textField("title", "Document title", 100)}{textField("companyName", "Company name", 150, company.companyName)}
           {textField("companyEmail", "Email", 150, company.companyEmail)}{textField("companyPhone", "Phone", 50, company.companyPhone)}
-          <label className="invoice-wide">Registration line<input maxLength={150} value={draft.registrationLine} placeholder="Govt. Approved RL-1284 · BMET Reg." onChange={event => update("registrationLine", event.target.value)} /></label>
+          <label className="invoice-wide">Registration line<input maxLength={150} value={draft.registrationLine} placeholder="Govt. Approved RL number · BMET Reg." onChange={event => update("registrationLine", event.target.value)} /></label>
           <label className="invoice-wide">Address<textarea maxLength={500} rows={3} value={draft.companyAddress} placeholder={company.companyAddress} onChange={event => update("companyAddress", event.target.value)} /></label>
           <div className="invoice-wide invoice-logo-controls"><label data-action-ui="secondary"><Upload size={14} />Upload logo<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadLogo(event.target.files?.[0]); event.target.value = ""; }} /></label>{draft.logoUrl && <button type="button" data-action-ui="neutral" onClick={() => update("logoUrl", "")}>Use default logo</button>}<small>PNG, JPEG or WebP · up to 700 KB</small></div>
         </div></section>

@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { GeneralSettingsPage } from "@/components/modules/general-settings-page";
 
 export const metadata: Metadata = {
-  title: "General Settings | Orbit Overseas",
+  title: "General Settings",
   description: "Configure system brand identity, software title, logo, and organization details",
 };
 

@@ -18,13 +18,13 @@ export type GeneralSettings = {
 };
 
 export const DEFAULT_SETTINGS: GeneralSettings = {
-  softwareName: "ORBIT",
-  softwareSubtitle: "Requirements PANEL",
-  companyName: "ORBIT OVERSEAS RECRUITMENT",
-  rlNumber: "RL-1284",
-  companyEmail: "accounts@orbitoverseas.com",
-  companyPhone: "+880 1700-000000",
-  companyAddress: "Orbit Tower, Level 6, Dhaka, Bangladesh",
+  softwareName: "IRMS",
+  softwareSubtitle: "International Recruitment Management System",
+  companyName: "IRMS",
+  rlNumber: "",
+  companyEmail: "",
+  companyPhone: "",
+  companyAddress: "",
   logoUrl: "",
   primaryColor: "#007aff",
   softwareVersion: "2.4.0",
@@ -61,9 +61,10 @@ export const settingsQueryOptions = {
   queryKey: settingsQueryKey,
   queryFn: async (): Promise<GeneralSettings> => {
     const res = await fetch("/api/settings");
-    if (!res.ok) return DEFAULT_SETTINGS;
+    if (!res.ok) throw new Error("Settings are not available for this account.");
     const json = await res.json();
     return { ...DEFAULT_SETTINGS, ...(json.data || {}) };
   },
   staleTime: 1000 * 60 * 5,
+  retry: false,
 };
