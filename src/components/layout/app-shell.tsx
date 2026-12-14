@@ -18,6 +18,7 @@ import {
   MoreHorizontal,
   Search,
   ShieldCheck,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -919,6 +920,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
 
           {profile && profile.roleKey !== "AGENT" && !isPortalRoute && (
+            <div className="nav-group" data-module="my-profile" style={{ "--nav-accent": "#34c759" } as React.CSSProperties}>
+              <Link prefetch={true} onClick={() => setOpen(false)} href="/my-profile" className={`nav-main ${path === "/my-profile" ? "active active-module" : ""}`}>
+                <span className="nav-main-content" style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}>
+                  <span className="nav-icon"><UserRound size={13} color="#fff" /></span>
+                  <span>My Profile</span>
+                </span>
+                <NavigationPending />
+              </Link>
+            </div>
+          )}
+
+          {profile && profile.roleKey !== "AGENT" && !isPortalRoute && (
             <div className="nav-group" data-module="email-setup" style={{ "--nav-accent": "#0a84ff" } as React.CSSProperties}>
               <Link prefetch={true} onClick={() => setOpen(false)} href="/email-setup" className={`nav-main ${path === "/email-setup" ? "active active-module" : ""}`}>
                 <span className="nav-main-content" style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}>
@@ -1289,14 +1302,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
             <NotificationBell badgeOverride={isPortalRoute ? portalMissingDocsCount : undefined} />
             <span className="header-divider" aria-hidden="true" />
-            <div className="profile">
-              <div className="avatar">{initials}</div>
-              <span>
-                <b>{displayName}</b>
-                <small>{displayRole}</small>
-              </span>
-              <DashboardIcon name="ChevronDown" />
-            </div>
+            {(() => {
+              const canOpenProfile = Boolean(profile && profile.roleKey !== "AGENT" && !isPortalRoute);
+              const content = (
+                <>
+                  <div className="avatar" style={{ overflow: "hidden" }}>
+                    {!isPortalRoute && profile?.photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={`/api/auth/profile/photo?v=${profile.photo}`} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                    ) : (
+                      initials
+                    )}
+                  </div>
+                  <span>
+                    <b>{displayName}</b>
+                    <small>{displayRole}</small>
+                  </span>
+                  <DashboardIcon name="ChevronDown" />
+                </>
+              );
+              return canOpenProfile ? (
+                <Link href="/my-profile" className="profile" title="My Profile" aria-label="My Profile" style={{ color: "inherit", textDecoration: "none" }}>{content}</Link>
+              ) : (
+                <div className="profile">{content}</div>
+              );
+            })()}
             <button data-action-ui="neutral" data-action-size="icon" className="icon logout-btn" title="Logout" aria-label="Logout" onClick={logout}>
               <DashboardIcon name="LogOut" />
             </button>

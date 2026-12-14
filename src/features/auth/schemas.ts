@@ -46,3 +46,18 @@ export const changeSchema = z
     message: "Passwords do not match",
     path: ["confirmPassword"],
   });
+
+export const profileUpdateSchema = z
+  .object({
+    name: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
+    email: z.string().trim().toLowerCase().email("Enter a valid email address").max(190),
+    username: z
+      .string()
+      .trim()
+      .min(3, "Username must be at least 3 characters")
+      .max(80)
+      .regex(/^[A-Za-z0-9._@-]+$/, "Username can use letters, numbers, dot, dash, underscore and @"),
+    phone: z.string().trim().max(30).regex(/^[0-9+() -]*$/, "Enter a valid phone number"),
+    currentPassword: z.string().max(128).optional(),
+  })
+  .strict();

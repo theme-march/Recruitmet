@@ -51,6 +51,7 @@ async function GETHandler() {
           id: session.userId,
           name: session.user.name,
           email: session.user.email,
+          photo: session.user.photo,
           role: roleKey === "CUSTOM" ? session.user.role.name : roleLabel(roleKey),
           roleKey,
           isImpersonating,

@@ -5,6 +5,7 @@ const profileSchema = z.object({
   id: z.string().optional(),
   name: z.string(),
   email: z.string().optional(),
+  photo: z.string().nullable().optional(),
   role: z.string(),
   roleKey: z.string(),
   isImpersonating: z.boolean().optional(),
