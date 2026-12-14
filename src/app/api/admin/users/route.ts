@@ -231,19 +231,10 @@ async function DELETEHandler(request: Request) {
       await tx.session.deleteMany({ where: { userId } });
       await tx.passwordResetToken.deleteMany({ where: { userId } });
 
-      // 3. Unassign from candidates
-      await tx.$executeRawUnsafe(
-        "UPDATE `candidate` SET `assignedAccountantId` = NULL WHERE `assignedAccountantId` = ?",
-        userId
-      );
-      await tx.$executeRawUnsafe(
-        "UPDATE `candidate` SET `assignedToId` = NULL WHERE `assignedToId` = ?",
-        userId
-      );
-      await tx.$executeRawUnsafe(
-        "UPDATE `candidate` SET `createdById` = NULL WHERE `createdById` = ?",
-        userId
-      );
+      // 3. Unassign from candidates (through Prisma: table names are case-sensitive on the Linux server)
+      await tx.candidate.updateMany({ where: { assignedAccountantId: userId }, data: { assignedAccountantId: null } });
+      await tx.candidate.updateMany({ where: { assignedToId: userId }, data: { assignedToId: null } });
+      await tx.candidate.updateMany({ where: { createdById: userId }, data: { createdById: null } });
 
       // 4. Unassign from processing files
       await tx.processingFile.updateMany({
