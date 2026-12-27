@@ -39,6 +39,36 @@ function candidateListWhere(session: NonNullable<Awaited<ReturnType<typeof impor
   return Object.keys(scope).length === 0 ? {} : { OR: [scope, { createdById: session.userId }] };
 }
 
+/** "In Office" unless the latest handover of the passport is still out. No passport number and no handover: blank. */
+async function withPassportDelivery<T extends { id: string; passportNo: string }>(rows: T[]) {
+  const items = await prisma.passportHandoverItem.findMany({
+    where: { candidateId: { in: rows.map((row) => row.id) }, handover: { status: { not: "CANCELLED" } } },
+    orderBy: { createdAt: "desc" },
+    select: { candidateId: true, status: true, handover: { select: { takerName: true, takenAt: true } } },
+  });
+  const latest = new Map<string, (typeof items)[number]>();
+  for (const item of items) if (!latest.has(item.candidateId)) latest.set(item.candidateId, item);
+
+  return rows.map((row) => {
+    const item = latest.get(row.id);
+    const taken = item?.status === "PENDING" || item?.status === "PERMANENT";
+    const status =
+      item?.status === "PENDING" ? "Taken (not returned)"
+      : item?.status === "PERMANENT" ? "Taken permanently"
+      : item?.status === "REJECTED_OR_LOST" ? "Rejected / Lost"
+      : item || row.passportNo !== "—" ? "In Office"
+      : "";
+    return {
+      ...row,
+      passportDelivery: {
+        status,
+        takenBy: taken ? item.handover.takerName : "",
+        takenOn: taken ? item.handover.takenAt.toISOString().slice(0, 10) : "",
+      },
+    };
+  });
+}
+
 export async function getCandidatesData(session: SessionData, options: CandidateQueryOptions = {}) {
   const q = (options.q ?? "").trim().toLowerCase();
   const country = (options.country ?? "").trim();
@@ -628,8 +658,11 @@ export async function getCandidatesData(session: SessionData, options: Candidate
     ];
   };
 
+  const rows = options.all ? filtered.slice(0, 5000) : filtered.slice(offset, offset + pageSize);
+
   return {
-    data: options.all ? filtered.slice(0, 5000) : filtered.slice(offset, offset + pageSize),
+    // The export also says who has each passport, from the Passport Handover records.
+    data: options.all ? await withPassportDelivery(rows) : rows,
     summary: {
       totalCandidates,
       inProcessingFiles,

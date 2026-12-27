@@ -1,5 +1,5 @@
 /** The candidate Excel layout, shared by "Export Excel" and the ZIP download. */
-export const CANDIDATE_EXPORT_WIDTHS = [5, 16, 14, 24, 15, 20, 26, 12, 9, 12, 14, 13, 13, 18, 14, 28, 14, 34, 14, 34, 18, 18, 16, 22, 14, 15, 14, 18, 22, 16, 22, 16, 16, 12, 12, 20, 12, 12, 14, 12, 18, 14, 14, 12, 12, 18, 16, 20, 14, 12, 14, 14, 12, 12];
+export const CANDIDATE_EXPORT_WIDTHS = [5, 16, 14, 24, 15, 20, 26, 12, 9, 12, 14, 13, 13, 24, 22, 18, 18, 14, 28, 14, 34, 14, 34, 18, 18, 16, 22, 14, 15, 14, 18, 22, 16, 22, 16, 16, 12, 12, 20, 12, 12, 14, 12, 18, 14, 14, 12, 12, 18, 16, 20, 14, 12, 14, 14, 12, 12];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function candidateExportRows(rows: any[]) {
@@ -27,6 +27,9 @@ export function candidateExportRows(rows: any[]) {
       "Passport No": dash(c.passportNo),
       "Passport Issue Date": dash(stages["Passport Entry"]?.issueDate),
       "Passport Expiry Date": dash(stages["Passport Entry"]?.expiryDate),
+      "Passport Delivery Status": c.passportDelivery?.status ?? "",
+      "Passport Taken By": c.passportDelivery?.takenBy ?? "",
+      "Passport Taken On": c.passportDelivery?.takenOn ?? "",
       "National ID": dash(c.nationalId),
       District: dash(c.district),
       Address: dash(c.address),
