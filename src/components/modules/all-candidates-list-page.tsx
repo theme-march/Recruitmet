@@ -52,6 +52,8 @@ import { MoneyReceiptModal, type ReceiptData } from "@/components/modals/money-r
 import { usePaymentRequest } from "@/hooks/use-payment-request";
 import { PAYMENT_METHODS } from "@/lib/payment-methods";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { candidateExportRows, CANDIDATE_EXPORT_WIDTHS } from "@/lib/candidate-export";
+import { CandidateDownloadButton } from "@/components/modules/candidate-download-button";
 import { useBrand } from "@/components/layout/brand-provider";
 
 type CandidateItem = {
@@ -1047,78 +1049,9 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
         return;
       }
 
-      const dash = (value: unknown) => {
-        const text = String(value ?? "").trim();
-        return text === "—" ? "" : text;
-      };
-      const day = (value?: string | null) => (value ? new Date(value).toISOString().slice(0, 10) : "");
-
       const XLSX = await import("xlsx");
-      const sheet = XLSX.utils.json_to_sheet(
-        rows.map((c, index) => {
-          const file = c.activeFile;
-          const stages = file?.stageDetails ?? {};
-          const interview = c.latestInterview;
-          return {
-            SL: index + 1,
-            "Candidate ID": c.candidateNo,
-            "Registration No": dash(c.registrationNo),
-            "Full Name": c.fullName,
-            Phone: c.phone,
-            "Additional Phones": (c.additionalPhones ?? []).join(", "),
-            Email: dash(c.email),
-            "Date of Birth": dash(c.dob),
-            Gender: dash(c.gender),
-            "Marital Status": dash(c.maritalStatus),
-            "Passport No": dash(c.passportNo),
-            "Passport Issue Date": dash(stages["Passport Entry"]?.issueDate),
-            "Passport Expiry Date": dash(stages["Passport Entry"]?.expiryDate),
-            "National ID": dash(c.nationalId),
-            District: dash(c.district),
-            Address: dash(c.address),
-            Education: dash(c.education),
-            "Education Details": c.educationDetails ?? "",
-            Experience: dash(c.experience),
-            "Experience Details": c.experienceDetails ?? "",
-            "Trade / Profession": c.profession,
-            "Work Category": dash(c.interviewOptions?.workCategory),
-            "Target Country": c.preferredCountry,
-            "Agent Name": c.agent,
-            "Agent Code / ID": c.agentCode || (c.agent === "Direct Office" ? "Direct" : ""),
-            "Agent Phone": c.agentPhone ?? "",
-            Source: dash(c.source),
-            "Registered By": c.registeredBy ?? "",
-            "Processing Officer": c.officerName,
-            Office: c.officeName ?? "",
-            "Interview Drive": interview?.title ?? "",
-            "Interview Status": interview?.status ?? "",
-            "File No": file?.fileNo ?? "",
-            "Pipeline Stage": file?.currentStage ?? "",
-            "File Status": file?.status ?? "",
-            Company: file?.company ?? "",
-            "Medical Result": dash(file?.medicalResult),
-            "Medical Expiry": dash(stages["Medical"]?.expiryDate),
-            "MOFA Number": dash(stages["MOFA"]?.mofaNumber),
-            "MOFA Status": file ? dash(stages["MOFA"]?.status) : "",
-            "Takamul Certificate": dash(stages["Takamul"]?.certNo),
-            "Police Clearance": file ? dash(stages["Police Clearance"]?.status) : "",
-            "Visa Number": dash(stages["Visa Stamping"]?.visaNumber),
-            "Visa Status": dash(file?.visaResult),
-            "Visa Expiry": dash(stages["Visa Stamping"]?.expiryDate),
-            "Manpower Smart Card": dash(stages["Manpower"]?.smartCardNo),
-            "Flight Ticket": dash(stages["Flight"]?.ticketNo),
-            "Package Title": dash(c.packageTitle),
-            "Package Cost (BDT)": c.packageCost || 0,
-            "Discount (BDT)": c.discount || 0,
-            "Total Paid (BDT)": c.totalPaid || 0,
-            "Balance Due (BDT)": c.dueAmount ?? Math.max(0, (c.packageCost || 0) - (c.totalPaid || 0)),
-            Status: c.status,
-            "Registered On": day(c.createdAt),
-          };
-        }),
-      );
-      const widths = [5, 16, 14, 24, 15, 20, 26, 12, 9, 12, 14, 13, 13, 18, 14, 28, 14, 34, 14, 34, 18, 18, 16, 22, 14, 15, 14, 18, 22, 16, 22, 16, 16, 12, 12, 20, 12, 12, 14, 12, 18, 14, 14, 12, 12, 18, 16, 20, 14, 12, 14, 14, 12, 12];
-      sheet["!cols"] = widths.map((wch) => ({ wch }));
+      const sheet = XLSX.utils.json_to_sheet(candidateExportRows(rows));
+      sheet["!cols"] = CANDIDATE_EXPORT_WIDTHS.map((wch) => ({ wch }));
       const book = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book, sheet, "Candidates");
       XLSX.writeFile(book, `candidates-${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -1146,6 +1079,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
         </div>
         <div className="country-design-actions directory-design-actions">
           <button data-action-ui="neutral" data-action-size="normal" type="button" onClick={exportExcel} disabled={exporting} title="Download all matching candidates as an Excel file"><Download size={14} /> {exporting ? "Exporting…" : "Export Excel"}</button>
+          <CandidateDownloadButton params={{ q: appliedSearch, country, stage, status, desk, paymentStatus: paymentFilter }} />
           {!isProcessingManager && !isAccountant && (
             <>
               <button
@@ -1338,9 +1272,9 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
         </div>
         <div className="desktop-candidates-table country-design-table directory-design-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           {isProcessingManager ? (
-            <table style={{ minWidth: "1400px", width: "100%" }}>
+            <table style={{ minWidth: "1500px", width: "100%" }}>
               <colgroup>
-                {[50, 270, 260, 140, 180, 160, 165, 165].map((width, i) => (
+                {[50, 370, 260, 140, 180, 160, 165, 165].map((width, i) => (
                   <col key={i} style={{ width }} />
                 ))}
               </colgroup>
@@ -1355,8 +1289,9 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                 {data.map((row, index) => (
                   <tr key={row.id}>
                     <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + index + 1}</td>
-                    <td style={{ width: "270px", minWidth: "270px" }}>
+                    <td style={{ width: "370px", minWidth: "370px" }}>
                       <div className="directory-design-row-actions" style={{ display: "flex", alignItems: "center", flexWrap: "nowrap", gap: "5px", width: "100%" }}>
+                        <CandidateDownloadButton candidateId={row.id} />
                         {row.isPendingIncomingTransfer && row.pendingTransfer ? (
                           <>
                             <button
@@ -1826,9 +1761,9 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </tbody>
             </table>
           ) : isAccountant ? (
-            <table style={{ minWidth: "1350px", width: "100%" }}>
+            <table style={{ minWidth: "1450px", width: "100%" }}>
               <colgroup>
-                {[50, 160, 240, 150, 160, 140, 130, 130, 130, 110].map((width, i) => (
+                {[50, 260, 240, 150, 160, 140, 130, 130, 130, 110].map((width, i) => (
                   <col key={i} style={{ width }} />
                 ))}
               </colgroup>
@@ -1862,6 +1797,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
                       </td>
                       <td style={{ padding: "10px 12px", textAlign: "center" }}>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <CandidateDownloadButton candidateId={row.id} />
                           <button
                             type="button"
                             onClick={() => {
@@ -2021,15 +1957,16 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
               </tbody>
             </table>
           ) : (
-          <table style={{ minWidth: isFrontDesk ? "1780px" : "2125px", width: "100%" }}>
-            <colgroup>{[50, 350, 260, 130, 135, 140, 130, 140, 165, 180, 210, 190, 155].slice(0, isFrontDesk ? 11 : 13).map((width, i) => <col key={i} style={{ width }} />)}</colgroup>
+          <table style={{ minWidth: isFrontDesk ? "1880px" : "2225px", width: "100%" }}>
+            <colgroup>{[50, 450, 260, 130, 135, 140, 130, 140, 165, 180, 210, 190, 155].slice(0, isFrontDesk ? 11 : 13).map((width, i) => <col key={i} style={{ width }} />)}</colgroup>
             <thead><tr>{["SL", "Actions", "Candidate", "Created", "Contact", "Passport / NID", "Target Country", "Trade / Profession", "Agent", "Interview", "Processing File", ...(isFrontDesk ? [] : ["Recruitment Stage", "Financial Ledger"])].map(label => <th key={label}>{label}</th>)}</tr></thead>
             <tbody style={{ opacity: query.isFetching ? 0.75 : 1 }}>
               {data.map((row, index) => (
                 <tr key={row.id}>
                   <td className="country-design-serial">{(meta.page - 1) * meta.pageSize + index + 1}</td>
-                  <td style={{ width: "350px", minWidth: "350px" }}>
+                  <td style={{ width: "450px", minWidth: "450px" }}>
                     <div className="directory-design-row-actions" style={{ display: "flex", alignItems: "center", flexWrap: "nowrap", gap: "5px", width: "100%" }}>
+                    <CandidateDownloadButton candidateId={row.id} />
                     {row.isPendingIncomingTransfer && row.pendingTransfer ? (
                       <>
                         <button
@@ -2727,6 +2664,7 @@ export function AllCandidatesListPage({ initialData, userRole }: { initialData?:
 
               {/* Action Footer */}
               <div className="candidate-mobile-footer">
+                <CandidateDownloadButton candidateId={row.id} />
                 <span className="candidate-mobile-src">
                   Agent:{" "}
                   {(() => {
